@@ -1,0 +1,875 @@
+# Development Notes & Relocated Code Comments
+
+All explanatory code comments from the `ANEPhysics` codebase have been relocated here so the source files remain clean and concise while preserving full engineering rationale, tensor layouts, solver mathematics, and verification intent.
+
+## Provenance & Scope
+
+- **Relocated:** All ordinary explanatory comments (`//` and `/* ... */`) from `engine/`, `app/`, and `tests/`, including comments inside embedded Metal Shading Language (MSL) display shaders.
+- **Retained in source:** None required (no compiler directives, linter suppressions, or license headers were present in comments).
+- **Indexing:** Entries are grouped by project-relative file path and the nearest stable symbol or section header so references remain clear even as line numbers evolve.
+
+## File Index
+
+- [`engine/ane_direct.h`](#engineane-directh)
+- [`engine/ane_direct.mm`](#engineane-directmm)
+- [`engine/physics_mil_compiler.h`](#enginephysics-mil-compilerh)
+- [`engine/physics_mil_compiler.mm`](#enginephysics-mil-compilermm)
+- [`app/ANEPhysicsApp.mm`](#appanephysicsappmm)
+- [`tests/verify_ane_only.mm`](#testsverify-ane-onlymm)
+- [`tests/verify_full_suite.mm`](#testsverify-full-suitemm)
+- [`tests/verify_gameplay_ane.mm`](#testsverify-gameplay-anemm)
+- [`tests/verify_obb_3d.mm`](#testsverify-obb-3dmm)
+- [`tests/verify_trimesh_capsule.mm`](#testsverify-trimesh-capsulemm)
+- [`tests/bench_gpu_offload.mm`](#testsbench-gpu-offloadmm)
+- [`tests/direct_ane_smoke.mm`](#testsdirect-ane-smokemm)
+
+## `engine/ane_direct.h`
+
+### `File Scope`
+
+- **`int ane0PowerState;`** — H11ANE CurrentPowerState from IOKit (0=sleep, 1=active)
+- **`int ane1PowerState;`** — H11ANE1 CurrentPowerState from IOKit (0=sleep, 1=active)
+### `ane_init_runtime`
+
+- Query live Apple Neural Engine silicon & IOKit power states (read-only)
+### `ane_poll_power_states`
+
+- Build a MIL BLOBFILE weight buffer (64B file header + 64B chunk header + fp16 payload)
+  Caller frees returned buffer with free().
+- **`const char *virtualPath;`** — e.g. "@model_path/weights/wave.bin"
+### `ane_compile_mil`
+
+- Compile & load a raw MIL 1.3 program directly onto ANE hardware via _ANEInMemoryModel.
+  STRICT NO-FALLBACK: If ANE hardware compiler rejects any op, returns NULL and fills errBuf.
+### `ane_destroy_kernel`
+
+- Destroy kernel, unload from ANE, release IOSurfaces, remove temp MIL dir
+### `ane_write_state_f32`
+
+- Direct zero-copy FP16 IOSurface ping-pong accessors
+  Write initial/interactive state into current input surface
+### `ane_read_state_f32`
+
+- Read latest output state from current state surface
+### `ane_lock_state_fp16`
+
+- ZERO-COPY NATIVE ARM64 FP16 ACCESS (eliminates FP32<->FP16 staging copies!)
+  Locks the active IOSurface directly; caller reads/writes native __fp16 elements and unlocks.
+### `ane_get_zero_copy_buffers`
+
+- TRUE ZERO-COPY UNIFIED MEMORY ACCESS FOR METAL DISPLAY:
+  Returns page-aligned base pointers & byte sizes for both ping-pong IOSurfaces + current active index (0 or 1).
+### `ane_step`
+
+- Execute one fused ANE physics dispatch (zero-copy IOSurface ping-pong: in -> out, then swaps).
+  Returns hardware dispatch duration in microseconds, or < 0.0 on error.
+- TRUE ZERO-CPU-ROUNDTRIP HARDWARE-TO-HARDWARE ANE <-> METAL GPU SYNC!
+### `ane_step_async_hw_sync`
+
+- Submits one ANE dispatch ASYNCHRONOUSLY (~26 us CPU submit!) using
+  kANEFDisableIOFencesUseSharedEventsKey + kANEFEnableFWToFWSignal + _ANESharedEvents:
+  - Optional waitMtlSharedEvent: ANE waits in hardware for GPU to signal waitValue before running.
+  - signalMtlSharedEvent: ANE firmware directly signals signalValue on the MTLSharedEvent when done.
+  Immediately flips ping-pong index so Metal can immediately call [cb encodeWaitForEvent:] and
+  draw straight from ane_get_zero_copy_buffers() with ZERO CPU wait and ZERO memcpy!
+### `ane_step_dual`
+
+- Execute two independent ANEKernels concurrently on separate high-priority GCD threads
+  to engage BOTH ANEs! `steps0` and `steps1` allow hiding multiple fast ANE #1 steps
+  completely inside a heavier ANE #0 dispatch with zero extra wall-clock time!
+### `ane_verify_fail_closed`
+
+- Execute a single fail-closed rejection probe: submits an intentionally invalid op to prove
+  _ANEInMemoryModel rejects unsupported ops with an error rather than falling back to CPU/GPU.
+
+## `engine/ane_direct.mm`
+
+### `ANEKernel`
+
+- **`void *modelPtr;`** — retained _ANEInMemoryModel
+- **`void *tmpDirPtr;`** — retained NSString*
+- **`void *objAPtr;`** — retained _ANEIOSurfaceObject(surfA)
+- **`void *objBPtr;`** — retained _ANEIOSurfaceObject(surfB)
+- **`void *reqABPtr;`** — retained _ANERequest (surfA -> surfB)
+- **`void *reqBAPtr;`** — retained _ANERequest (surfB -> surfA)
+- **`int currentIdx;`** — 0 => surfA holds current state, 1 => surfB holds current state
+### `ane_query_hardware_info`
+
+- **`*(uint32_t *)(p + 68) = 2;`** — FP16
+### `ane_compile_mil`
+
+- Pre-map both ping-pong IOSurfaces directly into ANE DMA tables for minimum dispatch latency
+### `ane_step_async_hw_sync`
+
+- Keep req & shared event objects retained until ANE firmware signals async completion!
+### `ane_verify_fail_closed`
+
+- Submit a deliberately non-ANE-lowerable op (fp64 / unsupported op) to prove _ANEInMemoryModel
+  fails closed instead of silently falling back to CPU or GPU.
+
+## `engine/physics_mil_compiler.h`
+
+### `physics_compile_wave_tank`
+
+- 1. 2D Wave & Obstacle Tank: tensor [1, 3, 256, 256] FP16
+  ch0 = u_cur (wave height), ch1 = u_prev, ch2 = obstacle_mask (1=open water, 0=solid wall)
+  Runs `substeps` fused wave+reflection steps per single ANE dispatch!
+### `physics_compile_cloth_mesh`
+
+- 2. 2D Elastic Cloth & Soft-Body Mesh: tensor [1, 7, 64, 64] FP16
+  ch0,ch1,ch2 = local displacement (dx, dy, dz) in [-4, +4] (FP16 safe!)
+  ch3,ch4,ch5 = velocity (vx, vy, vz)
+  ch6 = free_mask (0=pinned curtain hook, 1=free vertex)
+  Runs `substeps` fused 8-neighbor structural+shear spring + gravity + wind + pin-mask steps on ANE!
+### `physics_compile_rigid_bodies`
+
+- 3. Branchless 2D Rigid-Body Collision Engine: tensor [1, 4, 1, N] FP16
+  ch0=x, ch1=y, ch2=vx, ch3=vy — ALL in local tile coords [-4, +4] (immune to 64m FP16 freeze!)
+  Runs fused all-pairs N x N elastic collisions + 4 solid walls + gravity + damping on ANE!
+### `physics_compile_destruction_blast`
+
+- 4. DESTRUCTIBLE BLAST, SHATTERING WALLS, EXPLODING ROCKS, FIREBALL & RISING SMOKE SOLVER
+  Tensor: [1, 6, S, S] FP16 -> (p_cur, p_prev, hp, heat, smoke, flash)
+  100% branchless MIL 1.3 running `substeps` fused steps straight on ANE silicon!
+### `physics_compile_rigid_bodies_3d`
+
+- 5. FULL 3D PHYSX-STYLE RIGID-BODY SOLVER (Variable Radius + Variable Mass + Static Pillars + 3D Contact Damping + Floor Friction!)
+  Tensor: [1, 8, 1, N] FP16 (64B-aligned last axis!) ->
+  ch0=x, ch1=y, ch2=z, ch3=vx, ch4=vy, ch5=vz, ch6=radius, ch7=invMass (0 = static immovable rock/pillar!)
+  100% branchless MIL 1.3 running straight on ANE silicon — ZERO CPU/GPU fallback!
+### `physics_compile_particles_65k`
+
+- 6. 65,536-PARTICLE 3D GPU-OFFLOAD VORTEX & FOUNTAIN SWARM ON ANE!
+  Tensor: [1, 6, S, S] FP16 (S=256 => 65,536 3D particles!) -> (x, y, z, vx, vy, vz)
+  Runs `substeps` fused 3D vortex + updraft fountain + gravity + floor/wall bounce steps per ANE dispatch!
+### `physics_compile_hair_strands`
+
+- 7. 256-512 STRAND 3D INDEPENDENT HAIR / FUR SIMULATION ON ANE!
+  Tensor: [1, 7, L, S] FP16 (L=32 segments x S=512 independent strands = 16,384 hair nodes!)
+  ch0..2 = (dx, dy, dz), ch3..5 = (vx, vy, vz), ch6 = free_mask (0=pinned scalp root, 1=free hair)
+  Uses vertical-only 5x1 1D strand stretch+bend convolution (ZERO horizontal cloth coupling!)
+### `physics_compile_nbody_gravity_3d`
+
+- 8. 3D NEWTONIAN N-BODY GRAVITATIONAL ASTROPHYSICS ON ANE!
+  Tensor: [1, 7, 1, N] FP16 (N=512 => 262,144 exact 3D 1/r^2 gravity pairs/step!)
+  ch0..2 = (x, y, z), ch3..5 = (vx, vy, vz), ch6 = mass
+  Uses native ANE pow(r^2 + eps^2, -1.5) for softened Newtonian orbital gravity!
+### `physics_compile_fluid_navier_stokes`
+
+- 9. 2D TURBULENT NAVIER-STOKES FLUID & RGB SMOKE SOLVER ON ANE!
+  Tensor: [1, 6, S, S] FP16 (S=256) -> (vx, vy, pressure, dyeR, dyeG, dyeB)
+  Fused finite-difference advection + viscosity + divergence pressure projection + buoyancy!
+### `physics_compile_softbody_3d`
+
+- 10. 3D VOLUMETRIC SOFT-BODY / JELLY LATTICE ON ANE!
+  Tensor: [1, 48, 8, 8] FP16 -> 8x8x8 = 512 3D nodes:
+  ch 0..7 = dx(z), ch 8..15 = dy(z), ch 16..23 = dz(z),
+  ch 24..31 = vx(z), ch 32..39 = vy(z), ch 40..47 = vz(z)
+  Single 24-ch 3x3 conv computes FULL 26-neighbor 3D volumetric springs + floor squash/bounce + gravity!
+### `physics_compile_ragdoll_swarm_3d`
+
+- 11. 3D ARTICULATED RAGDOLL / COMPOUND RIG SWARM ON ANE!
+  Tensor: [1, 8, 1, N] FP16 (32 ragdolls x 8 joints = 256 3D bodies) -> (x,y,z,vx,vy,vz,rad,invMass)
+  Combines internal skeleton bone-length spring matrices + all-pairs 3D collisions + floor/walls!
+### `physics_compile_gameplay_world_3d`
+
+- 12. 3D GAMEPLAY PHYSICS WORLD SOLVER ON ANE! (Player Controller + Platform Grounding + Impact Damage HP!)
+  Tensor: [1, 10, 1, N] FP16 -> (x, y, z, vx, vy, vz, radius, invMass, hp, contactSensor)
+  - ANE computes exact `contactSensor` (ch9: 1.0 if grounded on floor OR standing on top of any raised platform/crate!)
+  - ANE computes real-time collision impact damage and deducts `hp` (ch8) automatically on high-speed hits!
+  - Compatible with floating-origin local tile shifting for infinite (10 km+) open worlds in FP16!
+### `physics_compile_raycast_batch_3d`
+
+- 13. 256-SIMULTANEOUS 3D GAMEPLAY RAYCAST BATCH ENGINE ON ANE! (65,536 Ray-Object Tests / Dispatch!)
+  Input  [1, 10, 1, N] FP16: ch0..3=(obj cx,cy,cz,rad), ch4..6=(ray ox,oy,oz), ch7..9=(ray unit dx,dy,dz)
+  Output [1, 10, 1, N] FP16: ch0=closest_t (100=miss), ch1=ray_hit(0/1), ch2=obj_hit_mask (occlusion-accurate!),
+  ch3..5=(exact 3D hit point x,y,z), ch6..9=pass-through
+### `physics_compile_obb_3d`
+
+- 14. PHASE 1: TRUE 3D ORIENTED BOXES (OBBs) + QUATERNION ROTATION + REAL 3D TORQUE ON ANE!
+  Tensor: [1, 17, 1, N] FP16 ->
+  ch0..2=(px,py,pz), ch3..5=(vx,vy,vz), ch6..9=(qx,qy,qz,qw), ch10..12=(wx,wy,wz),
+  ch13..15=(hx,hy,hz half-extents), ch16=invMass (0=static immovable OBB ramp/platform!)
+  Evaluates ALL 8 corners of every box against floor, walls, AND every other box's oriented local frame
+  with symmetric Newton-3rd-law Action-Reaction forces & real 3D torque (r x F)!
+- 3D Triangle definition for Phase 2 arbitrary level geometry (ramps, stairs, doorways, walls, roofs!)
+### `physics_compile_raycast_trimesh_3d`
+
+- 15. PHASE 2A: EXACT MÖLLER-TRUMBORE 3D RAY-vs-TRIANGLE-MESH ENGINE ON ANE!
+  Tests R simultaneous 3D rays against T arbitrary 3D triangles (e.g. 256 x 256 = 65,536 ray-tri tests/call!)
+  Input  [1, 8, 1, R] FP16: ch0..2=(ox,oy,oz), ch3..5=(unit dx,dy,dz), ch6..7=unused
+  Output [1, 8, 1, R] FP16: ch0=closest_t (100=miss), ch1=ray_hit(0/1), ch2..4=exact 3D hit point, ch5..7=hit triangle normal!
+### `physics_compile_trimesh_capsule_world_3d`
+
+- 16. PHASE 2B + 3: 3D CAPSULE CHARACTER CONTROLLER + DYNAMIC BODIES vs ARBITRARY 3D TRIANGLE MESH ON ANE!
+  Tensor: [1, 10, 1, N] FP16 -> (x, y, z, vx, vy, vz, radius, halfHeight, invMass, groundedSensor)
+  - halfHeight == 0 => sphere collider; halfHeight > 0 => TRUE vertical 3D Capsule collider (slides up stairs/ramps!)
+  - Solves BOTH exact closest-point-on-triangle against ALL T level triangles AND all-pairs N x N body collisions!
+### `physics_compile_spatial_tiled_3d`
+
+- 17. PHASE 4: SPATIAL-TILE BROADPHASE 3D RIGID-BODY SOLVER (4,096 ACTIVE 3D BODIES IN 16 TILES x 256!)
+  Tensor: [1, 8, 16, 256] FP16 -> 16 spatial tiles of 256 bodies = 4,096 active 3D rigid bodies!
+  Solves all 16 tiles in ONE single batched ANE dispatch (16 x 65,536 = 1,048,576 pair checks vs 16.7M all-pairs!)
+
+## `engine/physics_mil_compiler.mm`
+
+### `physics_compile_wave_tank`
+
+- SOLVER 1: 2D WAVE & SOLID OBSTACLE TANK (Fused Multi-Substep on ANE)
+  Tensor: [1, 3, S, S] FP16 -> (u_cur, u_prev, obstacle_mask)
+- 3x3 wave convolution kernel [C_out=2, C_in=2, 3, 3]
+- 9-point isotropic Laplacian stencil (much rounder circular ripples than 5-point!)
+- Duplicate mask to 2 channels so elementwise mul has exact matching shape [1, 2, S, S]
+### `physics_compile_cloth_mesh`
+
+- SOLVER 2: 3D ELASTIC CLOTH MESH (Fused Multi-Substep Structural+Shear Springs on ANE)
+  Tensor: [1, 7, N, N] FP16 -> (dx, dy, dz, vx, vy, vz, free_mask)
+  Uses 3x3 spring Laplacian conv + gravity + wind + branchless pin mask!
+- 3-channel independent 3x3 spring-Laplacian conv [C_out=3, C_in=3, 3, 3]
+  Computes F_spring = kSpring * (sum_cardinal(p_nbr - p) + 0.5 * sum_diag(p_nbr - p))
+  Note: on edges with zero-padding, displacement is relative to rest grid, so zero-pad acts gently!
+- **`float ks = kSpring * dt;`** — pre-multiplied by dt!
+- **`float kd = 0.45f * ks;`** — diagonal shear springs
+- dv = SpringConv(p) + ExternalForce*dt
+- v_raw = (v + dv) * damping * free_mask
+- p_next = clip(p + dt * v_next)
+### `physics_compile_rigid_bodies`
+
+- SOLVER 3: BRANCHLESS RIGID-BODY COLLISION ENGINE (All-Pairs N x N on ANE)
+  Tensor: [1, 4, 1, N] FP16 (64B-aligned last axis!) -> (x, y, vx, vy) in local [-halfArena, +halfArena]
+  Uses Apple's native [1, C=N, 1, S=N] layout via reshape + broadcast sub + reduce_sum!
+- Pre-multiply by dt so intermediate forces stay well inside FP16 sweet spot!
+- Native ANE [1, C=N, 1, S=N] pairwise differences: dx[i, j] = x[i] - x[j]
+- d2 = dx^2 + dy^2, overlap = ReLU((2r)^2 - d2)
+- Pairwise repulsion delta-v reduced over axis 3 (j) -> [1, N, 1, 1] -> reshape [1, 1, 1, N]
+- 4-wall branchless arena boundaries in [-wallLim, +wallLim]
+- Integrate velocity & position
+- SOLVER 4: DESTRUCTIBLE BLAST, SHATTERING WALLS, EXPLODING ROCKS, FIRE & SMOKE
+### `physics_compile_destruction_blast`
+
+- Tensor: [1, 6, S, S] FP16 -> (p_cur, p_prev, hp, heat, smoke, shatter_flash)
+  100% branchless MIL 1.3 on ANE silicon!
+  - Shockwave reflects off intact walls/rocks
+  - When blast pressure exceeds fractureThresh, walls & rocks CRACK and SHATTER!
+  - Shattered material erupts into white-hot sparks (heat) + rising ash plumes (smoke)!
+- Kernel 1: 9-point isotropic supersonic blast wave stencil [2, 2, 3, 3]
+- Kernel 2: 3x3 impact stress transfer [1, 1, 3, 3] — couples adjacent blast pressure strongly INTO solid wall/rock surfaces!
+- Kernel 3: Coupled Fireball Diffusion + Buoyant Rising Smoke [2, 2, 3, 3]
+  ch0 = heat (diffuses outward + upward flame lick, cools gently at ~0.965)
+  ch1 = smoke (buoyant upward plume + billow diffusion, lingers nicely at ~0.995 + fed by fire!)
+  Heat -> Heat (sum = 0.965)
+- **`setW(wThermal, 2, 0, 0, 2, 1, 0.21f);`** — sample below -> flames rise!
+- Smoke -> Smoke (sum = 0.994: thick billowing rising ash plume!)
+- Heat -> Smoke (fireball turns into thick dark smoke as it cools!)
+- Pack all 3 kernels into ONE single BLOBFILE ("weight.bin") with 64-byte aligned chunks!
+- **`size_t off0 = 64;`** — chunk 0 header (W_wave: 36 fp16 = 72B)
+- **`size_t off1 = off0 + 64 + align64(36 * sizeof(uint16_t));`** — chunk 1 header (W_imp:  9 fp16 = 18B)
+- **`size_t off2 = off1 + 64 + align64(9 * sizeof(uint16_t));`** — chunk 2 header (W_thm:  36 fp16 = 72B)
+- **`*(uint32_t *)(packed + 0) = 3;`** — 3 chunks
+- **`*(uint32_t *)(packed + 4) = 2;`** — version 2
+- **`*(uint32_t *)(packed + chunkOff + 4) = 2;`** — FP16
+- 1. Advance shockwave pressure via 9-point isotropic conv
+- 2. Compute impact stress into adjacent walls/rocks: |p_cur| -> 3x3 impact stencil
+- 3. Branchless Fracture Gate: damage = ReLU(impact - fractureThresh) * damageRate
+- Exact shattered mass this substep = hp_before - hp_after (>= 0, 0 in open air!)
+- 4. Branchless solid-wall mask from updated HP: open_air = 1 - clip(12*hp, 0, 1)
+- Mask shockwave by surviving solid walls + add secondary fracture recoil pop when rocks blow up!
+- 5. Coupled Fireball & Buoyant Rising Smoke + Shatter Sparks & Dust Injection!
+- 6. Fracture flash channel (decays + spikes bright whenever stone/wall shatters)
+- SOLVER 5: FULL 3D VARIABLE-RADIUS, VARIABLE-MASS RIGID-BODY SOLVER ON ANE
+  Tensor: [1, 8, 1, N] FP16 -> (x, y, z, vx, vy, vz, radius, invMass)
+### `physics_compile_rigid_bodies_3d`
+
+- - Variable radius collisions: overlap = ReLU((r_i + r_j)^2 - (dx^2 + dy^2 + dz^2))
+  - Relative-velocity contact damping (inelastic settling for stacked 3D brick walls!)
+  - Per-body invMass (0 = immovable static stone pillars/ramps, 0.2 = heavy boulders, 1.0 = bricks!)
+  - Galileo-exact gravity (invMass > 0 falls at -g, static invMass == 0 never moves)
+  - Branchless 3D floor + ground friction + 4 arena walls!
+- 1. 3D Pairwise differences [1, N, 1, N]
+- d2 = dx^2 + dy^2 + dz^2
+- 2. Variable-radius overlap gate: ov = ReLU((r_i + r_j)^2 - d2)
+- Contact indicator mask: touch = clip(ov * 40, 0, 1)
+- 3. Elastic repulsion + relative-velocity contact damping reduced over axis 3
+- Relative velocity damping on touching pairs (self-damping is 0 automatically because vx[i]-vx[i]=0)
+- 4. Branchless 3D Arena Walls + Floor + Ceiling (using per-body radius!)
+  X walls: [-halfArena + rad, +halfArena - rad]
+- Z walls
+- Floor (floorY + rad) & Ceiling (ceilY - rad)
+- Ground friction multiplier when touching floor: fric_mul = 1 - clip(pyb*40, 0, 1) * floorFric
+- 5. Mass-weighted force accumulation + Galileo-exact gravity (static invMass==0 gets 0!)
+- Integrate velocities (with air damp, ground friction, static lock, and velocity clamp)
+- Integrate 3D positions
+### `physics_compile_particles_65k`
+
+- SOLVER 6: 65,536-PARTICLE 3D GPU-OFFLOAD VORTEX & FOUNTAIN SWARM ON ANE
+  Tensor: [1, 6, S, S] FP16 -> (x, y, z, vx, vy, vz) in [-4, +4]
+- 3D Swirling vortex + central updraft fountain + gravity
+- Branchless floor / ceiling / walls
+- Integrate velocities & positions
+### `physics_compile_hair_strands`
+
+- SOLVER 7: 256-STRAND 3D INDEPENDENT HAIR / FUR SIMULATION ON ANE
+  Tensor: [1, 7, L, S] FP16 -> (dx, dy, dz, vx, vy, vz, free_mask)
+  Uses vertical-only 5x1 stretch+bend 1D strand conv [3, 3, 5, 1] so all S strands
+  flow independently without sticking to neighboring strands!
+- 3-channel independent 5x1 vertical strand stretch+bend kernel [C_out=3, C_in=3, H=5, W=1]
+- Helper: pack multiple float arrays into ONE single MIL 1.3 multi-chunk weight.bin (64-byte aligned chunks)
+- **`size_t cur = 64;`** — 64-byte file header
+- **`*(uint32_t *)(buf + off + 4) = 2;`** — FP16
+### `physics_compile_nbody_gravity_3d`
+
+- SOLVER 8: 3D NEWTONIAN N-BODY GRAVITATIONAL ASTROPHYSICS ON ANE
+  Tensor: [1, 7, 1, N] FP16 -> (x, y, z, vx, vy, vz, mass)
+  Exact O(N^2) softened 3D gravity: F_i = G * sum_j m_j * (p_j - p_i) / (|p_j - p_i|^2 + eps^2)^(3/2)
+- dx[i, j] = x[j] - x[i] (pulls body i toward body j!)
+### `physics_compile_fluid_navier_stokes`
+
+- SOLVER 9: 2D TURBULENT NAVIER-STOKES FLUID & RGB SMOKE SOLVER ON ANE
+  Tensor: [1, 6, S, S] FP16 -> (vx, vy, p, dyeR, dyeG, dyeB)
+  One single 3x3 conv computes dx/dy gradients & Laplacians across all 6 channels!
+- Pack 3 tiny 3x3 convolution kernels into ONE single multi-chunk weight.bin:
+  W_grad [12, 6, 3, 3]: outputs (d/dx for ch 0..5, d/dy for ch 0..5)
+  W_lap  [6, 6, 3, 3]:  outputs 5-point diffusion/viscosity + pressure Jacobi step
+  W_div  [1, 3, 3, 3]:  outputs pressure_new = 0.25*sum(p_nbr) - 0.125*(dvx/dx + dvy/dy)
+- d/dx: 0.5*(right - left)
+- d/dy: 0.5*(down - up)
+- **`float alpha = (c < 2) ? visc : (c == 2 ? 0.0f : 0.035f);`** — velocity viscosity + subtle dye diffusion
+- p_new = 0.245*(pL+pR+pU+pD) - 0.125*((vxR-vxL) + (vyD-vyU))
+- 1. Gradients of all 6 channels & diffusion
+- 2. Advect all 6 channels by (vx, vy): phi_adv = df - dt * (vx*gx + vy*gy)
+- 3. Pressure Jacobi projection (2 iterations fused!) + subtract grad(p) + dye buoyancy
+- Pressure gradient from previous step's gradient channels (b2 = dP/dx, b8 = dP/dy)
+### `physics_compile_softbody_3d`
+
+- SOLVER 10: 3D VOLUMETRIC SOFT-BODY / JELLY LATTICE (32x8x8 = 2,048 NODES) ON ANE
+  Tensor: [1, 48, 8, 32] FP16 (W=32 => exact 64-byte ANE row alignment!)
+  ch 0..7=dx(z), 8..15=dy(z), 16..23=dz(z), 24..47=v(x,y,z)
+  A SINGLE 24-channel 3x3 conv computes FULL 26-neighbor 3D volumetric springs!
+- W_3d [24, 24, 3, 3]: 3 axes (x,y,z) x 8 Z-layers -> 26-neighbor 3D elastic lattice Laplacian!
+- Rest Y coordinates [1, 8, 8, 32] (y in [-1.05, +1.05]) for exact 3D floor collision: y_world = restY + dy!
+### `physics_compile_ragdoll_swarm_3d`
+
+- SOLVER 11: 3D ARTICULATED RAGDOLL SWARM (32 RAGDOLLS x 8 JOINTS = 256 BODIES)
+  Combines internal skeleton bone-length spring matrices + all-pairs 3D collisions!
+  Joints per ragdoll: 0=Head, 1=Chest, 2=Pelvis, 3=LHand, 4=RHand, 5=LFoot, 6=RFoot, 7=MidSpine
+- Build [1, N, 1, N] bone stiffness & rest-length-squared matrices packed in ONE weight.bin
+- Skeleton bones + cross-bracing so ragdolls hold human silhouette while flopping!
+- **`link(b, 0, 1, 0.42f, kBone);`** — Head - Chest
+- **`link(b, 1, 7, 0.36f, kBone);`** — Chest - MidSpine
+- **`link(b, 7, 2, 0.36f, kBone);`** — MidSpine - Pelvis
+- **`link(b, 1, 2, 0.70f, kBone * 0.5f);`** — Chest - Pelvis posture brace
+- **`link(b, 1, 3, 0.58f, kBone);`** — Chest - LHand
+- **`link(b, 1, 4, 0.58f, kBone);`** — Chest - RHand
+- **`link(b, 2, 5, 0.68f, kBone);`** — Pelvis - LFoot
+- **`link(b, 2, 6, 0.68f, kBone);`** — Pelvis - RFoot
+- Pairwise diffs dx = x_i - x_j
+- 1. Collision overlap + 2. Internal Skeleton Bone-Length Spring Constraint!
+  Combined pairwise force coefficient: coeff = c_kcd * ReLU((r_i+r_j)^2 - d2) + BK * clip(BR2 - d2, -2.5, 2.5)
+  Notice: when d2 > BR2 (bone stretched), (BR2 - d2) < 0, times dx=(x_i-x_j) pulls i TOWARD j!!
+- Relative velocity damping on both touching collisions & bone joints!
+- Arena walls + floor + ceiling
+- Integrate
+### `physics_compile_gameplay_world_3d`
+
+- SOLVER 12: 3D GAMEPLAY PHYSICS WORLD ON ANE (Platform Grounding + Impact Damage HP!)
+  Tensor: [1, 10, 1, N] FP16 -> (x, y, z, vx, vy, vz, radius, invMass, hp, contactSensor)
+- 1. 3D Pairwise collisions
+- Elastic repulsion
+- Relative velocity damping + GAMEPLAY IMPACT DAMAGE!
+- Impact energy on touching pairs -> live ANE gameplay health (ch8) deduction!
+- Raised Platform / Crate Grounding Sensor with 14cm foot-probe skin (just like Jolt/Unity CharacterController!)
+- Arena walls + floor + ceiling
+- Combined Grounded Sensor (Floor OR Standing on Platform/Crate!) + Surface Friction
+- Dynamic mask + Galileo gravity + HP deduction
+- Integrate velocities & positions
+### `physics_compile_raycast_batch_3d`
+
+- SOLVER 13: 256-SIMULTANEOUS 3D GAMEPLAY RAYCAST ENGINE ON ANE!
+  65,536 Analytical 3D Ray-Sphere Tests + Closest-Hit Occlusion + 3D Hit Point!
+  Input  [1, 10, 1, N]: ch0..3=(cx,cy,cz,rad), ch4..6=(ox,oy,oz), ch7..9=(dx,dy,dz)
+  Output [1, 10, 1, N]: ch0=closest_t, ch1=ray_hit, ch2=obj_hit_mask, ch3..5=hit_xyz, ch6..9=pass
+- Broadcast rays (axis 1) against objects (axis 3): L = C - O
+- tca = dot(L, D)
+- d2 = |L|^2 - tpos^2, margin = r^2 - d2
+- Valid hit mask: hit = (margin > 0) AND (tca > 0)
+- t_cand = hit * t_ent + (1 - hit) * 100.0
+- Closest hit distance per ray via native ANE reduce_min!
+- Occlusion-accurate object hit mask: ONLY the closest object hit by each ray gets flagged!
+- Exact 3D hit point = O + D * closestT
+### `MilSSA`
+
+- Tiny flat-SSA MIL 1.3 builder helper (MIL 1.3 requires flat SSA statements, no nested op calls!)
+### `physics_compile_obb_3d`
+
+- SOLVER 14 (PHASE 1): TRUE 3D ORIENTED BOXES (OBBs) + QUATERNION ROTATION + REAL TORQUE!
+  Tensor: [1, 17, 1, N] FP16 ->
+  0..2: pos(x,y,z) | 3..5: vel(vx,vy,vz) | 6..9: quat(qx,qy,qz,qw)
+  10..12: angVel(wx,wy,wz) | 13..15: halfExtents(hx,hy,hz) | 16: invMass
+- 1. Quaternion -> 3x3 axes (u, v, w)
+- 2. All 8 world-space corners & corner velocities [1, 8, 1, N]
+- 3. Floor + 4 Arena Walls on all 8 corners (with real torque & floor friction!)
+- 4. OBB-vs-OBB Collisions: ALL 8*N corners (slightly inset 0.97 + 1cm face pad so flush identical-width stacks get crisp face normals!)
+- Winning shallowest face axis (SAT face normal!) — *1000 ensures crisp 1.0 with zero Z-leak!
+- Relative velocity at contact point (including box j's angular velocity w_j x d_j!)
+- 5A. ACTION on box i's corners + floor/walls -> net force & torque (r_c x F_c)
+- 5B. NEWTON'S 3RD LAW REACTION on box j: F_j = -sum_k(F_pair), tau_j = -sum_k(d_j x F_pair)
+- 6. Integrate Linear & Angular Velocity + Quaternion Orientation + Renormalize!
+- Exact Quaternion derivative: dq = 0.5*dt * (w x q), then normalize via ANE sqrt + real_div!
+### `physics_compile_raycast_trimesh_3d`
+
+- SOLVER 15 (PHASE 2A): EXACT MÖLLER-TRUMBORE 3D RAY-vs-TRIANGLE-MESH ENGINE ON ANE!
+  Input  [1, 8, 1, R]: (ox, oy, oz, dx, dy, dz, pad, pad)
+  Output [1, 8, 1, R]: (closest_t, ray_hit, hit_x, hit_y, hit_z, hit_nx, hit_ny, hit_nz)
+- Pad T up to a multiple of 32 (64-byte FP16 alignment!)
+- Pack triangle arrays [1, 1, 1, T]: v0(x,y,z), e1(x,y,z), e2(x,y,z), n(x,y,z)
+- h = D x e2
+- a = dot(e1, h), safe inv_a = a / (a^2 + eps)
+- s = O - v0, u = dot(s, h) * invA
+- q = s x e1, v = dot(D, q) * invA, t = dot(e2, q) * invA
+- Exact branchless WATER-TIGHT barycentric hit gate (2mm seam eps prevents rays slipping between quad triangles!)
+- Winning triangle surface normal
+### `physics_compile_trimesh_capsule_world_3d`
+
+- SOLVER 16 (PHASE 2B + 3): 3D CAPSULE CHARACTER CONTROLLER & BODIES vs ARBITRARY 3D TRIANGLE MESH!
+  Tensor: [1, 10, 1, N] FP16 -> (x, y, z, vx, vy, vz, radius, halfHeight, invMass, groundedSensor)
+  - Exact closest point on EVERY triangle (v0, v1, v2) using precomputed dual barycentric basis!
+  - Upright Capsule axis segment clamping: seg_y = py + clip(cp.y - py, -hh, +hh) (hh=0 => sphere!)
+  - Plus full N x N dynamic body collisions + floor + 4 arena walls!
+- Precompute for each triangle: v0, e1, e2, normal n, and dual barycentric vectors bu, bv!
+  For any point q on the triangle plane: u = dot(q - v0, bu), v = dot(q - v0, bv)!
+- 1. EXACT CLOSEST POINT ON EVERY 3D TRIANGLE + VERTICAL CAPSULE SEGMENT CLAMPING!
+  Project capsule foot point (px, py - hh, pz) onto triangle plane for ramps/floors, while segY handles full shaft height!
+- Barycentric (u, v) via precomputed dual basis -> clamp to triangle simplex!
+- Closest point on triangle: cp = v0 + uf*e1 + vf*e2
+- TRUE 3D VERTICAL CAPSULE AXIS CLOSEST POINT: segY = clamp(cpy, py - hh, py + hh)!
+- Vector from triangle closest point to capsule axis closest point
+- Outward contact normal & spring + velocity damping along normal
+- Triangle-Mesh Slope Grounding Sensor (8cm foot skin & slope normal.y > 0.45 -> walkable ramp/stairs!)
+- 2. N x N Dynamic Body-vs-Body Collisions
+- 3. Floor (using capsule bottom = py - hh - rad!) & 4 Arena Walls
+- 4. Integrate
+### `physics_compile_spatial_tiled_3d`
+
+- SOLVER 17 (PHASE 4): SPATIAL-TILE BROADPHASE 3D RIGID-BODY SOLVER (4,096 ACTIVE 3D BODIES!)
+  Tensor: [1, 8, K, B] FP16 (K=16 spatial tiles x B=256 bodies = 4,096 active 3D rigid bodies!)
+  Breaks the O(N^2) wall: 16 x 256^2 = 1.05M pair checks instead of 16.78M!
+- Use batch dimension = K (spatial tiles)! ANE executes all K tiles in ONE single batched dispatch!
+  Shape: [K, 8, 1, B] FP16 -> total elements = K * 8 * B = 4,096 * 8 = 32,768 FP16 (64 KB!)
+
+## `app/ANEPhysicsApp.mm`
+
+### `SimMode`
+
+- **`MODE_OBB_TORQUE  = 0,`** — PHASE 1: 128 True 3D Oriented Boxes + Quaternion Rotation + Real 3D Torque (Dominoes & Jenga!)
+- **`MODE_TRIMESH_CAP = 1,`** — PHASE 2+3: Playable 1.6m 3D Capsule + Real 3D Triangle-Mesh Level + Möller-Trumbore Ray-Triangle!
+- **`MODE_TILED_4096  = 2,`** — PHASE 4: Spatial-Tile Broadphase — 4,096 ACTIVE 3D RIGID BODIES (16 Tiles x 256) in 521 us/step!
+- **`MODE_GAMEPLAY_3D = 3,`** — PLAYABLE NPU GAME: WASD + Space Jump + ANE 256-Raycast Laser & Enemy LOS + ANE Impact Damage!
+- **`MODE_CITY_1024   = 4,`** — Dual-ANE 1,024-Body 3D Destructible Multi-Building City + Live ANE #1 Shockwave/Fire Floor!
+- **`MODE_VFX_262K    = 5,`** — HW MTLSharedEvent SYNC (0 CPU wait): 262,144 3D Particles (ANE #0) + 512 3D Hair Strands (ANE #1)!
+- **`MODE_RAGDOLLS_3D = 6,`** — Dual-ANE: 32 Articulated 8-Joint 3D Ragdolls (256 Jointed Bodies) + Blast Floor!
+- **`MODE_NBODY_512   = 7,`** — ANE 3D Newtonian N-Body Gravity: 512-Star Colliding 3D Spiral Galaxies (262,144 1/r^2 pairs/step)!
+- **`MODE_FLUID_NS    = 8,`** — ANE 256x256 Turbulent Navier-Stokes Fluid & RGB Smoke!
+- **`MODE_SOFTBODY_3D = 9,`** — ANE 32x8x8 (2,048-Node) 3D Volumetric Squishy Jelly Soft-Body!
+- **`MODE_CLOTH_3D    = 10,`** — ANE 64x64 (4,096-Vertex, 24k Springs) 3D Elastic Cloth!
+- **`MODE_WAVE_OPTICS = 11,`** — ANE 256x256 Isotropic Wave Tank + Solid Obstacles!
+- **`MODE_BLAST_2D    = 12,`** — Dual-ANE 256x256 Destructible Masonry + 256 2D Shrapnel!
+### `clampf`
+
+- **`static constexpr int OBB_N   = 128;`** — 128 Full 3D Oriented Boxes with real Quaternion Rotation & Torque!
+- **`static constexpr int CAP_N   = 128;`** — 128 3D Capsules/Bodies colliding against real 3D Triangle Mesh!
+- **`static constexpr int TILE_K  = 16;`** — 16 spatial tiles x 256 bodies = 4,096 ACTIVE 3D RIGID BODIES!
+- **`static constexpr int GAME_N  = 256;`** — 256 3D gameplay entities + 256 simultaneous 3D raycasts!
+- **`static constexpr int PART_S  = 512;`** — 512x512 = 262,144 3D particles!
+- **`static constexpr int HAIR_S  = 512;`** — 512 independent strands x 32 segs = 16,384 hair nodes!
+- **`static constexpr int RAG_CNT = 32;`** — 32 articulated 8-joint 3D ragdolls = 256 bodies!
+- **`static constexpr int NBODY_N = 512;`** — 512 gravitating 3D stars/black holes!
+### `BodyMeta3D`
+
+- **`float shapeType;`** — 0=brick/building block, 1=boulder, 2=static pillar/bridge, 3=molten cannonball/meteor
+### `makeLookAt`
+
+- DISPLAY-ONLY RETINA METAL SHADERS — ZERO GPU COMPUTE KERNELS!
+  Every shader reads DIRECTLY from Dual ANE zero-copy IOSurfaces!
+### `FloorVSOut (MSL Shader)`
+
+- ---------- 1. 3D CITY FLOOR + LIVE ANE #1 BLAST/FIRE PROJECTION + FAST CONTACT SHADOWS ----------
+### `floor3DFS (MSL Shader)`
+
+- Urban road markings across the 3D city arena!
+- Strided soft ambient shadows (capped to <=128 samples so 1,024-body Retina stays locked at 120 FPS!)
+### `Body3DVSOut (MSL Shader)`
+
+- ---------- 2. 3D INSTANCED RIGID BODIES (UP TO 1,024 3D BUILDING BLOCKS, BOULDERS & RAGDOLL JOINTS!) ----------
+### `obb3DVS (MSL Shader)`
+
+- ---------- PHASE 1: TRUE 3D ORIENTED BOXES (READS REAL ANE QUATERNION & HALF-EXTENTS ZERO-COPY!) ----------
+- Real ANE-integrated Quaternion -> 3x3 rotation matrix (ZERO fake spin!)
+- Cube mesh is [-0.94..+0.94], scale by 1.064 * (hx, hy, hz) for exact visual contact with OBB faces!
+### `trimesh3DVS (MSL Shader)`
+
+- ---------- PHASE 2+3: 3D ARCHITECTURAL TRIANGLE-MESH LEVEL & TRUE 3D CAPSULE CHARACTER SHADERS ----------
+### `capsule3DVS (MSL Shader)`
+
+- Stretch sphere vertically by (rad + hh) to show exact 1.6m-tall 3D Capsule silhouette!
+### `tiled4096VS (MSL Shader)`
+
+- ---------- PHASE 4: 4,096 BATCHED SPATIAL-TILE 3D BODIES ([16, 8, 1, 256] ZERO-COPY FROM ANE!) ----------
+### `LineVSOut (MSL Shader)`
+
+- ---------- 3. 3D RAGDOLL SKELETON BONES (READS DIRECTLY FROM ZERO-COPY ANE RAGDOLL IOSURFACE!) ----------
+### `ragdollBoneVS (MSL Shader)`
+
+- 32 ragdolls x 7 bones x 2 endpoints = 448 line vertices
+### `LaserSeg3D (MSL Shader)`
+
+- 3D Gameplay Laser Beams (Player Hitscan Sight + 24 AI Enemy LOS Rays — endpoints read directly from ANE #1 Raycast Engine!)
+### `PartVSOut (MSL Shader)`
+
+- ---------- 4. 262,144 3D PARTICLES (ZERO-COPY + HW MTLSharedEvent SYNC!) ----------
+### `hair512VS (MSL Shader)`
+
+- ---------- 5. 512 INDEPENDENT 3D HAIR STRANDS x 32 SEGMENTS (16,384 VERTICES!) ----------
+### `nbody512VS (MSL Shader)`
+
+- ---------- 6. 512-BODY 3D NEWTONIAN N-BODY GALAXIES (ZERO-COPY FROM ANE!) ----------
+### `softbody3DVS (MSL Shader)`
+
+- ---------- 7. 32x8x8 = 2,048-NODE 3D VOLUMETRIC SOFT-BODY JELLY (ZERO-COPY FROM ANE!) ----------
+- 2048 nodes: z in 0..7, y in 0..7, x in 0..31 -> [1, 48, 8, 32]
+### `GridUniforms (MSL Shader)`
+
+- ---------- 8. 2D FLUID, DESTRUCTION, WAVE, SHRAPNEL & 3D CLOTH SHADERS ----------
+### `@implementation FullSuiteView`
+
+- 18 Direct-to-Silicon M6 ANE Physics Solvers — ZERO GPU compute, ZERO CPU fallback!
+- **`ANEKernel *_obbK;`** — PHASE 1: 128 Full 3D Oriented Boxes + Quaternion Rotation + Real Torque!
+- **`ANEKernel *_triCapK;`** — PHASE 2+3: 128 3D Capsules/Bodies vs Real 3D Triangle-Mesh Level!
+- **`ANEKernel *_rayTriK;`** — PHASE 2A: 256 Simultaneous Exact Möller-Trumbore Ray-vs-Triangle-Mesh!
+- **`ANEKernel *_tiled4096K;`** — PHASE 4: 16 Spatial Tiles x 256 Bodies = 4,096 ACTIVE 3D RIGID BODIES!
+- **`ANEKernel *_gameK;`** — 256-body 3D Gameplay World (Player + Platform Grounding + Impact Damage HP!)
+- **`ANEKernel *_rayK;`** — 256-simultaneous 3D Gameplay Raycast Engine (65,536 tests + occlusion!)
+- **`ANEKernel *_cityK;`** — 1,024 3D rigid bodies (gravity)
+- **`ANEKernel *_cityZGK;`** — 1,024 3D rigid bodies (Zero-G)
+- **`ANEKernel *_blastK;`** — 256x256x6 destructible blast/fire/smoke
+- **`ANEKernel *_part262kK;`** — 262,144 3D particles (512x512 x 4 substeps)
+- **`ANEKernel *_hair512K;`** — 512 3D hair strands x 32 segs (16,384 nodes)
+- **`ANEKernel *_ragdollK;`** — 32 articulated 8-joint 3D ragdolls (256 jointed bodies)
+- **`ANEKernel *_nbodyK;`** — 512 3D Newtonian gravitating stars/black holes
+- **`ANEKernel *_fluidK;`** — 256x256x6 Navier-Stokes turbulent fluid & RGB smoke
+- **`ANEKernel *_softBodyK;`** — 32x8x8 (2,048-node) 3D volumetric squishy jelly
+- **`ANEKernel *_clothK;`** — 64x64 (4,096-vertex) 3D cloth
+- **`ANEKernel *_waveK;`** — 256x256 wave optics + solid obstacles
+- **`ANEKernel *_shrap2DK;`** — 256 2D shrapnel rigid bodies
+- TRUE ZERO-COPY Metal buffers wrapping EVERY ANE IOSurface directly!
+- TRUE ZERO-CPU-ROUNDTRIP HARDWARE SYNC EVENTS (ANE firmware -> MTLSharedEvent -> Metal GPU!)
+- Playable NPU Game State (WASD + Space Jump + Aim Raycast + Enemy LOS + Score!)
+### `-[FullSuiteView initAllSolversAndDisplay:]`
+
+- Build the Phase 2+3 Architectural 3D Level Triangle Mesh (30-deg Ramp + Upper Deck + Open Doorway Wall + Side Ramps!)
+- 1. Wide 30-degree sloped ramp rising toward -Z (from z=+2.0, y=-2.5 up to z=-1.46, y=-0.50!)
+  2. Elevated Upper Sniper Deck at y = -0.50
+  3. Solid Wall with OPEN DOORWAY PORTAL at z = +3.2 (open portal x in [-1.1, +1.1]!)
+- 4. Side angled cover walls
+- Compile ALL 18 Direct-to-Silicon MIL 1.3 Physics Solvers straight onto M6 ANE!
+- Display-Only Retina Metal Setup (ZERO GPU compute!)
+- Wrap ALL ANE kernels' ping-pong IOSurfaces directly as TRUE ZERO-COPY Metal buffers!
+- **`_laserBuf    = [_dev newBufferWithLength:32 * 48                     options:MTLResourc...`** — up to 32 LaserSeg3D (48B each)
+- Background IOKit Dual-ANE power poller (0 us on UI thread!)
+### `-[resetOBBScene:]`
+
+- PHASE 1: 128 TRUE 3D ORIENTED BOXES (OBBs) + QUATERNION ROTATION + REAL TORQUE!
+### `-[FullSuiteView resetOBBScene:]`
+
+- **`p[9*OBB_N + i] = (__fp16)1.0f;`** — identity quat
+- Build quaternion: R_y(yaw) * R_z(tiltZ)
+- DOMINOES + FLAT-STACKED JENGA TOWER!
+  1. 18-Domino curved line smashing right into a 5-story flat Jenga tower!
+- 2. Flat-stacked 3D Jenga Tower at the end of the dominoes (x = +3.9!)
+- 3. Second parallel flat-stacked brick wall in back (z = -2.4) + tilted dropping blocks!
+- 4. Three tilted rectangular blocks dropping from midair so you immediately watch real corner torque tip them flat!
+- MASSIVE 3D JENGA SKYSCRAPER + TUMBLING WRECKING CUBE!
+### `-[resetTriMeshCapsuleScene]`
+
+- PHASE 2 + 3: PLAYABLE 1.6m 3D CAPSULE CHARACTER + REAL TRIANGLE-MESH LEVEL!
+### `-[FullSuiteView resetTriMeshCapsuleScene]`
+
+- Slot 0: YOU — 1.6m-tall 3D Capsule Character (rad=0.30, halfHeight=0.50) at bottom of the 30-deg triangle ramp!
+- 28 dynamic boulders & orbs perched on the upper deck & ramp ready to roll down!
+### `-[resetTiled4096Scene]`
+
+- PHASE 4: SPATIAL-TILE BROADPHASE — 4,096 ACTIVE 3D RIGID BODIES (16 TOWERS)!
+### `-[FullSuiteView resetTiled4096Scene]`
+
+- 16 spatial tiles in a 4x4 megacity grid — 256 active 3D blocks per tower = 4,096 ACTIVE 3D BODIES!
+### `-[resetPlayableGame]`
+
+- SCENE 0: PLAYABLE 3D NPU ARENA GAME (WASD + JUMP + ANE RAYCAST LASER + ENEMY LOS!)
+### `-[FullSuiteView resetPlayableGame]`
+
+- **`p[1*GAME_N + i] = (__fp16)-50.0f;`** — park inactive slots cleanly out of play
+- Slot 0: THE PLAYER! (Glowing Cyan-Gold Hero!)
+- Slots 1..30: Raised Static Stone Platforms, Jump Pads & Solid Cover Pillars (invMass = 0!)
+- Stepping-stone jump staircase up to central sniper platform!
+- Two tactical cover walls (hide behind these to break Enemy AI Line-of-Sight raycasts!)
+- Raised east & west sniper towers
+- Slots 32..95: Dynamic Pushable & Destructible Cover Crates!
+- Slots 112..127: 16 Red Glowing Enemy Target Drones (ANE tracks HP + shoots live LOS rays toward player!)
+### `-[FullSuiteView firePlayableWeapon]`
+
+- 1. Apply INSTANT ANE Hitscan Laser Damage to whichever exposed enemy/crate ANE #1 Ray #0 hit!
+- 2. Also fire a physical 3D Plasma Bolt (triggers ANE-computed collision impact damage!)
+### `-[clearBlastFloor]`
+
+- SCENE 1: 1,024-BODY FULLY DESTRUCTIBLE 3D MULTI-BUILDING CITY!
+### `-[FullSuiteView load3DCityScene:]`
+
+- FULL 3D DESTRUCTIBLE CITY WITH 7 MULTI-STORY BUILDINGS (~900+ LIVE 3D BLOCKS!)
+  1. NW Glass Skyscraper (4x4 hollow x 10 stories = 124 blocks)
+  2. NE Sandstone Skyscraper (4x4 hollow x 10 stories = 124 blocks)
+  3. Central Grand Citadel (5x5 hollow x 7 stories = 121 blocks)
+  4. SW Brick Apartment Building (4x3 hollow x 7 stories = 72 blocks)
+  5. SE Concrete Office Tower (4x3 hollow x 8 stories = 82 blocks)
+  6. North Command Keep (3x3 hollow x 9 stories = 73 blocks)
+  7. South Twin Bridge Towers + Arched Bridge Deck (static cyan piers + destructible deck!)
+- Static bridge piers (invMass=0 -> immovable) + destructible roadway blocks across!
+- West & East perimeter guard walls
+- Two giant opening wrecking boulders already screaming toward the Central Citadel!
+- SCENE 1: MASSIVE 1,024-BODY BOULDER AVALANCHE VALLEY!
+  Wide static diagonal canyon chute (invMass=0)
+- Village of 6 brick houses waiting at the foot of the avalanche!
+- 40 giant heavy granite boulders crashing down the ramp!
+### `-[resetVFX262kAndHair]`
+
+- SCENES 2-9: 262k PARTICLES+HAIR, 32 RAGDOLLS, N-BODY, FLUID, SOFT-BODY, CLOTH, WAVE, BLAST
+### `-[FullSuiteView resetRagdolls3D]`
+
+- 8 joints per ragdoll: 0=Head, 1=Chest, 2=Pelvis, 3=LHand, 4=RHand, 5=LFoot, 6=RFoot, 7=MidSpine
+### `-[FullSuiteView resetNBodyGalaxies]`
+
+- Two colliding 3D spiral galaxies (256 stars each) with supermassive black-hole cores!
+- Supermassive core at base + 0
+### `-[FullSuiteView resetFluidJets]`
+
+- Inject two colliding turbulent neon plasma jets (left cyan -> right, right orange-magenta -> left)!
+### `-[FullSuiteView dropSoftBodyJelly]`
+
+- Lift entire 32x8x8 volumetric jelly block +2.0m into the air with a slight playful spin/tilt!
+### `-[stepAndPresent]`
+
+- MAIN FRAME LOOP: 100% DIRECT DUAL-ANE PHYSICS + ZERO-COPY RETINA METAL DISPLAY
+### `-[FullSuiteView stepAndPresent]`
+
+- Visual spin/cooling on 3D city & ragdoll metadata (zero physics math on CPU!)
+- Continuous interactive jet emitter in Fluid mode so vortices stay alive & lush!
+- 1. 100% DIRECT-TO-SILICON DUAL-ANE PHYSICS EXECUTION
+- PHASE 1: 128 Full 3D Oriented Boxes with real Quaternion Rotation & Torque (3 substeps/frame!)
+- PHASE 2 + 3: Playable 1.6m 3D Capsule Character + Real 3D Triangle-Mesh Level + Möller-Trumbore Ray-Triangle!
+- Feed Player's Aim Ray (#0) into ANE #1 Möller-Trumbore Ray-vs-Triangle-Mesh solver!
+### `LaserSeg3D`
+
+- Read ANE #1 Möller-Trumbore triangle hit point & exact hit surface normal!
+- **`ls[lc++] = {{end0.x, end0.y, end0.z, 1}, {nEnd.x, nEnd.y, nEnd.z, 1}, {1.0f, 0.85f, 0.2...`** — Yellow surface normal vector!
+- PHASE 4: 4,096 ACTIVE 3D RIGID BODIES (16 Spatial Tiles x 256) on ANE #0 || Blast Floor on ANE #1!
+- PLAYABLE NPU GAMEPLAY LOOP:
+  1) Apply player WASD + Spacebar Jump (ONLY allowed if ANE's contactSensor says grounded!)
+  2) Copy 256 world objects + build Player Aim Ray (#0) + 16 AI Enemy LOS Rays (#1..16)
+  3) Run ANE #0 (3D Gameplay World + Grounding + Damage) || ANE #1 (256 Simultaneous 3D Raycasts) CONCURRENTLY!
+- Camera-relative WASD steering
+- ANE-Gated Platformer Jump!
+- Check enemies whose ANE-computed HP hit 0 -> award score & clear!
+- Gentle patrol hover velocity so targets move in 3D!
+- Populate ANE #1's 256-Raycast tensor with live world objects + Player Aim Ray + 16 AI LOS Rays!
+- Exclude player self from Ray #0 by offsetting origin just outside player radius along aim dir
+- Rays #1..16: Live AI Enemy Line-of-Sight checks from each living enemy straight toward the player!
+- CONCURRENT DUAL-ANE GAMEPLAY TICK (~206 us total!): ANE #0 World || ANE #1 256 Raycasts!
+- Read ANE #1 raycast hit endpoints to draw crisp 3D Player Laser + AI Enemy LOS rays!
+- Check if ANE ray hit the player (close to pNow) vs blocked by a cover wall!
+- DUAL-ANE 3D CITY: ANE #0 runs 2 full 1,024-body 3D rigid-body steps (2.1M 3D pair checks!)
+  WHILE ANE #1 runs 6 fused shockwave/fireball floor steps IN PARALLEL!
+- TRUE ZERO-CPU-ROUNDTRIP HARDWARE MTLSharedEvent SYNC!
+- 2. TRUE ZERO-COPY RETINA METAL DISPLAY (NO GPU COMPUTE!)
+- Draw ALL 128 True 3D Oriented Boxes reading ANE's real Quaternion & Half-Extents zero-copy!
+- Draw the real 3D Architectural Triangle-Mesh Level (30-deg Ramp + Upper Deck + Open Doorway Wall!)
+- Draw the 1.6m-tall 3D Capsule Character + Dynamic Orbs directly from ANE #0 IOSurface!
+- Draw ALL 4,096 ACTIVE 3D RIGID BODIES straight from ANE #0's [16, 8, 1, 256] Zero-Copy IOSurface!
+- Draw LIVE ANE #1 3D Player Laser Sight + 16 Enemy Line-of-Sight Rays!
+### `-[FullSuiteView updateAimRayFromPt:]`
+
+- Intersect mouse ray with player's horizontal plane (y = player.y) to aim hero's 3D laser cleanly!
+
+## `tests/verify_ane_only.mm`
+
+### `main`
+
+- 1. Fail-closed verification
+- 2. Solver 1: 2D Wave & Solid Obstacle Tank (256x256, 8 fused substeps)
+- Open water = 1.0, solid barrier wall with double slit at x=128!
+- Drop ripple on left side of barrier at (90, 128)
+- **`float wallLeak = fabsf(waveState[0 * WS * WS + 128 * WS + 128]);`** — inside solid wall!
+- 3. Solver 2: 3D Elastic Cloth Mesh (64x64 = 4,096 vertices, 8 fused substeps)
+- Pin top row hooks (row 0, every 16th vertex + corners) -> free_mask = 0.0; rest = 1.0
+- **`float pinMove = fabsf(clothState[1 * CN * CN + 0 * CN + 0]);`** — pinned top-left corner dy
+- **`float midSag = clothState[1 * CN * CN + (CN / 2) * CN + (CN / 2)];`** — center dy (should sag < 0!)
+- **`float midWind = clothState[2 * CN * CN + (CN / 2) * CN + (CN / 2)];`** — center dz (wind > 0!)
+- 4. Solver 3: Branchless Rigid-Body Collision Engine (128 bodies, 16,384 pairs/step on ANE)
+- Set bodies 0 and 1 on direct head-on collision course at center!
+- 5. DUAL-ANE CONCURRENT EXECUTION: Run Wave Tank (ANE 0) + Cloth Mesh (ANE 1) AT THE SAME TIME!
+- 6. Solver 4: DESTRUCTIBLE BLAST, SHATTERING WALLS, FIREBALL & RISING SMOKE (256x256, 6 ch, 6 fused steps)
+- 7. 256-Body Shrapnel Rigid Bodies (65,536 pair checks/step) + DUAL-ANE Blast + 256 Shrapnel!
+- Pack 2 shrapnel steps on ANE #1 completely inside ANE #0's 6-step blast window!
+- 8. FULL 3D VARIABLE-RADIUS, VARIABLE-MASS RIGID-BODY SOLVER (256 3D bodies, 65,536 pairs/step!)
+- Body 0: Giant heavy 3D boulder (r=0.55, invMass=0.20) moving +X at 6.0 m/s
+- Body 1: Light wall brick (r=0.26, invMass=1.0) right in its path!
+- Body 2: Static immovable pillar (r=0.40, invMass=0.0)
+
+## `tests/verify_full_suite.mm`
+
+### `main`
+
+- 1. 1,024-Body 3D Destructible City Rigid-Body Engine
+- 2. 512-Body 3D Newtonian N-Body Gravity
+- Body 0 at x=-2, Body 1 at x=+2 with heavy mass=5 -> must pull Body 0 toward +X!
+- 3. 256x256 Turbulent Navier-Stokes Fluid & RGB Smoke
+- **`p[0*S*S + y*S + x] = (__fp16)1.8f;`** — rightward jet
+- **`p[3*S*S + y*S + x] = (__fp16)2.0f;`** — red dye
+- 4. 32x8x8 Volumetric 3D Soft-Body Jelly Lattice (2,048 nodes!)
+- Drop from +1.2m above center
+- 5. 32 Articulated 8-Joint 3D Ragdolls (256 constrained + colliding 3D joints)
+- Stretch ragdoll 0's head (joint 0) vs chest (joint 1) to 1.2m (rest=0.42m) -> bone must pull them together!
+- **`p[0*N + 0] = (__fp16)0.0f; p[1*N + 0] = (__fp16)1.2f;`** — head
+- **`p[0*N + 1] = (__fp16)0.0f; p[1*N + 1] = (__fp16)0.0f;`** — chest
+- 6. 262,144-Particle Swarm + 512-Strand Hair Dual-ANE Concurrent Test
+- **`ane_step_dual(p262k, h512, &uA, &uB);`** — warmup
+
+## `tests/verify_gameplay_ane.mm`
+
+### `seedGameplayTestWorld`
+
+- Park inactive slots out of play at y = -50.0 (invMass = 0 so they never move or interact)
+  Slot 0: Player hovering above a raised static platform at y = -0.15 (platform top is y = -0.70, touch at y = -0.35)
+- Slot 1: Raised static platform directly under player at y = -1.2, rad = 0.50 (invMass=0!)
+- Slot 2: Enemy target drone at x=+2.0, y=-1.5, z=0.0, HP=1.0
+- Slot 3: Fast plasma projectile flying straight into Enemy Drone at vx = +14.0 m/s!
+### `main`
+
+- [1] BIT-EXACT DETERMINISM TEST (200 STEPS x 2 INDEPENDENT RUNS!)
+- [2] RAISED-PLATFORM GROUNDING SENSOR + ANE IMPACT DAMAGE HP PROOF!
+- Step 1: player is midair above platform -> contactSensor MUST be 0
+- Run 90 steps: player lands & settles on raised static platform AND projectile slams enemy drone!
+- [3] 256 SIMULTANEOUS 3D GAMEPLAY RAYCASTS (65,536 TESTS + OCCLUSION!)
+- Place Cover Wall (obj #5) at z = +2.5, rad = 0.5 (front surface at z = +2.0!)
+  Place Occluded Enemy (obj #6) directly BEHIND cover at z = +5.5, rad = 0.5
+  Place Exposed Enemy (obj #7) off to the right at x = +4.0, rad = 0.5 (front surface at x = +3.5!)
+- Ray #0: shoots straight down +Z -> MUST hit Cover #5 at t=2.0 and NOT Occluded Enemy #6!
+- Ray #1: shoots straight down +X -> MUST hit Exposed Enemy #7 at t=3.5!
+  Ray #2: shoots straight UP +Y -> MUST MISS (t=100.0, hit=0.0)!
+- [4] 10-KILOMETER FLOATING-ORIGIN OPEN WORLD PROOF (SOLVES 64m FP16 FREEZE!)
+- **`double worldOriginX = 10000.0;`** — Player starts TEN KILOMETERS from world origin!
+- Local coords near 0.0, velocity = +1.0 m/s (the exact speed that FREEZES dead at 64m in raw FP16!)
+- Run 240 steps (2.0 seconds of slow walking at 1 m/s at x = 10,000 m!) with automatic floating-origin rebasing!
+- **`wp[3*N+0] = (__fp16)1.0f;`** — hold constant walk speed 1.0 m/s
+- [5] DUAL-ANE CONCURRENT GAMEPLAY TICK (ANE #0 Physics || ANE #1 256 Raycasts)
+
+## `tests/verify_obb_3d.mm`
+
+### `clearBoxes`
+
+- **`p[1*N + i] = (__fp16)-50.0f;`** — park inactive out of play
+- **`p[9*N + i] = (__fp16)1.0f;`** — identity quaternion qw = 1
+### `main`
+
+- [1] TILTED CORNER DROP -> REAL TORQUE TIPPING & FLAT SETTLING!
+- [2] FLAT 3-BRICK VERTICAL STACK STABILITY!
+- [3] REAL 3D DOMINO CHAIN TOPPLE (5 TALL THIN DOMINOES)!
+- **`float tilt = (d == 0) ? 0.22f : 0.0f;`** — tilt Domino #0 slightly right & give it a nudge!
+- [4] SPEED BENCHMARK: 64 OBBs AND 128 OBBs!
+
+## `tests/verify_trimesh_capsule.mm`
+
+### `main`
+
+- Build a REAL 3D architectural level triangle mesh:
+  1. 30-degree sloped ramp rising along -Z (from z=+2.0, y=-2.5 up to z=-1.464, y=-0.50!)
+  2. Wall with an OPEN DOORWAY PORTAL at z = -2.0 (left pillar x in [-4,-1], right pillar x in [+1,+4], lintel above y=0.5!)
+  3. Upper platform deck at top of ramp (y = -0.50, z in [-3.5, -1.464])
+  30-deg sloped ramp: width x in [-2.5, +2.5], rise dy=2.0 over run dz=3.464 -> slope angle = 30 deg, normal=(0, cos30, sin30)=(0, 0.866, 0.500)!
+  Upper deck at y = -0.5
+  Doorway wall at z = +3.0 (facing -Z toward origin): LEFT solid wall x in [-4, -1], RIGHT solid wall x in [+1, +4], OPEN PORTAL x in [-1, +1]!
+- Lintel above doorway (y in [+1.2, +2.5], x in [-1, +1])
+- [1] PHASE 2A: EXACT MÖLLER-TRUMBORE 3D RAY-vs-TRIANGLE-MESH (256 RAYS)!
+- Ray 0: straight through OPEN DOORWAY PORTAL (x=0, y=0, z=0 -> +Z) -> MUST PASS THROUGH (miss=100.0)!
+  Ray 1: at LEFT WALL beside doorway (x=-2.0, y=0, z=0 -> +Z) -> MUST HIT at exact t = 3.000 m!
+  Ray 2: straight DOWN onto 30-deg SLOPED RAMP at (x=0, y=1.0, z=0.268 -> -Y) -> midpoint of ramp is y=-1.50 -> t=2.500 m, normal=(0, 0.866, 0.500)!
+- [2] PHASE 2B + 3: TRUE 3D CAPSULE CHARACTER CONTROLLER CLIMBING 30-DEG TRIANGLE RAMP!
+- Slot 0: 1.6m-tall 3D Capsule Character (rad=0.30, halfHeight=0.50 -> bottom at y-0.80) at foot of 30-deg ramp (z=+2.1)!
+- Slot 1: Capsule walking straight into the solid LEFT doorway wall (x=-2.0, z=+2.0 -> +Z) -> MUST STOP before z=+3.0!
+- Smooth character controller steering (never overwrite wall collision impulse!)
+- [3] PHASE 4: SPATIAL-TILE BROADPHASE — 4,096 ACTIVE 3D RIGID BODIES IN ONE ANE DISPATCH!
+- Seed all 16 tiles x 256 bodies = 4,096 active 3D falling & colliding bodies!
+
+## `tests/bench_gpu_offload.mm`
+
+### `VSOut (MSL Shader)`
+
+- 1. Heavy AAA-style 3D Fragment Render Load (raymarched PBR lighting pass on 1920x1080 target)
+  Simulates a saturated GPU rendering frame so we can measure REAL GPU time saved by offloading physics to ANE!
+### `heavyRenderFS (MSL Shader)`
+
+- 48-step volumetric/raymarch PBR lighting loop to keep M6 GPU ALU saturated (~6-10 ms/frame at 1080p)
+- Sample 1 particle from the zero-copy ANE particle buffer so the render pass genuinely consumes ANE output!
+### `gpuParticles65k (MSL Shader)`
+
+- 2. Identical 65,536-Particle 3D Vortex & Fountain Physics Compute Shader (for honest GPU vs ANE offload comparison!)
+### `gpuHairStrands (MSL Shader)`
+
+- 3. Identical 256-Strand x 32-Segment 3D Hair Physics Compute Shader (8,192 nodes x 8 substeps)
+### `main`
+
+- 1. COMPILE 65,536-PARTICLE VORTEX SWARM & 256-STRAND 3D HAIR ON ANE!
+- Seed 65,536 particles in a 3D ring around the center
+- Test strand independence: zero wind test? We have uniform wind, so check root pin + lateral delta between nudged strand #10 vs #11!
+- Give strand #10 an extra sideways kick at mid-strand (row 16), leave strand #11 & #12 untouched
+- 3. ZERO-COPY + ZERO-CPU-ROUNDTRIP HARDWARE SYNC PROOF ON 65k PARTICLES!
+- Immediately queue GPU wait BEFORE ANE finishes!
+- 4. HEAD-TO-HEAD GPU RESOURCE OFFLOAD BENCHMARK!
+  Saturated 1080p Raymarch Render + 4x 65k Particle Substeps + 8x Hair Substeps
+- Run multiple particle/hair batches per frame to represent a heavy AAA visual VFX budget:
+  - 16 x 4 substeps on 65,536 particles = 4,194,304 particle updates/frame!
+  - 16 x 8 substeps on 8,192 hair nodes  = 1,048,576 hair-node updates/frame!
+  While GPU renders a saturated 1080p 48-step volumetric raymarch pass (~2.5 ms/frame).
+- (A) Baseline: Heavy 1080p Render ONLY
+- (B) Traditional GPU Compute: Heavy 1080p Render + 1.05M Particle Updates + 262k Hair Updates ALL ON GPU
+- (C) TRUE 3-WAY SILICON PARALLELISM (GPU Render || ANE #0 Particles || ANE #1 Hair)
+  WITH ZERO-COPY IOSurface + ASYNC MTLSharedEvent HARDWARE SYNC!
+  In a real double-buffered game loop, ANE simulates Frame N+1 particles & hair
+  CONCURRENTLY while the GPU renders Frame N (zero stall, zero CPU wait!),
+  and Frame N+1 GPU render simply encodes [cb encodeWaitForEvent:partEv] & hairEv!
+- Kick off frame 0 physics on Dual ANEs asynchronously so frame 0 render can wait on it
+- 1. GPU waits in hardware for current frame's ANE physics & renders heavy 1080p scene!
+- 2. IMMEDIATELY (while GPU is busy rendering!) submit NEXT frame's 1.05M particle updates
+  + 262k hair updates ASYNCHRONOUSLY onto Dual ANEs via MTLSharedEvent!
+- Drain final async ANE pair
+- 5. HONEST GAMEPLAY-PHYSICS CPU ROUNDTRIP LATENCY (UNIFIED MEMORY)
+- CPU writes player projectile velocity directly into unified IOSurface
+- ANE solves 256 3D bodies (65,536 pairs)
+  CPU immediately reads updated position straight from unified memory (zero PCIe copy!)
+
+## `tests/direct_ane_smoke.mm`
+
+### `File Scope`
+
+- Minimal IEEE 754 float32 <-> float16 helpers
+### `makeFP16Blob`
+
+- Build CoreML BLOBFILE weight blob (64-byte file header + 64-byte chunk header + fp16 payload)
+- File header (64 bytes): count=1, version=2
+- Chunk header at offset 64 (64 bytes): magic=0xDEADBEEF, dataType=FP16(2), dataSize, dataOffset=128
+- **`*(uint32_t *)(p + 68) = 2;`** — FP16
+### `main`
+
+- Build a 2D Wave Physics 3x3 conv kernel: [C_out=2, C_in=2, 3, 3]
+- Build RAW MIL 1.3 program with 8 fused 2D wave physics steps on [1, 2, 256, 256]!
+- Save MIL + weights to temp dir expected by _ANEInMemoryModel (hexStringIdentifier)
+- Allocate zero-copy IOSurface FP16 buffers: 2 * 256 * 256 * 2 bytes = 262,144 bytes
+- Drop a crisp ripple in the center!
+- Warmup + Benchmark 200 DIRECT ANE evaluations (zero CoreML, zero Metal, zero CPU math!)

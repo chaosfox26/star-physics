@@ -1,0 +1,15 @@
+# macOS metadata
+.DS_Store
+
+# Built app bundle & debug symbols
+ANEPhysics.app/
+*.dSYM/
+
+# Compiled test & benchmark binaries
+tests/verify_ane_only
+tests/verify_full_suite
+tests/verify_gameplay_ane
+tests/verify_obb_3d
+tests/verify_trimesh_capsule
+tests/bench_gpu_offload
+tests/direct_ane_smoke
