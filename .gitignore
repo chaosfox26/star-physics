@@ -14,5 +14,6 @@ tests/verify_obb_3d
 tests/verify_trimesh_capsule
 tests/verify_massive_particles
 tests/verify_star_sdk_solvers
+tests/verify_battlefield_scale
 tests/verify_c_sdk
 tests/bench_gpu_offload

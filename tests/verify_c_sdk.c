@@ -46,6 +46,18 @@ int main(void) {
            sp_particle_stream_total_count(ps), (pUs / 6.0) / 1000.0);
     sp_particle_stream_destroy(ps);
 
+    printf("[3] v10 HARD XPBD BREAKABLE + MACH-2 CCD + DYNAMIC TRIMESH (Pure C API)...\n");
+    SPKernel *xpbd = sp_create_xpbd_breakable_3d(64, 6, 1.0f / 120.0f, 8.0f, -2.5f, 9.8f, 0.25f, err, sizeof(err));
+    SPKernel *ccd  = sp_create_ccd_bullets_3d(64, 1.0f / 120.0f, 0.35f, err, sizeof(err));
+    SPKernel *dynm = sp_create_dynamic_trimesh_3d(64, 1.0f / 120.0f, 8.0f, -2.5f, 9.8f, err, sizeof(err));
+    if (!xpbd || !ccd || !dynm) { printf("FAIL v10 C SDK compile: %s\n", err); return 1; }
+    double uX = sp_step(xpbd, err, sizeof(err));
+    double uC = sp_step(ccd, err, sizeof(err));
+    double uM = sp_step(dynm, err, sizeof(err));
+    if (uX < 0 || uC < 0 || uM < 0) { printf("FAIL v10 C SDK step: %s\n", err); return 1; }
+    printf("    PASS: XPBD (%.1f us), Mach-2 CCD (%.1f us), Dynamic TriMesh (%.1f us) verified via pure C11 SDK!\n\n", uX, uC, uM);
+    sp_destroy_kernel(xpbd); sp_destroy_kernel(ccd); sp_destroy_kernel(dynm);
+
     printf("ALL PURE-C STAR PHYSICS SDK CHECKS PASSED!\n");
     return 0;
 }

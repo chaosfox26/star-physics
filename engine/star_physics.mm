@@ -94,6 +94,18 @@ SPKernel *sp_create_neural_sdf_3d(int num_bodies, float dt, float half_arena, fl
     return as_sp(physics_compile_neural_sdf_world_3d(num_bodies, dt, half_arena, gravity, 650.0f, 18.0f, 700.0f, 14.0f, 0.994f, err_buf, err_size));
 }
 
+SPKernel *sp_create_xpbd_breakable_3d(int num_bodies, int xpbd_iters, float dt, float half_arena, float floor_y, float gravity, float break_strain, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_xpbd_breakable_3d(num_bodies, xpbd_iters, dt, half_arena, floor_y, gravity, break_strain, 0.45f, 0.992f, err_buf, err_size));
+}
+
+SPKernel *sp_create_ccd_bullets_3d(int num_slots, float dt, float restitution, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_ccd_bullets_3d(num_slots, dt, restitution, err_buf, err_size));
+}
+
+SPKernel *sp_create_dynamic_trimesh_3d(int num_slots, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_dynamic_trimesh_3d(num_slots, dt, half_arena, floor_y, gravity, 3600.0f, 50.0f, 900.0f, 20.0f, 0.995f, err_buf, err_size));
+}
+
 SPKernel *sp_create_gameplay_3d(int num_bodies, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size) {
     return as_sp(physics_compile_gameplay_world_3d(num_bodies, dt, half_arena, floor_y, gravity, 950.0f, 34.0f, 520.0f, 0.994f, 0.07f, 18.0f, 0.016f, err_buf, err_size));
 }

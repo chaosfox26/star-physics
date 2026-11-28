@@ -178,7 +178,7 @@ int main() {
         ane_destroy_kernel(rayK);
         ane_destroy_kernel(gpK);
         printf("===========================================================================\n");
-        printf("ALL 5 GAMEPLAY-GRADE NPU PHYSICS PROOFS PASSED 100%% ON M6 SILICON!\n");
+        printf("ALL 5 GAMEPLAY-GRADE NPU PHYSICS PROOFS PASSED 100%% ON DIRECT ANE SILICON!\n");
         printf("===========================================================================\n");
     }
     return 0;

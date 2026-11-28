@@ -67,6 +67,12 @@ ANEKernel *physics_compile_shape_sweeps_3d(int numSlots, char *errBuf, size_t er
 
 ANEKernel *physics_compile_neural_sdf_world_3d(int numBodies, float dt, float halfArena, float gravity, float kSurf, float dSurf, float kCol, float colDamp, float airDamp, char *errBuf, size_t errBufSize);
 
+ANEKernel *physics_compile_xpbd_breakable_3d(int numBodies, int xpbdIters, float dt, float halfArena, float floorY, float gravity, float breakStrain, float colStiff, float airDamp, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_ccd_bullets_3d(int numSlots, float dt, float restitution, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_dynamic_trimesh_3d(int numSlots, float dt, float halfArena, float floorY, float gravity, float kTri, float dTri, float kCol, float colDamp, float airDamp, char *errBuf, size_t errBufSize);
+
 #ifdef __cplusplus
 }
 #endif

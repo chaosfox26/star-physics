@@ -142,7 +142,7 @@ int main() {
         ane_destroy_kernel(p262k); ane_destroy_kernel(h512);
 
         printf("\n===========================================================================\n");
-        printf("FULL SUITE RESULT: %d / %d PASSED 100%% ON DIRECT M6 ANE SILICON!\n", pass, total);
+        printf("FULL SUITE RESULT: %d / %d PASSED 100%% ON DIRECT ANE SILICON!\n", pass, total);
         printf("===========================================================================\n");
     }
     return 0;

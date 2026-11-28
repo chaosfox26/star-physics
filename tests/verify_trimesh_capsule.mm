@@ -137,7 +137,7 @@ int main() {
         ane_destroy_kernel(tiled);
 
         printf("===========================================================================\n");
-        printf("ALL PHASES 2, 3 & 4 PROOFS PASSED 100%% ON DIRECT M6 ANE SILICON!\n");
+        printf("ALL PHASES 2, 3 & 4 PROOFS PASSED 100%% ON DIRECT ANE SILICON!\n");
         printf("===========================================================================\n");
     }
     return 0;

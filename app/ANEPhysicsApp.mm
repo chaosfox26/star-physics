@@ -27,6 +27,7 @@ enum SimMode {
     MODE_VEHICLES_3D = 13,
     MODE_JOINTS_3D   = 14,
     MODE_NEURAL_SDF  = 15,
+    MODE_XPBD_DESTR  = 16,
 };
 
 static inline float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -52,6 +53,7 @@ static constexpr int SHRAP_N    = 256;
 static constexpr int VEH_N      = 32;
 static constexpr int JNT_N      = 64;
 static constexpr int NSDF_N     = 512;
+static constexpr int XPBD_N     = 64;
 
 struct ZeroCopyPair {
     id<MTLBuffer> bufA;
@@ -730,8 +732,9 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     ANEKernel *_vehK;
     ANEKernel *_jointK;
     ANEKernel *_nsdfK;
+    ANEKernel *_xpbdK;
 
-    ZeroCopyPair _zcOBB, _zcTriCap, _zcTiled, _zcGame, _zcCity, _zcCityZG, _zcBlast, _zcPart, _zcHair, _zcRag, _zcNBody, _zcFluid, _zcSoft, _zcCloth, _zcWave, _zcShrap, _zcVeh, _zcJoint, _zcNSDF;
+    ZeroCopyPair _zcOBB, _zcTriCap, _zcTiled, _zcGame, _zcCity, _zcCityZG, _zcBlast, _zcPart, _zcHair, _zcRag, _zcNBody, _zcFluid, _zcSoft, _zcCloth, _zcWave, _zcShrap, _zcVeh, _zcJoint, _zcNSDF, _zcXPBD;
     std::vector<PhysicsTri3D> _levelTris;
 
     id<MTLSharedEvent> _evPart, _evHair;
@@ -747,8 +750,8 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     id<MTLRenderPipelineState> _psoRagBone, _psoLaser3D, _psoPart262k, _psoHair512;
     id<MTLRenderPipelineState> _psoNBody, _psoSoftBody, _psoFluid, _psoBlast, _psoWave, _psoShrap2D, _psoCloth;
 
-    id<MTLBuffer> _cubeVB, _boulderVB, _triMeshVB, _rampVB, _canyonVB, _obbMetaBuf, _gameMetaBuf, _laserBuf, _cityMetaBuf, _ragMetaBuf, _jointMetaBuf, _glow2DBuf;
-    int _cubeVertCount, _boulderVertCount, _triMeshVertCount, _rampVertCount, _canyonVertCount, _obbNextSlot;
+    id<MTLBuffer> _cubeVB, _boulderVB, _triMeshVB, _rampVB, _canyonVB, _obbMetaBuf, _gameMetaBuf, _laserBuf, _cityMetaBuf, _ragMetaBuf, _jointMetaBuf, _xpbdMetaBuf, _glow2DBuf;
+    int _cubeVertCount, _boulderVertCount, _triMeshVertCount, _rampVertCount, _canyonVertCount, _obbNextSlot, _xpbdIntactBonds, _xpbdSnappedBonds;
     float _capGrounded, _triRayDist, _triRayNY;
 
     BOOL _keyW, _keyA, _keyS, _keyD, _keySpace;
@@ -932,10 +935,11 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     _canyonVB    = [_dev newBufferWithBytes:canyonV.data()  length:canyonV.size() * sizeof(Vertex3D)  options:MTLResourceStorageModeShared];
     _obbMetaBuf  = [_dev newBufferWithLength:OBB_N * sizeof(BodyMeta3D)  options:MTLResourceStorageModeShared];
     _gameMetaBuf = [_dev newBufferWithLength:GAME_N * sizeof(BodyMeta3D) options:MTLResourceStorageModeShared];
-    _laserBuf    = [_dev newBufferWithLength:64 * 48                     options:MTLResourceStorageModeShared];
+    _laserBuf    = [_dev newBufferWithLength:512 * 48                    options:MTLResourceStorageModeShared];
     _cityMetaBuf = [_dev newBufferWithLength:CITY_N * sizeof(BodyMeta3D) options:MTLResourceStorageModeShared];
     _ragMetaBuf  = [_dev newBufferWithLength:RAG_N  * sizeof(BodyMeta3D) options:MTLResourceStorageModeShared];
     _jointMetaBuf= [_dev newBufferWithLength:JNT_N  * sizeof(BodyMeta3D) options:MTLResourceStorageModeShared];
+    _xpbdMetaBuf = [_dev newBufferWithLength:XPBD_N * sizeof(BodyMeta3D) options:MTLResourceStorageModeShared];
     _glow2DBuf   = [_dev newBufferWithLength:SHRAP_N * sizeof(float)     options:MTLResourceStorageModeShared];
 
     if (!(_blastK = physics_compile_destruction_blast(WS, 6, 0.72f, 0.85f, errBuf, errSize))) return NO;
@@ -1084,6 +1088,13 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
                 [self resetNeuralSDFScene];
             }
             return YES;
+        case MODE_XPBD_DESTR:
+            if (!_xpbdK) {
+                if (!(_xpbdK = physics_compile_xpbd_breakable_3d(XPBD_N, 6, 1.0f/120.0f, 6.0f, -2.5f, 9.8f, 0.24f, 0.50f, 0.994f, err, sizeof(err)))) return NO;
+                _zcXPBD = wrapZeroCopy(_dev, _xpbdK);
+                [self resetXPBDSkyscraper];
+            }
+            return YES;
     }
     return NO;
 }
@@ -1095,9 +1106,9 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 
 - (void)shutdownEngines {
     if (_powerPollTimer) { dispatch_source_cancel(_powerPollTimer); _powerPollTimer = nil; }
-    ANEKernel *ks[] = {_obbK, _triCapK, _rayTriK, _tiled4096K, _gameK, _rayK, _cityK, _cityZGK, _blastK, _part262kK, _hair512K, _ragdollK, _nbodyK, _fluidK, _softBodyK, _clothK, _waveK, _shrap2DK, _vehK, _jointK, _nsdfK};
+    ANEKernel *ks[] = {_obbK, _triCapK, _rayTriK, _tiled4096K, _gameK, _rayK, _cityK, _cityZGK, _blastK, _part262kK, _hair512K, _ragdollK, _nbodyK, _fluidK, _softBodyK, _clothK, _waveK, _shrap2DK, _vehK, _jointK, _nsdfK, _xpbdK};
     for (auto *k : ks) if (k) ane_destroy_kernel(k);
-    _obbK=_triCapK=_rayTriK=_tiled4096K=_gameK=_rayK=_cityK=_cityZGK=_blastK=_part262kK=_hair512K=_ragdollK=_nbodyK=_fluidK=_softBodyK=_clothK=_waveK=_shrap2DK=_vehK=_jointK=_nsdfK=NULL;
+    _obbK=_triCapK=_rayTriK=_tiled4096K=_gameK=_rayK=_cityK=_cityZGK=_blastK=_part262kK=_hair512K=_ragdollK=_nbodyK=_fluidK=_softBodyK=_clothK=_waveK=_shrap2DK=_vehK=_jointK=_nsdfK=_xpbdK=NULL;
 }
 
 - (void)resetOBBScene:(int)preset {
@@ -1782,6 +1793,91 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     ane_unlock_state_fp16(_nsdfK, false);
 }
 
+- (void)resetXPBDSkyscraper {
+    if (!_xpbdK) return;
+    __fp16 *p = ane_lock_state_fp16(_xpbdK, false);
+    memset(p, 0, ane_state_elem_count(_xpbdK) * sizeof(__fp16));
+    BodyMeta3D *meta = (BodyMeta3D *)_xpbdMetaBuf.contents;
+    for (int i = 0; i < XPBD_N; i++) {
+        p[1*XPBD_N+i] = (__fp16)-50.0f;
+        meta[i] = {0.0f, 0.0f, 0.0f, (float)i * 0.17f, {0.55f, 0.62f, 0.72f, 1}};
+    }
+    const float sp = 1.05f, baseY = -2.28f;
+    const float tx[2] = {-1.55f, +1.55f};
+    auto nodeIdx = [](int tower, int fl, int c) { return tower * 24 + fl * 4 + c; };
+    for (int t = 0; t < 2; t++) {
+        for (int fl = 0; fl < 6; fl++) {
+            float y = baseY + fl * sp;
+            for (int c = 0; c < 4; c++) {
+                int id = nodeIdx(t, fl, c);
+                float x = tx[t] + ((c & 1) ? 0.5f * sp : -0.5f * sp);
+                float z = ((c & 2) ? 0.5f * sp : -0.5f * sp);
+                p[0*XPBD_N+id] = (__fp16)x; p[1*XPBD_N+id] = (__fp16)y; p[2*XPBD_N+id] = (__fp16)z;
+                p[6*XPBD_N+id] = (__fp16)0.22f;
+                p[7*XPBD_N+id] = (__fp16)(fl == 0 ? 0.0f : 1.0f);
+                simd_float4 col = (fl == 0) ? simd_make_float4(0.32f, 0.85f, 0.96f, 1)
+                                : (fl == 5) ? simd_make_float4(1.0f, 0.52f, 0.22f, 1)
+                                : simd_make_float4(0.68f + fl * 0.04f, 0.74f, 0.84f, 1);
+                meta[id] = {0.0f, (fl == 0) ? 0.35f : 0.12f, 0, 0, col};
+            }
+        }
+    }
+    auto addBeam = [&](int a, int b) {
+        float dx = (float)p[0*XPBD_N+a] - (float)p[0*XPBD_N+b];
+        float dy = (float)p[1*XPBD_N+a] - (float)p[1*XPBD_N+b];
+        float dz = (float)p[2*XPBD_N+a] - (float)p[2*XPBD_N+b];
+        float d = sqrtf(dx*dx + dy*dy + dz*dz);
+        p[(10 + a)*XPBD_N + b] = (__fp16)d;
+        p[(10 + b)*XPBD_N + a] = (__fp16)d;
+    };
+    const int ring[4][2] = {{0,1},{1,3},{3,2},{2,0}};
+    for (int t = 0; t < 2; t++) {
+        for (int fl = 0; fl < 6; fl++) {
+            for (int e = 0; e < 4; e++) addBeam(nodeIdx(t, fl, ring[e][0]), nodeIdx(t, fl, ring[e][1]));
+            addBeam(nodeIdx(t, fl, 0), nodeIdx(t, fl, 3));
+            addBeam(nodeIdx(t, fl, 1), nodeIdx(t, fl, 2));
+            if (fl + 1 < 6) {
+                for (int c = 0; c < 4; c++) addBeam(nodeIdx(t, fl, c), nodeIdx(t, fl+1, c));
+                for (int e = 0; e < 4; e++) addBeam(nodeIdx(t, fl, ring[e][0]), nodeIdx(t, fl+1, ring[e][1]));
+            }
+        }
+    }
+    addBeam(nodeIdx(0, 3, 1), nodeIdx(1, 3, 0));
+    addBeam(nodeIdx(0, 3, 3), nodeIdx(1, 3, 2));
+    addBeam(nodeIdx(0, 4, 1), nodeIdx(1, 4, 0));
+    addBeam(nodeIdx(0, 4, 3), nodeIdx(1, 4, 2));
+    addBeam(nodeIdx(0, 3, 1), nodeIdx(1, 4, 0));
+    addBeam(nodeIdx(0, 4, 1), nodeIdx(1, 3, 0));
+    ane_unlock_state_fp16(_xpbdK, false);
+    _xpbdSnappedBonds = 0;
+    [self clearBlastFloor];
+}
+
+- (void)detonateXPBDTower:(float)bx z:(float)bz {
+    if (!_xpbdK) return;
+    __fp16 *p = ane_lock_state_fp16(_xpbdK, false);
+    BodyMeta3D *meta = (BodyMeta3D *)_xpbdMetaBuf.contents;
+    for (int i = 0; i < 48; i++) {
+        float invm = (float)p[7*XPBD_N+i];
+        if (invm < 0.01f) continue;
+        float x = (float)p[0*XPBD_N+i], y = (float)p[1*XPBD_N+i], z = (float)p[2*XPBD_N+i];
+        float dx = x - bx, dy = y - (-1.2f), dz = z - bz;
+        float d2 = dx*dx + dy*dy + dz*dz + 0.18f;
+        if (d2 < 7.5f) {
+            float imp = 15.0f / d2;
+            float invD = 1.0f / sqrtf(d2);
+            p[3*XPBD_N+i] = (__fp16)((float)p[3*XPBD_N+i] + dx * invD * imp);
+            p[4*XPBD_N+i] = (__fp16)((float)p[4*XPBD_N+i] + (dy * invD + 0.35f) * imp * 0.7f);
+            p[5*XPBD_N+i] = (__fp16)((float)p[5*XPBD_N+i] + dz * invD * imp);
+            meta[i].glow = 1.0f;
+            meta[i].color = simd_make_float4(1.0f, 0.38f, 0.14f, 1.0f);
+        }
+    }
+    ane_unlock_state_fp16(_xpbdK, false);
+    [self injectFloorBlastAtX:bx z:bz halfArena:6.0f power:9.5f radius:20];
+    _screenShake = 0.014f;
+}
+
 - (void)stepAndPresent {
     uint64_t now = mach_absolute_time();
     double frameMs = (double)(now - _lastFrameTime) * _tb.numer / _tb.denom / 1e6;
@@ -2026,6 +2122,31 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
         } else if (_mode == MODE_NEURAL_SDF) {
             _lastAneUs = ane_step(_nsdfK, err, sizeof(err)) + ane_step(_nsdfK, err, sizeof(err));
             _lastDualOverlap = 1.0;
+        } else if (_mode == MODE_XPBD_DESTR) {
+            double wall = ane_step_dual_multi(_xpbdK, 2, _blastK, 1, &u0, &u1);
+            _lastAneUs = wall; _lastDualOverlap = (wall > 1.0) ? ((u0 + u1) / wall) : 1.0;
+            struct LaserSeg3D { simd_float4 p0, p1, col; };
+            LaserSeg3D *ls = (LaserSeg3D *)_laserBuf.contents;
+            const __fp16 *xp = ane_lock_state_fp16(_xpbdK, true);
+            int lc = 0; float dmgSum = 0.0f;
+            for (int a = 0; a < 48; a++) {
+                dmgSum += (float)xp[8*XPBD_N + a];
+                simd_float3 pa = {(float)xp[0*XPBD_N+a], (float)xp[1*XPBD_N+a], (float)xp[2*XPBD_N+a]};
+                for (int b = a + 1; b < 48; b++) {
+                    float restL = (float)xp[(10 + a)*XPBD_N + b];
+                    if (restL > 0.05f && lc < 512) {
+                        simd_float3 pb = {(float)xp[0*XPBD_N+b], (float)xp[1*XPBD_N+b], (float)xp[2*XPBD_N+b]};
+                        float strain = fabsf(simd_length(pa - pb) - restL);
+                        float stress = clampf(strain / 0.20f, 0.0f, 1.0f);
+                        simd_float4 col = simd_mix(simd_make_float4(0.28f, 0.88f, 1.0f, 1.0f), simd_make_float4(1.0f, 0.22f, 0.10f, 1.0f), stress);
+                        ls[lc++] = {{pa.x, pa.y, pa.z, 1}, {pb.x, pb.y, pb.z, 1}, col};
+                    }
+                }
+            }
+            _gameLaserCount = lc;
+            _xpbdIntactBonds = lc;
+            _xpbdSnappedBonds = (int)(dmgSum * 0.5f + 0.5f);
+            ane_unlock_state_fp16(_xpbdK, true);
         } else {
             double wall = ane_step_dual_multi(_blastK, 1, _shrap2DK, 2, &u0, &u1);
             _lastAneUs = wall; _lastDualOverlap = (wall > 1.0) ? ((u0 + u1) / wall) : 1.0;
@@ -2040,7 +2161,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
         [self ensureDepthTexture:dSize];
         float aspect = (float)(dSize.width / fmax(1.0, dSize.height));
 
-        BOOL is3D = (_mode == MODE_OBB_TORQUE || _mode == MODE_TRIMESH_CAP || _mode == MODE_TILED_4096 || _mode == MODE_GAMEPLAY_3D || _mode == MODE_CITY_1024 || _mode == MODE_VFX_262K || _mode == MODE_RAGDOLLS_3D || _mode == MODE_NBODY_512 || _mode == MODE_SOFTBODY_3D || _mode == MODE_VEHICLES_3D || _mode == MODE_JOINTS_3D || _mode == MODE_NEURAL_SDF);
+        BOOL is3D = (_mode == MODE_OBB_TORQUE || _mode == MODE_TRIMESH_CAP || _mode == MODE_TILED_4096 || _mode == MODE_GAMEPLAY_3D || _mode == MODE_CITY_1024 || _mode == MODE_VFX_262K || _mode == MODE_RAGDOLLS_3D || _mode == MODE_NBODY_512 || _mode == MODE_SOFTBODY_3D || _mode == MODE_VEHICLES_3D || _mode == MODE_JOINTS_3D || _mode == MODE_NEURAL_SDF || _mode == MODE_XPBD_DESTR);
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture = drawable.texture;
         rp.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -2291,6 +2412,32 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
                 [enc setVertexBytes:&su length:sizeof(su) atIndex:2];
                 [enc setFragmentBytes:&su length:sizeof(su) atIndex:3];
                 [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:_boulderVertCount instanceCount:NSDF_N];
+            } else if (_mode == MODE_XPBD_DESTR) {
+                Scene3DUniforms su = {vp, camPos, -2.5f, 6.0f, timeSec, XPBD_N, 0};
+                id<MTLBuffer> xBuf = _zcXPBD.current(_xpbdK);
+                [enc setRenderPipelineState:_psoFloor3D];
+                [enc setVertexBytes:&su length:sizeof(su) atIndex:0];
+                [enc setFragmentBuffer:xBuf offset:0 atIndex:0];
+                [enc setFragmentBuffer:_zcBlast.current(_blastK) offset:0 atIndex:1];
+                [enc setFragmentBytes:&su length:sizeof(su) atIndex:2];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+
+                int shapeCube = 0;
+                [enc setRenderPipelineState:_psoBody3D];
+                [enc setVertexBuffer:_cubeVB offset:0 atIndex:0];
+                [enc setVertexBuffer:xBuf offset:0 atIndex:1];
+                [enc setVertexBuffer:_xpbdMetaBuf offset:0 atIndex:2];
+                [enc setVertexBytes:&su length:sizeof(su) atIndex:3];
+                [enc setFragmentBytes:&su length:sizeof(su) atIndex:3];
+                [enc setVertexBytes:&shapeCube length:sizeof(int) atIndex:4];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:_cubeVertCount instanceCount:XPBD_N];
+
+                if (_gameLaserCount > 0) {
+                    [enc setRenderPipelineState:_psoLaser3D];
+                    [enc setVertexBuffer:_laserBuf offset:0 atIndex:0];
+                    [enc setVertexBytes:&su length:sizeof(su) atIndex:1];
+                    [enc drawPrimitives:MTLPrimitiveTypeLine vertexStart:0 vertexCount:_gameLaserCount * 2];
+                }
             }
         } else if (_mode == MODE_FLUID_NS) {
             GridUniforms gu = {0, WS, 0, 0, timeSec, 0, 0, 0};
@@ -2360,6 +2507,10 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
             case MODE_VEHICLES_3D: _overlayTop.string = @"32 LIVE 3D 4-WHEEL SUSPENSION VEHICLES ON ANE (WASD Drive/Steer Cyan Car #0 · SPACE Brake · CLICK Reset · RIGHT-DRAG Orbit)"; break;
             case MODE_JOINTS_3D:   _overlayTop.string = @"ARBITRARY JOINT/CONSTRAINT SOLVER ON ANE: 12-Link Pinned Suspension Bridge + Twin Pendulums + Falling Boulders · CLICK: Reset"; break;
             case MODE_NEURAL_SDF:  _overlayTop.string = @"NEURAL SDF CURVED TERRAIN: Embedded 3->32->32->4 MLP Neural Network + 512 Colliding 3D Rigid Bodies on ANE! · CLICK: Drop Again"; break;
+            case MODE_XPBD_DESTR:
+                _overlayTop.string = [NSString stringWithFormat:@"HARD 6-ITER XPBD BREAKABLE TWIN SKYSCRAPERS (LIVE IOSurface JOINTS · 0 us RECOMPILE!) | INTACT BEAMS: %d | SNAPPED: %d · CLICK: Blast Columns (R-CLICK: Orbit)",
+                                      _xpbdIntactBonds, _xpbdSnappedBonds];
+                break;
         }
         [CATransaction commit];
     }
@@ -2511,6 +2662,14 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
         [self resetJointBridgeScene];
     } else if (_mode == MODE_NEURAL_SDF) {
         [self resetNeuralSDFScene];
+    } else if (_mode == MODE_XPBD_DESTR) {
+        if (_xpbdIntactBonds < 30) {
+            [self resetXPBDSkyscraper];
+        } else {
+            float nx = (float)(_dragPt.x / fmax(1.0, self.bounds.size.width));
+            float bx = (nx < 0.5f) ? -1.55f : +1.55f;
+            [self detonateXPBDTower:bx z:0.0f];
+        }
     } else {
         [self apply2DPointer:_dragPt prev:_prevDragPt isRight:NO];
     }
@@ -2532,7 +2691,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 - (void)rightMouseDragged:(NSEvent *)event {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    BOOL is3D = (_mode == MODE_OBB_TORQUE || _mode == MODE_TRIMESH_CAP || _mode == MODE_TILED_4096 || _mode == MODE_GAMEPLAY_3D || _mode == MODE_CITY_1024 || _mode == MODE_VFX_262K || _mode == MODE_RAGDOLLS_3D || _mode == MODE_NBODY_512 || _mode == MODE_SOFTBODY_3D || _mode == MODE_VEHICLES_3D || _mode == MODE_JOINTS_3D || _mode == MODE_NEURAL_SDF);
+    BOOL is3D = (_mode == MODE_OBB_TORQUE || _mode == MODE_TRIMESH_CAP || _mode == MODE_TILED_4096 || _mode == MODE_GAMEPLAY_3D || _mode == MODE_CITY_1024 || _mode == MODE_VFX_262K || _mode == MODE_RAGDOLLS_3D || _mode == MODE_NBODY_512 || _mode == MODE_SOFTBODY_3D || _mode == MODE_VEHICLES_3D || _mode == MODE_JOINTS_3D || _mode == MODE_NEURAL_SDF || _mode == MODE_XPBD_DESTR);
     if (is3D) {
         _camYaw  -= (float)(p.x - _lastOrbitPt.x) * 0.008f;
         _camPitch = clampf(_camPitch - (float)(p.y - _lastOrbitPt.y) * 0.007f, 0.06f, 1.40f);
@@ -2583,6 +2742,10 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
         return [NSString stringWithFormat:@"Embedded Neural SDF MLP (3->32->32->4) + 512 Bodies: %.0f µs (100%% Direct ANE) · Draw: %.0f µs · %.0f FPS",
                 _lastAneUs, _lastDisplayUs, _smoothedFps];
     }
+    if (_mode == MODE_XPBD_DESTR) {
+        return [NSString stringWithFormat:@"Hard 6-Iter XPBD Breakable Skyscrapers (%d Intact · %d Snapped): %.0f µs (%.2fx Dual-ANE · 0 µs Recompile) · Draw: %.0f µs · %.0f FPS",
+                _xpbdIntactBonds, _xpbdSnappedBonds, _lastAneUs, _lastDualOverlap, _lastDisplayUs, _smoothedFps];
+    }
     if (_mode == MODE_CITY_1024 || _mode == MODE_RAGDOLLS_3D || _mode == MODE_BLAST_2D) {
         return [NSString stringWithFormat:@"Dual-ANE Physics: %.0f µs (%.2fx Overlap · Zero-Copy IOSurface) · Draw: %.0f µs · %.0f FPS",
                 _lastAneUs, _lastDualOverlap, _lastDisplayUs, _smoothedFps];
@@ -2619,7 +2782,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(40, 40, 1440, 860)
                                           styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)
                                             backing:NSBackingStoreBuffered defer:NO];
-    _window.title = @"Star Physics v9 — Full-Spectrum Dual-NPU Physics Engine (1M Colliding Particles · 3D Vehicles · Neural SDF · OBBs · TriMesh · 4,096 Tiled · Joints · Fluid)";
+    _window.title = @"Star Physics v10 — Direct-to-Silicon Dual-NPU Physics Engine (Hard Breakable XPBD · Mach-2 CCD · Live TriMesh · 1M+ Particles · Vehicles · Neural SDF · OBBs · 4,096 Tiled)";
     _window.backgroundColor = [NSColor colorWithRed:0.05 green:0.07 blue:0.11 alpha:1.0];
 
     NSView *root = _window.contentView;
@@ -2640,7 +2803,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 
     _modeSeg = [NSSegmentedControl segmentedControlWithLabels:@[
         @"0.OBB", @"1.TriMesh", @"2.4096", @"3.Game", @"4.City", @"5.1M VFX", @"6.Ragdoll", @"7.NBody",
-        @"8.Fluid", @"9.Jelly", @"10.Cloth", @"11.Wave", @"12.Blast", @"13.Cars", @"14.Bridge", @"15.Neural"
+        @"8.Fluid", @"9.Jelly", @"10.Cloth", @"11.Wave", @"12.Blast", @"13.Cars", @"14.Bridge", @"15.Neural", @"16.Demolish"
     ] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(modeChanged:)];
     _modeSeg.frame = NSMakeRect(16, 760, 1408, 28);
     _modeSeg.selectedSegment = 0;
@@ -2667,7 +2830,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     [root addSubview:[self makeBtn:@"Fail-Closed"    frame:NSMakeRect(bx, 46, 96, 28)  action:@selector(actFailClosed)]]; bx += 102;
     [root addSubview:[self makeBtn:@"Pause"          frame:NSMakeRect(bx, 46, 60, 28)  action:@selector(actPause)]];
 
-    _statusLabel = [self makeLabel:@"STAR PHYSICS v9 (22 ANE SOLVERS · LAZY ON-DEMAND LOADING): 1M+ Colliding Particles · 3D Vehicles · Neural SDF MLP · Arbitrary Joints · OBBs · TriMesh · 4,096 Tiled · C11 SDK!"
+    _statusLabel = [self makeLabel:@"STAR PHYSICS v10 (25 DIRECT-ANE SOLVERS · PURE-C11 SDK): Hard Breakable XPBD Demolition · Mach-2 Swept CCD · Zero-Recompile Dynamic TriMesh · 1M–8.4M Particles · 8,192 Tiled · Vehicles · Neural SDF!"
                              frame:NSMakeRect(16, 14, 1408, 20) size:11.5 bold:NO
                              color:[NSColor colorWithRed:1.0 green:0.80 blue:0.46 alpha:1.0]];
     [root addSubview:_statusLabel];
@@ -2717,7 +2880,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 - (void)actCity      { _modeSeg.selectedSegment = 4; _canvas.mode = MODE_CITY_1024; [_canvas load3DCityScene:0]; }
 - (void)actAvalanche { _modeSeg.selectedSegment = 4; _canvas.mode = MODE_CITY_1024; [_canvas load3DCityScene:1]; }
 - (void)actAirstrike { _modeSeg.selectedSegment = 4; _canvas.mode = MODE_CITY_1024; [_canvas triggerCityAirstrike]; }
-- (void)actNuke      { if (_canvas.mode == MODE_TILED_4096) { [_canvas nukeTiled4096]; return; } if (_canvas.mode != MODE_RAGDOLLS_3D) { _modeSeg.selectedSegment = 4; _canvas.mode = MODE_CITY_1024; } [_canvas triggerCityMegaNuke]; }
+- (void)actNuke      { if (_canvas.mode == MODE_TILED_4096) { [_canvas nukeTiled4096]; return; } if (_canvas.mode == MODE_XPBD_DESTR) { [_canvas detonateXPBDTower:-1.55f z:0.0f]; [_canvas detonateXPBDTower:+1.55f z:0.0f]; return; } if (_canvas.mode != MODE_RAGDOLLS_3D) { _modeSeg.selectedSegment = 4; _canvas.mode = MODE_CITY_1024; } [_canvas triggerCityMegaNuke]; }
 - (void)actQuake     { _modeSeg.selectedSegment = 4; _canvas.mode = MODE_CITY_1024; [_canvas triggerCityEarthquake]; }
 - (void)actGrav      { [_canvas toggleGravityMode]; _gravBtn.title = _canvas.zeroGravity ? @"Gravity: ZERO-G" : @"Gravity: ON"; }
 - (void)actRagdolls  { _modeSeg.selectedSegment = 6; _canvas.mode = MODE_RAGDOLLS_3D; [_canvas resetRagdolls3D]; }
