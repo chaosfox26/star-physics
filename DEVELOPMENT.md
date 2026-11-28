@@ -852,3 +852,23 @@ All explanatory code comments from the `ANEPhysics` codebase have been relocated
 - CPU writes player projectile velocity directly into unified IOSurface
 - ANE solves 256 3D bodies (65,536 pairs)
   CPU immediately reads updated position straight from unified memory (zero PCIe copy!)
+
+
+## Star Physics v9 — Flagship Solvers & C11 SDK Engineering Notes
+
+### `include/star_physics.h` & `engine/star_physics.mm`
+- Exposes an opaque, pure-C11 API (`SPKernel`, `SPTiledWorld`, `SPParticleStream`) wrapping all 22 direct-ANE solvers with zero Objective-C or private Apple headers exposed to callers.
+- `SPTiledWorld` (`sp_tiled_create` / `sp_tiled_step`) implements open-world cross-tile broadphase migration: after each batched `[K, 8, 1, B]` ANE step, dynamic bodies whose world coordinates cross a tile boundary are migrated into the destination tile's free slot so debris physically collides across tiles.
+- `SPParticleStream` (`sp_particle_stream_create` / `sp_particle_stream_step`) schedules pairs of multi-million particle chunks concurrently across both ANEs (`ane_step_dual`) to scale from `1M` to `8.4M+` active colliding particles.
+
+### `engine/physics_mil_compiler.mm` (v9 Solvers)
+- `physics_compile_particles_massive_3d`: `[B, 6, H, W]` FP16 (`x, y, z, vx, vy, vz`) with baked 3D sphere obstacle colliders (`PhysicsColliderSphere`, up to 16), arena boundaries, vortex/updraft forces, and `1..8` fused substeps per dispatch.
+- `physics_compile_spatial_tiled_3d` (Sleeping Upgrade): adds branchless energy-based sleeping (`speed^2 < 0.012` while grounded) to eliminate resting micro-jitter on large `4,096–8,192` body stacks while waking instantly on contact.
+- `physics_compile_joint_constraints_3d`: `[1, 8, 1, N]` FP16 with user-supplied `PhysicsJoint3D` topology packed into three `N x N` FP16 weight matrices (`W_stiff`, `W_rest`, `W_damp`) via `pack_multi_fp16_chunks`, supporting pinned bridges, chains, pendulums, and articulated structures alongside `N x N` rigid-body collisions.
+- `physics_compile_vehicles_3d`: `[1, 20, 1, N]` FP16 (`pos[3], vel[3], quat[4], angVel[3], ctrl[3: throttle, steer, brake], suspComp[4: FL, FR, RL, RR]`). Evaluates quaternion-rotated 4-wheel suspension spring-dampers against floor and analytic 3D launch ramp (using `relu` before `clip` for clean M6 `h18g` lowering), pitch/roll/yaw torque, steered traction, lateral grip/drift friction, and vehicle-to-vehicle collisions.
+- `physics_compile_shape_sweeps_3d`: `[1, 14, 1, N]` FP16 batched query engine computing exact analytical Minkowski-sum sphere sweeps (`hitFraction`, `hitFlag`) and simultaneous trigger/blast-radius overlap counts (`overlapCount`) across `N x N` query-collider pairs.
+- `physics_compile_neural_sdf_world_3d`: `[1, 8, 1, N]` FP16 rigid-body world embedding a 2-layer `3 -> 32 -> 32 -> 4` Fourier-feature MLP (`1x1` ANE `conv` + `sin` activation) that evaluates curved volcanic canyon SDF distance and exact analytical surface normals `(dist, nx, ny, nz)` directly on the ANE matrix unit alongside `N x N` pairwise collisions.
+
+### `app/ANEPhysicsApp.mm` (v9 Lazy Loading & New Tabs)
+- Converted eager 18-kernel startup compilation to lazy on-demand compilation (`ensureModeLoaded:`), compiling only the shared blast floor and active tab at boot to dramatically reduce startup latency and idle memory footprint.
+- Upgraded Tab 5 (`5.1M VFX`) to render all `1,048,576` colliding 3D particles (`[4, 6, 512, 512]`) + `512` hair strands via `MTLSharedEvent` zero-CPU hardware sync, and added Tabs `13.Cars` (`MODE_VEHICLES_3D`), `14.Bridge` (`MODE_JOINTS_3D`), and `15.Neural` (`MODE_NEURAL_SDF`).

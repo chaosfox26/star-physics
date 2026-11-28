@@ -1,7 +1,8 @@
 # macOS metadata
 .DS_Store
 
-# Built app bundle & debug symbols
+# Built app bundle, static library & debug symbols
+build/
 ANEPhysics.app/
 *.dSYM/
 
@@ -11,4 +12,7 @@ tests/verify_full_suite
 tests/verify_gameplay_ane
 tests/verify_obb_3d
 tests/verify_trimesh_capsule
+tests/verify_massive_particles
+tests/verify_star_sdk_solvers
+tests/verify_c_sdk
 tests/bench_gpu_offload

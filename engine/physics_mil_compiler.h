@@ -43,7 +43,29 @@ ANEKernel *physics_compile_raycast_trimesh_3d(int numRays, const PhysicsTri3D *t
 
 ANEKernel *physics_compile_trimesh_capsule_world_3d(int numBodies, const PhysicsTri3D *tris, int numTris, float dt, float halfArena, float floorY, float gravity, float kTri, float dTri, float kCol, float colDamp, float airDamp, float floorFric, char *errBuf, size_t errBufSize);
 
+typedef struct {
+    float cx, cy, cz, radius;
+} PhysicsColliderSphere;
+
+typedef struct {
+    int bodyA;
+    int bodyB;
+    float restLen;
+    float stiffness;
+    float damping;
+} PhysicsJoint3D;
+
 ANEKernel *physics_compile_spatial_tiled_3d(int numTiles, int bodiesPerTile, float dt, float halfArena, float floorY, float gravity, float kCol, float colDamp, float kWall, float airDamp, float floorFric, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_particles_massive_3d(int batchTiles, int gridH, int gridW, int substeps, float dt, float halfArena, float floorY, float gravity, float swirl, float pull, float updraft, float damping, const PhysicsColliderSphere *obstacles, int numObstacles, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_joint_constraints_3d(int numBodies, const PhysicsJoint3D *joints, int numJoints, float dt, float halfArena, float floorY, float gravity, float kCol, float colDamp, float kWall, float airDamp, float floorFric, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_vehicles_3d(int numVehicles, float dt, float halfArena, float floorY, float gravity, float kSusp, float dSusp, float restLen, float driveForce, float latGrip, float steerRate, float kCol, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_shape_sweeps_3d(int numSlots, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_neural_sdf_world_3d(int numBodies, float dt, float halfArena, float gravity, float kSurf, float dSurf, float kCol, float colDamp, float airDamp, char *errBuf, size_t errBufSize);
 
 #ifdef __cplusplus
 }

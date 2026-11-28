@@ -2192,9 +2192,19 @@ ANEKernel *physics_compile_spatial_tiled_3d(int K, int B_cnt, float dt, float ha
         NSString *dvy = B.bin("add", S1, B.bin("mul", S1, B.bin("add", S1, B.bin("add", S1, fy_el, fy_dp), fy_w), @"invm"), B.bin("mul", S1, isDyn, @"c_ngdt"));
         NSString *dvz = B.bin("mul", S1, B.bin("add", S1, B.bin("add", S1, fz_el, fz_dp), fz_w), @"invm");
 
-        NSString *vx1 = B.clip(S1, B.bin("mul", S1, B.bin("mul", S1, B.bin("mul", S1, B.bin("add", S1, @"vx0", dvx), @"c_adamp"), frMul), isDyn), "v_lo", "v_hi");
-        NSString *vy1 = B.clip(S1, B.bin("mul", S1, B.bin("mul", S1, B.bin("add", S1, @"vy0", dvy), @"c_adamp"), isDyn), "v_lo", "v_hi");
-        NSString *vz1 = B.clip(S1, B.bin("mul", S1, B.bin("mul", S1, B.bin("mul", S1, B.bin("add", S1, @"vz0", dvz), @"c_adamp"), frMul), isDyn), "v_lo", "v_hi");
+        NSString *vxT = B.bin("mul", S1, B.bin("mul", S1, B.bin("add", S1, @"vx0", dvx), @"c_adamp"), frMul);
+        NSString *vyT = B.bin("mul", S1, B.bin("add", S1, @"vy0", dvy), @"c_adamp");
+        NSString *vzT = B.bin("mul", S1, B.bin("mul", S1, B.bin("add", S1, @"vz0", dvz), @"c_adamp"), frMul);
+
+        NSString *spd2 = B.bin("add", S1, B.bin("add", S1, B.bin("mul", S1, vxT, vxT), B.bin("mul", S1, vyT, vyT)), B.bin("mul", S1, vzT, vzT));
+        addC("c_slp_th", 0.012f); addC("c_slp_k", 80.0f); addC("c_slp_d", 0.45f);
+        NSString *isSlow = B.clip(S1, B.bin("mul", S1, B.un("relu", S1, B.bin("sub", S1, @"c_slp_th", spd2)), @"c_slp_k"), "z_lo", "o_hi");
+        NSString *isGnd = B.clip(S1, B.bin("mul", S1, pyb, @"c_40"), "z_lo", "o_hi");
+        NSString *slpMul = B.bin("sub", S1, @"c_one", B.bin("mul", S1, B.bin("mul", S1, isSlow, isGnd), @"c_slp_d"));
+
+        NSString *vx1 = B.clip(S1, B.bin("mul", S1, B.bin("mul", S1, vxT, slpMul), isDyn), "v_lo", "v_hi");
+        NSString *vy1 = B.clip(S1, B.bin("mul", S1, B.bin("mul", S1, vyT, slpMul), isDyn), "v_lo", "v_hi");
+        NSString *vz1 = B.clip(S1, B.bin("mul", S1, B.bin("mul", S1, vzT, slpMul), isDyn), "v_lo", "v_hi");
 
         NSString *x1 = B.bin("add", S1, @"x0", B.bin("mul", S1, vx1, @"c_dt"));
         NSString *y1 = B.bin("add", S1, @"y0", B.bin("mul", S1, vy1, @"c_dt"));
@@ -2205,5 +2215,619 @@ ANEKernel *physics_compile_spatial_tiled_3d(int K, int B_cnt, float dt, float ha
         [mil appendString:@"    } -> (out);\n}\n"];
 
         return ane_compile_mil(mil.UTF8String, NULL, 0, (size_t)K * 8 * B_cnt, errBuf, errBufSize);
+    }
+}
+
+ANEKernel *physics_compile_particles_massive_3d(int batchTiles, int gridH, int gridW, int substeps, float dt, float halfArena, float floorY, float gravity, float swirl, float pull, float updraft, float damping, const PhysicsColliderSphere *obstacles, int numObstacles, char *errBuf, size_t errBufSize) {
+    @autoreleasepool {
+        int B_cnt = std::max(1, batchTiles);
+        int H = std::max(32, gridH);
+        int W = std::max(32, ((gridW + 31) / 32) * 32);
+        int steps = std::max(1, std::min(substeps, 8));
+        int M = std::max(0, std::min(numObstacles, 16));
+
+        char S1[48];
+        snprintf(S1, sizeof(S1), "[%d, 1, %d, %d]", B_cnt, H, W);
+
+        NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
+        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [%d, 6, %d, %d]> s_in) {\n", B_cnt, H, W];
+        [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
+        [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
+        [mil appendFormat:@"        tensor<int32, [4]> sz1 = const()[name = string(\"sz1\"), val = tensor<int32, [4]>([%d, 1, %d, %d])];\n", B_cnt, H, W];
+        for (int c = 0; c < 6; c++)
+            [mil appendFormat:@"        tensor<int32, [4]> b%d = const()[name = string(\"b%d\"), val = tensor<int32, [4]>([0, %d, 0, 0])];\n", c, c, c];
+
+        auto addC = [&](const char *nm, float v) {
+            [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> %s = const()[name = string(\"%s\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[%.6f]]]])];\n", nm, nm, v];
+        };
+        addC("c_dt", dt);
+        addC("c_ngdt", -gravity * dt);
+        addC("c_sw", swirl * dt);
+        addC("c_nsw", -swirl * dt);
+        addC("c_npull", -pull * dt);
+        addC("c_up", updraft * dt);
+        addC("c_r2up", 2.2f);
+        addC("c_damp", damping);
+        addC("c_half", halfArena);
+        addC("c_nhalf", -halfArena);
+        addC("c_flr", floorY);
+        addC("c_ceil", floorY + 7.5f);
+        addC("c_kw", 180.0f * dt);
+        addC("c_kobs", 260.0f * dt);
+
+        for (int m = 0; m < M; m++) {
+            char nm[24];
+            snprintf(nm, sizeof(nm), "ox_%d", m); addC(nm, obstacles[m].cx);
+            snprintf(nm, sizeof(nm), "oy_%d", m); addC(nm, obstacles[m].cy);
+            snprintf(nm, sizeof(nm), "oz_%d", m); addC(nm, obstacles[m].cz);
+            snprintf(nm, sizeof(nm), "or2_%d", m); addC(nm, obstacles[m].radius * obstacles[m].radius);
+        }
+
+        [mil appendString:@"        fp16 v_lo = const()[name = string(\"v_lo\"), val = fp16(-14.0)];\n"];
+        [mil appendString:@"        fp16 v_hi = const()[name = string(\"v_hi\"), val = fp16(14.0)];\n"];
+        [mil appendFormat:@"        fp16 p_lo = const()[name = string(\"p_lo\"), val = fp16(%.4f)];\n", -(halfArena + 0.25f)];
+        [mil appendFormat:@"        fp16 p_hi = const()[name = string(\"p_hi\"), val = fp16(%.4f)];\n", +(halfArena + 0.25f)];
+
+        const char *cNames[6] = {"x","y","z","vx","vy","vz"};
+        for (int c = 0; c < 6; c++)
+            [mil appendFormat:@"        tensor<fp16, %s> %s0 = slice_by_size(begin = b%d, size = sz1, x = s_in)[name = string(\"s_%s\")];\n", S1, cNames[c], c, cNames[c]];
+
+        MilSSA B(mil);
+        NSString *px = @"x0", *py = @"y0", *pz = @"z0";
+        NSString *vx = @"vx0", *vy = @"vy0", *vz = @"vz0";
+
+        for (int s = 0; s < steps; s++) {
+            NSString *r2 = B.bin("add", S1, B.bin("mul", S1, px, px), B.bin("mul", S1, pz, pz));
+            NSString *up = B.bin("mul", S1, B.un("relu", S1, B.bin("sub", S1, @"c_r2up", r2)), @"c_up");
+
+            NSString *fx = B.bin("add", S1, B.bin("mul", S1, pz, @"c_nsw"), B.bin("mul", S1, px, @"c_npull"));
+            NSString *fz = B.bin("add", S1, B.bin("mul", S1, px, @"c_sw"),  B.bin("mul", S1, pz, @"c_npull"));
+            NSString *fy = B.bin("add", S1, up, @"c_ngdt");
+
+            fx = B.bin("add", S1, fx, B.bin("mul", S1, B.bin("sub", S1, B.un("relu", S1, B.bin("sub", S1, @"c_nhalf", px)), B.un("relu", S1, B.bin("sub", S1, px, @"c_half"))), @"c_kw"));
+            fz = B.bin("add", S1, fz, B.bin("mul", S1, B.bin("sub", S1, B.un("relu", S1, B.bin("sub", S1, @"c_nhalf", pz)), B.un("relu", S1, B.bin("sub", S1, pz, @"c_half"))), @"c_kw"));
+            fy = B.bin("add", S1, fy, B.bin("mul", S1, B.bin("sub", S1, B.un("relu", S1, B.bin("sub", S1, @"c_flr", py)), B.un("relu", S1, B.bin("sub", S1, py, @"c_ceil"))), @"c_kw"));
+
+            for (int m = 0; m < M; m++) {
+                NSString *ox = [NSString stringWithFormat:@"ox_%d", m];
+                NSString *oy = [NSString stringWithFormat:@"oy_%d", m];
+                NSString *oz = [NSString stringWithFormat:@"oz_%d", m];
+                NSString *or2 = [NSString stringWithFormat:@"or2_%d", m];
+                NSString *dx = B.bin("sub", S1, px, ox);
+                NSString *dy = B.bin("sub", S1, py, oy);
+                NSString *dz = B.bin("sub", S1, pz, oz);
+                NSString *d2 = B.bin("add", S1, B.bin("add", S1, B.bin("mul", S1, dx, dx), B.bin("mul", S1, dy, dy)), B.bin("mul", S1, dz, dz));
+                NSString *pen = B.bin("mul", S1, B.un("relu", S1, B.bin("sub", S1, or2, d2)), @"c_kobs");
+                fx = B.bin("add", S1, fx, B.bin("mul", S1, pen, dx));
+                fy = B.bin("add", S1, fy, B.bin("mul", S1, pen, dy));
+                fz = B.bin("add", S1, fz, B.bin("mul", S1, pen, dz));
+            }
+
+            vx = B.clip(S1, B.bin("mul", S1, B.bin("add", S1, vx, fx), @"c_damp"), "v_lo", "v_hi");
+            vy = B.clip(S1, B.bin("mul", S1, B.bin("add", S1, vy, fy), @"c_damp"), "v_lo", "v_hi");
+            vz = B.clip(S1, B.bin("mul", S1, B.bin("add", S1, vz, fz), @"c_damp"), "v_lo", "v_hi");
+
+            px = B.clip(S1, B.bin("add", S1, px, B.bin("mul", S1, vx, @"c_dt")), "p_lo", "p_hi");
+            py = B.clip(S1, B.bin("add", S1, py, B.bin("mul", S1, vy, @"c_dt")), "p_lo", "p_hi");
+            pz = B.clip(S1, B.bin("add", S1, pz, B.bin("mul", S1, vz, @"c_dt")), "p_lo", "p_hi");
+        }
+
+        [mil appendFormat:@"        tensor<fp16, [%d, 6, %d, %d]> out = concat(axis = ax1, interleave = fls, values = (%@, %@, %@, %@, %@, %@))[name = string(\"out_cat\")];\n",
+         B_cnt, H, W, px, py, pz, vx, vy, vz];
+        [mil appendString:@"    } -> (out);\n}\n"];
+
+        return ane_compile_mil(mil.UTF8String, NULL, 0, (size_t)B_cnt * 6 * H * W, errBuf, errBufSize);
+    }
+}
+
+ANEKernel *physics_compile_joint_constraints_3d(int numBodies, const PhysicsJoint3D *joints, int numJoints, float dt, float halfArena, float floorY, float gravity, float kCol, float colDamp, float kWall, float airDamp, float floorFric, char *errBuf, size_t errBufSize) {
+    @autoreleasepool {
+        int N = std::max(32, ((numBodies + 31) / 32) * 32);
+        std::vector<float> wStiff((size_t)N * N, 0.0f);
+        std::vector<float> wRest((size_t)N * N, 0.0f);
+        std::vector<float> wDamp((size_t)N * N, 0.0f);
+
+        for (int j = 0; j < numJoints; j++) {
+            int a = joints[j].bodyA, b = joints[j].bodyB;
+            if (a < 0 || a >= N || b < 0 || b >= N || a == b) continue;
+            wStiff[(size_t)a * N + b] = joints[j].stiffness * dt;
+            wStiff[(size_t)b * N + a] = joints[j].stiffness * dt;
+            wRest[(size_t)a * N + b]  = joints[j].restLen;
+            wRest[(size_t)b * N + a]  = joints[j].restLen;
+            wDamp[(size_t)a * N + b]  = joints[j].damping * dt;
+            wDamp[(size_t)b * N + a]  = joints[j].damping * dt;
+        }
+
+        std::vector<std::vector<float>> chunks = {wStiff, wRest, wDamp};
+        std::vector<uint64_t> offsets;
+        size_t blobBytes = 0;
+        uint8_t *blob = pack_multi_fp16_chunks(chunks, offsets, &blobBytes);
+        ANEWeightBlob wb = {"@model_path/weights/joints.bin", blob, blobBytes};
+
+        char S1[40], SC[40], SNN[40];
+        snprintf(S1, sizeof(S1), "[1, 1, 1, %d]", N);
+        snprintf(SC, sizeof(SC), "[1, %d, 1, 1]", N);
+        snprintf(SNN, sizeof(SNN), "[1, %d, 1, %d]", N, N);
+
+        NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
+        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 8, 1, %d]> s_in) {\n", N];
+        [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
+        [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
+        [mil appendString:@"        bool tru = const()[name = string(\"tru\"), val = bool(true)];\n"];
+        [mil appendString:@"        tensor<int32, [1]> redAx = const()[name = string(\"redAx\"), val = tensor<int32, [1]>([3])];\n"];
+        [mil appendFormat:@"        tensor<int32, [4]> shC = const()[name = string(\"shC\"), val = tensor<int32, [4]>([1, %d, 1, 1])];\n", N];
+        [mil appendFormat:@"        tensor<int32, [4]> shW = const()[name = string(\"shW\"), val = tensor<int32, [4]>([1, 1, 1, %d])];\n", N];
+        [mil appendFormat:@"        tensor<int32, [4]> sz1 = const()[name = string(\"sz1\"), val = tensor<int32, [4]>([1, 1, 1, %d])];\n", N];
+        for (int c = 0; c < 8; c++)
+            [mil appendFormat:@"        tensor<int32, [4]> b%d = const()[name = string(\"b%d\"), val = tensor<int32, [4]>([0, %d, 0, 0])];\n", c, c, c];
+
+        [mil appendFormat:@"        tensor<fp16, %s> w_stiff = const()[name = string(\"w_stiff\"), val = tensor<fp16, %s>(BLOBFILE(path = string(\"@model_path/weights/joints.bin\"), offset = uint64(%llu)))];\n", SNN, SNN, (unsigned long long)offsets[0]];
+        [mil appendFormat:@"        tensor<fp16, %s> w_rest = const()[name = string(\"w_rest\"), val = tensor<fp16, %s>(BLOBFILE(path = string(\"@model_path/weights/joints.bin\"), offset = uint64(%llu)))];\n", SNN, SNN, (unsigned long long)offsets[1]];
+        [mil appendFormat:@"        tensor<fp16, %s> w_damp = const()[name = string(\"w_damp\"), val = tensor<fp16, %s>(BLOBFILE(path = string(\"@model_path/weights/joints.bin\"), offset = uint64(%llu)))];\n", SNN, SNN, (unsigned long long)offsets[2]];
+
+        auto addC = [&](const char *nm, float v) {
+            [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> %s = const()[name = string(\"%s\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[%.6f]]]])];\n", nm, nm, v];
+        };
+        addC("c_kcd", kCol * dt); addC("c_cdd", -colDamp * dt); addC("c_kwd", kWall * dt);
+        addC("c_half", halfArena); addC("c_nhalf", -halfArena); addC("c_flr", floorY); addC("c_ceil", floorY + 8.5f);
+        addC("c_ngdt", -gravity * dt); addC("c_dt", dt); addC("c_adamp", airDamp); addC("c_fric", floorFric);
+        addC("c_one", 1.0f); addC("c_40", 40.0f); addC("c_100", 100.0f); addC("c_eps", 0.002f);
+        [mil appendString:@"        fp16 z_lo = const()[name = string(\"z_lo\"), val = fp16(0.0)];\n"];
+        [mil appendString:@"        fp16 o_hi = const()[name = string(\"o_hi\"), val = fp16(1.0)];\n"];
+        [mil appendString:@"        fp16 v_lo = const()[name = string(\"v_lo\"), val = fp16(-15.0)];\n"];
+        [mil appendString:@"        fp16 v_hi = const()[name = string(\"v_hi\"), val = fp16(15.0)];\n"];
+
+        const char *cNames[8] = {"x0","y0","z0","vx0","vy0","vz0","rad","invm"};
+        for (int c = 0; c < 8; c++)
+            [mil appendFormat:@"        tensor<fp16, %s> %s = slice_by_size(begin = b%d, size = sz1, x = s_in)[name = string(\"s_%s\")];\n", S1, cNames[c], c, cNames[c]];
+
+        MilSSA B(mil);
+        NSString *dx = B.bin("sub", SNN, B.rsh(SC, @"x0", "shC"), @"x0");
+        NSString *dy = B.bin("sub", SNN, B.rsh(SC, @"y0", "shC"), @"y0");
+        NSString *dz = B.bin("sub", SNN, B.rsh(SC, @"z0", "shC"), @"z0");
+        NSString *d2 = B.bin("add", SNN, B.bin("add", SNN, B.bin("mul", SNN, dx, dx), B.bin("mul", SNN, dy, dy)), B.bin("mul", SNN, dz, dz));
+        NSString *dist = B.un("sqrt", SNN, B.bin("add", SNN, d2, @"c_eps"));
+
+        NSString *stretch = B.bin("sub", SNN, @"w_rest", dist);
+        NSString *jCoeff = B.bin("real_div", SNN, B.bin("mul", SNN, @"w_stiff", stretch), dist);
+        NSString *dvx_rel = B.bin("sub", SNN, B.rsh(SC, @"vx0", "shC"), @"vx0");
+        NSString *dvy_rel = B.bin("sub", SNN, B.rsh(SC, @"vy0", "shC"), @"vy0");
+        NSString *dvz_rel = B.bin("sub", SNN, B.rsh(SC, @"vz0", "shC"), @"vz0");
+
+        NSString *fx_j = B.rsh(S1, B.rsum(SC, B.bin("sub", SNN, B.bin("mul", SNN, jCoeff, dx), B.bin("mul", SNN, @"w_damp", dvx_rel)), "redAx"), "shW");
+        NSString *fy_j = B.rsh(S1, B.rsum(SC, B.bin("sub", SNN, B.bin("mul", SNN, jCoeff, dy), B.bin("mul", SNN, @"w_damp", dvy_rel)), "redAx"), "shW");
+        NSString *fz_j = B.rsh(S1, B.rsum(SC, B.bin("sub", SNN, B.bin("mul", SNN, jCoeff, dz), B.bin("mul", SNN, @"w_damp", dvz_rel)), "redAx"), "shW");
+
+        NSString *rsum = B.bin("add", SNN, B.rsh(SC, @"rad", "shC"), @"rad");
+        NSString *ov = B.un("relu", SNN, B.bin("sub", SNN, B.bin("mul", SNN, rsum, rsum), d2));
+        NSString *touch = B.clip(SNN, B.bin("mul", SNN, ov, @"c_40"), "z_lo", "o_hi");
+
+        NSString *fx_c = B.bin("add", S1, B.bin("mul", S1, B.rsh(S1, B.rsum(SC, B.bin("mul", SNN, ov, dx), "redAx"), "shW"), @"c_kcd"),
+                                          B.bin("mul", S1, B.rsh(S1, B.rsum(SC, B.bin("mul", SNN, touch, dvx_rel), "redAx"), "shW"), @"c_cdd"));
+        NSString *fy_c = B.bin("add", S1, B.bin("mul", S1, B.rsh(S1, B.rsum(SC, B.bin("mul", SNN, ov, dy), "redAx"), "shW"), @"c_kcd"),
+                                          B.bin("mul", S1, B.rsh(S1, B.rsum(SC, B.bin("mul", SNN, touch, dvy_rel), "redAx"), "shW"), @"c_cdd"));
+        NSString *fz_c = B.bin("add", S1, B.bin("mul", S1, B.rsh(S1, B.rsum(SC, B.bin("mul", SNN, ov, dz), "redAx"), "shW"), @"c_kcd"),
+                                          B.bin("mul", S1, B.rsh(S1, B.rsum(SC, B.bin("mul", SNN, touch, dvz_rel), "redAx"), "shW"), @"c_cdd"));
+
+        NSString *limHi = B.bin("sub", S1, @"c_half", @"rad"), *limLo = B.bin("add", S1, @"c_nhalf", @"rad");
+        NSString *fx_w = B.bin("mul", S1, B.bin("sub", S1, B.un("relu", S1, B.bin("sub", S1, limLo, @"x0")), B.un("relu", S1, B.bin("sub", S1, @"x0", limHi))), @"c_kwd");
+        NSString *fz_w = B.bin("mul", S1, B.bin("sub", S1, B.un("relu", S1, B.bin("sub", S1, limLo, @"z0")), B.un("relu", S1, B.bin("sub", S1, @"z0", limHi))), @"c_kwd");
+        NSString *pyb = B.un("relu", S1, B.bin("sub", S1, B.bin("add", S1, @"c_flr", @"rad"), @"y0"));
+        NSString *pyt = B.un("relu", S1, B.bin("sub", S1, @"y0", B.bin("sub", S1, @"c_ceil", @"rad")));
+        NSString *fy_w = B.bin("mul", S1, B.bin("sub", S1, pyb, pyt), @"c_kwd");
+
+        NSString *frMul = B.bin("sub", S1, @"c_one", B.bin("mul", S1, B.clip(S1, B.bin("mul", S1, pyb, @"c_40"), "z_lo", "o_hi"), @"c_fric"));
+        NSString *isDyn = B.clip(S1, B.bin("mul", S1, @"invm", @"c_100"), "z_lo", "o_hi");
+
+        NSString *dvx = B.bin("mul", S1, B.bin("add", S1, B.bin("add", S1, fx_j, fx_c), fx_w), @"invm");
+        NSString *dvy = B.bin("add", S1, B.bin("mul", S1, B.bin("add", S1, B.bin("add", S1, fy_j, fy_c), fy_w), @"invm"), B.bin("mul", S1, isDyn, @"c_ngdt"));
+        NSString *dvz = B.bin("mul", S1, B.bin("add", S1, B.bin("add", S1, fz_j, fz_c), fz_w), @"invm");
+
+        NSString *vx1 = B.clip(S1, B.bin("mul", S1, B.bin("mul", S1, B.bin("mul", S1, B.bin("add", S1, @"vx0", dvx), @"c_adamp"), frMul), isDyn), "v_lo", "v_hi");
+        NSString *vy1 = B.clip(S1, B.bin("mul", S1, B.bin("mul", S1, B.bin("add", S1, @"vy0", dvy), @"c_adamp"), isDyn), "v_lo", "v_hi");
+        NSString *vz1 = B.clip(S1, B.bin("mul", S1, B.bin("mul", S1, B.bin("mul", S1, B.bin("add", S1, @"vz0", dvz), @"c_adamp"), frMul), isDyn), "v_lo", "v_hi");
+
+        NSString *x1 = B.bin("add", S1, @"x0", B.bin("mul", S1, vx1, @"c_dt"));
+        NSString *y1 = B.bin("add", S1, @"y0", B.bin("mul", S1, vy1, @"c_dt"));
+        NSString *z1 = B.bin("add", S1, @"z0", B.bin("mul", S1, vz1, @"c_dt"));
+
+        [mil appendFormat:@"        tensor<fp16, [1, 8, 1, %d]> out = concat(axis = ax1, interleave = fls, values = (%@, %@, %@, %@, %@, %@, rad, invm))[name = string(\"out_cat\")];\n",
+         N, x1, y1, z1, vx1, vy1, vz1];
+        [mil appendString:@"    } -> (out);\n}\n"];
+
+        ANEKernel *k = ane_compile_mil(mil.UTF8String, &wb, 1, (size_t)8 * N, errBuf, errBufSize);
+        free(blob);
+        return k;
+    }
+}
+
+ANEKernel *physics_compile_vehicles_3d(int numVehicles, float dt, float halfArena, float floorY, float gravity, float kSusp, float dSusp, float restLen, float driveForce, float latGrip, float steerRate, float kCol, char *errBuf, size_t errBufSize) {
+    @autoreleasepool {
+        int N = std::max(32, ((numVehicles + 31) / 32) * 32);
+        char S1[40], SC[40], SNN[40];
+        snprintf(S1, sizeof(S1), "[1, 1, 1, %d]", N);
+        snprintf(SC, sizeof(SC), "[1, %d, 1, 1]", N);
+        snprintf(SNN, sizeof(SNN), "[1, %d, 1, %d]", N, N);
+
+        NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
+        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 20, 1, %d]> s_in) {\n", N];
+        [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
+        [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
+        [mil appendString:@"        bool tru = const()[name = string(\"tru\"), val = bool(true)];\n"];
+        [mil appendString:@"        tensor<int32, [1]> redAx = const()[name = string(\"redAx\"), val = tensor<int32, [1]>([3])];\n"];
+        [mil appendFormat:@"        tensor<int32, [4]> shC = const()[name = string(\"shC\"), val = tensor<int32, [4]>([1, %d, 1, 1])];\n", N];
+        [mil appendFormat:@"        tensor<int32, [4]> shW = const()[name = string(\"shW\"), val = tensor<int32, [4]>([1, 1, 1, %d])];\n", N];
+        [mil appendFormat:@"        tensor<int32, [4]> sz1 = const()[name = string(\"sz1\"), val = tensor<int32, [4]>([1, 1, 1, %d])];\n", N];
+        for (int c = 0; c < 20; c++)
+            [mil appendFormat:@"        tensor<int32, [4]> b%d = const()[name = string(\"b%d\"), val = tensor<int32, [4]>([0, %d, 0, 0])];\n", c, c, c];
+
+        auto addC = [&](const char *nm, float v) {
+            [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> %s = const()[name = string(\"%s\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[%.6f]]]])];\n", nm, nm, v];
+        };
+        addC("c_dt", dt); addC("c_hdt", 0.5f * dt); addC("c_ngdt", -gravity * dt);
+        addC("c_ks", kSusp * dt); addC("c_ds", dSusp * dt); addC("c_rest", restLen);
+        addC("c_drv", driveForce * dt); addC("c_lat", latGrip * dt); addC("c_str", steerRate * dt);
+        addC("c_kcol", kCol * dt); addC("c_rcol2", 3.24f);
+        addC("c_flr", floorY); addC("c_half", halfArena); addC("c_nhalf", -halfArena); addC("c_kw", 160.0f * dt);
+        addC("c_one", 1.0f); addC("c_two", 2.0f); addC("c_zero", 0.0f); addC("c_eps", 0.0005f);
+        addC("c_ldamp", 0.996f); addC("c_adamp", 0.965f); addC("c_invI", 1.6f);
+        addC("c_rmp_x", 5.0f); addC("c_rmp_z0", 1.5f); addC("c_rmp_z1", -2.5f); addC("c_rmp_s", 0.35f); addC("c_rmp_k", 8.0f);
+        addC("c_20", 20.0f); addC("c_brk", 6.5f * dt);
+        addC("c_whx", 0.65f); addC("c_nwhx", -0.65f); addC("c_why", -0.30f); addC("c_whz", 1.15f); addC("c_nwhz", -1.15f);
+
+        [mil appendString:@"        fp16 z_lo = const()[name = string(\"z_lo\"), val = fp16(0.0)];\n"];
+        [mil appendString:@"        fp16 o_hi = const()[name = string(\"o_hi\"), val = fp16(1.0)];\n"];
+        [mil appendString:@"        fp16 v_lo = const()[name = string(\"v_lo\"), val = fp16(-20.0)];\n"];
+        [mil appendString:@"        fp16 v_hi = const()[name = string(\"v_hi\"), val = fp16(20.0)];\n"];
+        [mil appendString:@"        fp16 w_lo = const()[name = string(\"w_lo\"), val = fp16(-8.0)];\n"];
+        [mil appendString:@"        fp16 w_hi = const()[name = string(\"w_hi\"), val = fp16(8.0)];\n"];
+
+        const char *cNames[20] = {
+            "px","py","pz","vx","vy","vz","qx","qy","qz","qw","wx","wy","wz",
+            "thr","str","brk","cfl","cfr","crl","crr"
+        };
+        for (int c = 0; c < 20; c++)
+            [mil appendFormat:@"        tensor<fp16, %s> %s = slice_by_size(begin = b%d, size = sz1, x = s_in)[name = string(\"s_%s\")];\n", S1, cNames[c], c, cNames[c]];
+
+        MilSSA B(mil);
+        NSString *xx = B.bin("mul", S1, @"qx", @"qx"), *yy = B.bin("mul", S1, @"qy", @"qy"), *zz = B.bin("mul", S1, @"qz", @"qz");
+        NSString *xy = B.bin("mul", S1, @"qx", @"qy"), *xz = B.bin("mul", S1, @"qx", @"qz"), *yz = B.bin("mul", S1, @"qy", @"qz");
+        NSString *wxq = B.bin("mul", S1, @"qw", @"qx"), *wyq = B.bin("mul", S1, @"qw", @"qy"), *wzq = B.bin("mul", S1, @"qw", @"qz");
+
+        NSString *r00 = B.bin("sub", S1, @"c_one", B.bin("mul", S1, @"c_two", B.bin("add", S1, yy, zz)));
+        NSString *r10 = B.bin("mul", S1, @"c_two", B.bin("add", S1, xy, wzq));
+        NSString *r20 = B.bin("mul", S1, @"c_two", B.bin("sub", S1, xz, wyq));
+
+        NSString *r01 = B.bin("mul", S1, @"c_two", B.bin("sub", S1, xy, wzq));
+        NSString *r11 = B.bin("sub", S1, @"c_one", B.bin("mul", S1, @"c_two", B.bin("add", S1, xx, zz)));
+        NSString *r21 = B.bin("mul", S1, @"c_two", B.bin("add", S1, yz, wxq));
+
+        NSString *r02 = B.bin("mul", S1, @"c_two", B.bin("add", S1, xz, wyq));
+        NSString *r12 = B.bin("mul", S1, @"c_two", B.bin("sub", S1, yz, wxq));
+        NSString *r22 = B.bin("sub", S1, @"c_one", B.bin("mul", S1, @"c_two", B.bin("add", S1, xx, yy)));
+
+        NSString *fx = @"c_zero", *fy = @"c_zero", *fz = @"c_zero";
+        NSString *tx = @"c_zero", *ty = @"c_zero", *tz = @"c_zero";
+        NSString *wComps[4];
+        NSString *gndCount = @"c_zero";
+
+        const char *lxNames[4] = {"c_nwhx", "c_whx", "c_nwhx", "c_whx"};
+        const char *lzNames[4] = {"c_nwhz", "c_nwhz", "c_whz", "c_whz"};
+
+        for (int w = 0; w < 4; w++) {
+            NSString *lx = [NSString stringWithUTF8String:lxNames[w]];
+            NSString *lz = [NSString stringWithUTF8String:lzNames[w]];
+            NSString *rx = B.bin("add", S1, B.bin("add", S1, B.bin("mul", S1, r00, lx), B.bin("mul", S1, r01, @"c_why")), B.bin("mul", S1, r02, lz));
+            NSString *ry = B.bin("add", S1, B.bin("add", S1, B.bin("mul", S1, r10, lx), B.bin("mul", S1, r11, @"c_why")), B.bin("mul", S1, r12, lz));
+            NSString *rz = B.bin("add", S1, B.bin("add", S1, B.bin("mul", S1, r20, lx), B.bin("mul", S1, r21, @"c_why")), B.bin("mul", S1, r22, lz));
+
+            NSString *wpx = B.bin("add", S1, @"px", rx);
+            NSString *wpy = B.bin("add", S1, @"py", ry);
+            NSString *wpz = B.bin("add", S1, @"pz", rz);
+
+            NSString *inX = B.clip(S1, B.bin("mul", S1, B.un("relu", S1, B.bin("sub", S1, @"c_rmp_x", B.bin("mul", S1, wpx, wpx))), @"c_rmp_k"), "z_lo", "o_hi");
+            NSString *inZ0 = B.clip(S1, B.bin("mul", S1, B.un("relu", S1, B.bin("sub", S1, @"c_rmp_z0", wpz)), @"c_rmp_k"), "z_lo", "o_hi");
+            NSString *inZ1 = B.clip(S1, B.bin("mul", S1, B.un("relu", S1, B.bin("sub", S1, wpz, @"c_rmp_z1")), @"c_rmp_k"), "z_lo", "o_hi");
+            NSString *rampH = B.bin("mul", S1, B.bin("mul", S1, inX, B.bin("mul", S1, inZ0, inZ1)), B.bin("mul", S1, B.un("relu", S1, B.bin("sub", S1, @"c_rmp_z0", wpz)), @"c_rmp_s"));
+            NSString *terrY = B.bin("add", S1, @"c_flr", rampH);
+
+            NSString *comp = B.un("relu", S1, B.bin("sub", S1, B.bin("add", S1, terrY, @"c_rest"), wpy));
+            wComps[w] = comp;
+            NSString *wTouch = B.clip(S1, B.bin("mul", S1, comp, @"c_20"), "z_lo", "o_hi");
+            gndCount = B.bin("add", S1, gndCount, wTouch);
+
+            NSString *wvy = B.bin("add", S1, @"vy", B.bin("sub", S1, B.bin("mul", S1, @"wz", rx), B.bin("mul", S1, @"wx", rz)));
+            NSString *fsusp = B.un("relu", S1, B.bin("sub", S1, B.bin("mul", S1, comp, @"c_ks"), B.bin("mul", S1, B.bin("mul", S1, wTouch, wvy), @"c_ds")));
+
+            fy = B.bin("add", S1, fy, fsusp);
+            tx = B.bin("add", S1, tx, B.bin("mul", S1, B.bin("sub", S1, @"c_zero", rz), fsusp));
+            tz = B.bin("add", S1, tz, B.bin("mul", S1, rx, fsusp));
+        }
+
+        NSString *gndFrac = B.clip(S1, gndCount, "z_lo", "o_hi");
+        NSString *fwdX = B.bin("sub", S1, @"c_zero", r02);
+        NSString *fwdZ = B.bin("sub", S1, @"c_zero", r22);
+        NSString *vFwd = B.bin("add", S1, B.bin("mul", S1, @"vx", fwdX), B.bin("mul", S1, @"vz", fwdZ));
+        NSString *vLat = B.bin("add", S1, B.bin("mul", S1, @"vx", r00),  B.bin("mul", S1, @"vz", r20));
+
+        NSString *fDrive = B.bin("mul", S1, B.bin("mul", S1, @"thr", @"c_drv"), gndFrac);
+        NSString *fBrake = B.bin("mul", S1, B.bin("mul", S1, B.bin("mul", S1, @"brk", vFwd), @"c_brk"), gndFrac);
+        NSString *fLat = B.bin("mul", S1, B.bin("mul", S1, vLat, @"c_lat"), gndFrac);
+
+        fx = B.bin("add", S1, fx, B.bin("sub", S1, B.bin("mul", S1, B.bin("sub", S1, fDrive, fBrake), fwdX), B.bin("mul", S1, fLat, r00)));
+        fz = B.bin("add", S1, fz, B.bin("sub", S1, B.bin("mul", S1, B.bin("sub", S1, fDrive, fBrake), fwdZ), B.bin("mul", S1, fLat, r20)));
+        ty = B.bin("add", S1, ty, B.bin("mul", S1, B.bin("mul", S1, B.bin("mul", S1, @"str", vFwd), @"c_str"), gndFrac));
+
+        NSString *cdx = B.bin("sub", SNN, B.rsh(SC, @"px", "shC"), @"px");
+        NSString *cdy = B.bin("sub", SNN, B.rsh(SC, @"py", "shC"), @"py");
+        NSString *cdz = B.bin("sub", SNN, B.rsh(SC, @"pz", "shC"), @"pz");
+        NSString *cd2 = B.bin("add", SNN, B.bin("add", SNN, B.bin("mul", SNN, cdx, cdx), B.bin("mul", SNN, cdy, cdy)), B.bin("mul", SNN, cdz, cdz));
+        NSString *cov = B.un("relu", SNN, B.bin("sub", SNN, @"c_rcol2", cd2));
+        fx = B.bin("add", S1, fx, B.bin("mul", S1, B.rsh(S1, B.rsum(SC, B.bin("mul", SNN, cov, cdx), "redAx"), "shW"), @"c_kcol"));
+        fz = B.bin("add", S1, fz, B.bin("mul", S1, B.rsh(S1, B.rsum(SC, B.bin("mul", SNN, cov, cdz), "redAx"), "shW"), @"c_kcol"));
+
+        fx = B.bin("add", S1, fx, B.bin("mul", S1, B.bin("sub", S1, B.un("relu", S1, B.bin("sub", S1, @"c_nhalf", @"px")), B.un("relu", S1, B.bin("sub", S1, @"px", @"c_half"))), @"c_kw"));
+        fz = B.bin("add", S1, fz, B.bin("mul", S1, B.bin("sub", S1, B.un("relu", S1, B.bin("sub", S1, @"c_nhalf", @"pz")), B.un("relu", S1, B.bin("sub", S1, @"pz", @"c_half"))), @"c_kw"));
+
+        NSString *vx1 = B.clip(S1, B.bin("mul", S1, B.bin("add", S1, @"vx", fx), @"c_ldamp"), "v_lo", "v_hi");
+        NSString *vy1 = B.clip(S1, B.bin("mul", S1, B.bin("add", S1, B.bin("add", S1, @"vy", fy), @"c_ngdt"), @"c_ldamp"), "v_lo", "v_hi");
+        NSString *vz1 = B.clip(S1, B.bin("mul", S1, B.bin("add", S1, @"vz", fz), @"c_ldamp"), "v_lo", "v_hi");
+
+        NSString *wx1 = B.clip(S1, B.bin("mul", S1, B.bin("add", S1, @"wx", B.bin("mul", S1, tx, @"c_invI")), @"c_adamp"), "w_lo", "w_hi");
+        NSString *wy1 = B.clip(S1, B.bin("mul", S1, B.bin("add", S1, @"wy", B.bin("mul", S1, ty, @"c_invI")), @"c_adamp"), "w_lo", "w_hi");
+        NSString *wz1 = B.clip(S1, B.bin("mul", S1, B.bin("add", S1, @"wz", B.bin("mul", S1, tz, @"c_invI")), @"c_adamp"), "w_lo", "w_hi");
+
+        NSString *px1 = B.bin("add", S1, @"px", B.bin("mul", S1, vx1, @"c_dt"));
+        NSString *py1 = B.bin("add", S1, @"py", B.bin("mul", S1, vy1, @"c_dt"));
+        NSString *pz1 = B.bin("add", S1, @"pz", B.bin("mul", S1, vz1, @"c_dt"));
+
+        NSString *dqx = B.bin("mul", S1, @"c_hdt", B.bin("add", S1, B.bin("mul", S1, wx1, @"qw"), B.bin("sub", S1, B.bin("mul", S1, wy1, @"qz"), B.bin("mul", S1, wz1, @"qy"))));
+        NSString *dqy = B.bin("mul", S1, @"c_hdt", B.bin("add", S1, B.bin("mul", S1, wy1, @"qw"), B.bin("sub", S1, B.bin("mul", S1, wz1, @"qx"), B.bin("mul", S1, wx1, @"qz"))));
+        NSString *dqz = B.bin("mul", S1, @"c_hdt", B.bin("add", S1, B.bin("mul", S1, wz1, @"qw"), B.bin("sub", S1, B.bin("mul", S1, wx1, @"qy"), B.bin("mul", S1, wy1, @"qx"))));
+        NSString *dqw = B.bin("mul", S1, @"c_hdt", B.bin("sub", S1, B.bin("sub", S1, B.bin("sub", S1, @"c_zero", B.bin("mul", S1, wx1, @"qx")), B.bin("mul", S1, wy1, @"qy")), B.bin("mul", S1, wz1, @"qz")));
+
+        NSString *nqx = B.bin("add", S1, @"qx", dqx), *nqy = B.bin("add", S1, @"qy", dqy), *nqz = B.bin("add", S1, @"qz", dqz), *nqw = B.bin("add", S1, @"qw", dqw);
+        NSString *qNorm = B.un("sqrt", S1, B.bin("add", S1, B.bin("add", S1, B.bin("add", S1, B.bin("mul", S1, nqx, nqx), B.bin("mul", S1, nqy, nqy)), B.bin("add", S1, B.bin("mul", S1, nqz, nqz), B.bin("mul", S1, nqw, nqw))), @"c_eps"));
+        NSString *qx1 = B.bin("real_div", S1, nqx, qNorm), *qy1 = B.bin("real_div", S1, nqy, qNorm), *qz1 = B.bin("real_div", S1, nqz, qNorm), *qw1 = B.bin("real_div", S1, nqw, qNorm);
+
+        [mil appendFormat:@"        tensor<fp16, [1, 20, 1, %d]> out = concat(axis = ax1, interleave = fls, values = (%@, %@, %@, %@, %@, %@, %@, %@, %@, %@, %@, %@, %@, thr, str, brk, %@, %@, %@, %@))[name = string(\"out_cat\")];\n",
+         N, px1, py1, pz1, vx1, vy1, vz1, qx1, qy1, qz1, qw1, wx1, wy1, wz1, wComps[0], wComps[1], wComps[2], wComps[3]];
+        [mil appendString:@"    } -> (out);\n}\n"];
+
+        return ane_compile_mil(mil.UTF8String, NULL, 0, (size_t)20 * N, errBuf, errBufSize);
+    }
+}
+
+ANEKernel *physics_compile_shape_sweeps_3d(int numSlots, char *errBuf, size_t errBufSize) {
+    @autoreleasepool {
+        int N = std::max(32, ((numSlots + 31) / 32) * 32);
+        char S1[40], SC[40], SNN[40];
+        snprintf(S1, sizeof(S1), "[1, 1, 1, %d]", N);
+        snprintf(SC, sizeof(SC), "[1, %d, 1, 1]", N);
+        snprintf(SNN, sizeof(SNN), "[1, %d, 1, %d]", N, N);
+
+        NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
+        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 14, 1, %d]> s_in) {\n", N];
+        [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
+        [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
+        [mil appendString:@"        bool tru = const()[name = string(\"tru\"), val = bool(true)];\n"];
+        [mil appendString:@"        tensor<int32, [1]> redAx = const()[name = string(\"redAx\"), val = tensor<int32, [1]>([3])];\n"];
+        [mil appendFormat:@"        tensor<int32, [4]> shC = const()[name = string(\"shC\"), val = tensor<int32, [4]>([1, %d, 1, 1])];\n", N];
+        [mil appendFormat:@"        tensor<int32, [4]> shW = const()[name = string(\"shW\"), val = tensor<int32, [4]>([1, 1, 1, %d])];\n", N];
+        [mil appendFormat:@"        tensor<int32, [4]> sz1 = const()[name = string(\"sz1\"), val = tensor<int32, [4]>([1, 1, 1, %d])];\n", N];
+        for (int c = 0; c < 11; c++)
+            [mil appendFormat:@"        tensor<int32, [4]> b%d = const()[name = string(\"b%d\"), val = tensor<int32, [4]>([0, %d, 0, 0])];\n", c, c, c];
+
+        auto addC = [&](const char *nm, float v) {
+            [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> %s = const()[name = string(\"%s\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[%.6f]]]])];\n", nm, nm, v];
+        };
+        addC("c_one", 1.0f); addC("c_two", 2.0f); addC("c_zero", 0.0f); addC("c_eps", 0.0005f); addC("c_big", 500.0f); addC("c_100", 100.0f); addC("c_1p5", 1.5f);
+        [mil appendString:@"        fp16 z_lo = const()[name = string(\"z_lo\"), val = fp16(0.0)];\n"];
+        [mil appendString:@"        fp16 o_hi = const()[name = string(\"o_hi\"), val = fp16(1.0)];\n"];
+
+        const char *cNames[11] = {"ox","oy","oz","dx","dy","dz","qrad","cx","cy","cz","crad"};
+        for (int c = 0; c < 11; c++)
+            [mil appendFormat:@"        tensor<fp16, %s> %s = slice_by_size(begin = b%d, size = sz1, x = s_in)[name = string(\"s_%s\")];\n", S1, cNames[c], c, cNames[c]];
+
+        MilSSA B(mil);
+        NSString *oxC = B.rsh(SC, @"ox", "shC"), *oyC = B.rsh(SC, @"oy", "shC"), *ozC = B.rsh(SC, @"oz", "shC");
+        NSString *dxC = B.rsh(SC, @"dx", "shC"), *dyC = B.rsh(SC, @"dy", "shC"), *dzC = B.rsh(SC, @"dz", "shC");
+        NSString *qrC = B.rsh(SC, @"qrad", "shC");
+
+        NSString *mx = B.bin("sub", SNN, oxC, @"cx");
+        NSString *my = B.bin("sub", SNN, oyC, @"cy");
+        NSString *mz = B.bin("sub", SNN, ozC, @"cz");
+        NSString *rSum = B.bin("add", SNN, qrC, @"crad");
+        NSString *rSum2 = B.bin("mul", SNN, rSum, rSum);
+
+        NSString *m2 = B.bin("add", SNN, B.bin("add", SNN, B.bin("mul", SNN, mx, mx), B.bin("mul", SNN, my, my)), B.bin("mul", SNN, mz, mz));
+        NSString *cVal = B.bin("sub", SNN, m2, rSum2);
+        NSString *cAct = B.clip(S1, B.bin("mul", S1, B.un("relu", S1, @"crad"), @"c_100"), "z_lo", "o_hi");
+        NSString *ovValid = B.bin("mul", SNN, B.clip(SNN, B.bin("mul", SNN, B.un("relu", SNN, B.bin("sub", SNN, @"c_zero", cVal)), @"c_big"), "z_lo", "o_hi"), cAct);
+        NSString *ovCount = B.rsh(S1, B.rsum(SC, ovValid, "redAx"), "shW");
+
+        NSString *aVal = B.bin("add", SC, B.bin("add", SC, B.bin("add", SC, B.bin("mul", SC, dxC, dxC), B.bin("mul", SC, dyC, dyC)), B.bin("mul", SC, dzC, dzC)), @"c_eps");
+        NSString *bVal = B.bin("add", SNN, B.bin("add", SNN, B.bin("mul", SNN, mx, dxC), B.bin("mul", SNN, my, dyC)), B.bin("mul", SNN, mz, dzC));
+        NSString *disc = B.bin("sub", SNN, B.bin("mul", SNN, bVal, bVal), B.bin("mul", SNN, aVal, cVal));
+        NSString *hasDisc = B.clip(SNN, B.bin("mul", SNN, B.un("relu", SNN, disc), @"c_big"), "z_lo", "o_hi");
+        NSString *tRaw = B.bin("real_div", SNN, B.bin("sub", SNN, B.bin("sub", SNN, @"c_zero", bVal), B.un("sqrt", SNN, B.bin("add", SNN, B.un("relu", SNN, disc), @"c_eps"))), aVal);
+        NSString *tIn0 = B.clip(SNN, B.bin("mul", SNN, B.un("relu", SNN, B.bin("add", SNN, tRaw, @"c_eps")), @"c_big"), "z_lo", "o_hi");
+        NSString *tIn1 = B.clip(SNN, B.bin("mul", SNN, B.un("relu", SNN, B.bin("sub", SNN, @"c_one", tRaw)), @"c_big"), "z_lo", "o_hi");
+        NSString *hitSweep = B.bin("mul", SNN, B.bin("mul", SNN, hasDisc, cAct), B.bin("mul", SNN, tIn0, tIn1));
+        NSString *hitAny = B.clip(SNN, B.bin("add", SNN, hitSweep, ovValid), "z_lo", "o_hi");
+        NSString *tEff = B.bin("mul", SNN, B.un("relu", SNN, tRaw), B.bin("sub", SNN, @"c_one", ovValid));
+        NSString *tCand = B.bin("add", SNN, B.bin("mul", SNN, hitAny, tEff), B.bin("mul", SNN, B.bin("sub", SNN, @"c_one", hitAny), @"c_two"));
+
+        NSString *minT_C = @"swp_minT";
+        [mil appendFormat:@"        tensor<fp16, %s> %@ = reduce_min(axes = redAx, keep_dims = tru, x = %@)[name = string(\"%@\")];\n", SC, minT_C, tCand, minT_C];
+        NSString *outHitT = B.rsh(S1, minT_C, "shW");
+        NSString *outHitF = B.clip(S1, B.bin("mul", S1, B.un("relu", S1, B.bin("sub", S1, @"c_1p5", outHitT)), @"c_big"), "z_lo", "o_hi");
+
+        [mil appendFormat:@"        tensor<fp16, [1, 14, 1, %d]> out = concat(axis = ax1, interleave = fls, values = (ox, oy, oz, dx, dy, dz, qrad, cx, cy, cz, crad, %@, %@, %@))[name = string(\"out_cat\")];\n",
+         N, outHitT, outHitF, ovCount];
+        [mil appendString:@"    } -> (out);\n}\n"];
+
+        return ane_compile_mil(mil.UTF8String, NULL, 0, (size_t)14 * N, errBuf, errBufSize);
+    }
+}
+
+ANEKernel *physics_compile_neural_sdf_world_3d(int numBodies, float dt, float halfArena, float gravity, float kSurf, float dSurf, float kCol, float colDamp, float airDamp, char *errBuf, size_t errBufSize) {
+    @autoreleasepool {
+        int N = std::max(32, ((numBodies + 31) / 32) * 32);
+        const int H1 = 32, H2 = 32;
+
+        std::vector<float> W1(H1 * 3, 0.0f), B1(H1, 0.0f);
+        std::vector<float> W2(H2 * H1, 0.0f), B2(H2, 0.0f);
+        std::vector<float> W3(4 * H2, 0.0f), B3(4, 0.0f);
+
+        const float freqX[8] = {0.45f, 0.00f, 0.45f, 0.45f, 0.90f, 0.00f, 0.30f, 0.60f};
+        const float freqZ[8] = {0.00f, 0.45f, 0.45f,-0.45f, 0.00f, 0.90f, 0.60f,-0.30f};
+        const float ampH[8]  = {0.42f, 0.38f, 0.22f,-0.18f, 0.12f, 0.10f, 0.14f,-0.10f};
+        for (int k = 0; k < 8; k++) {
+            int iSin = k, iCos = 8 + k;
+            W1[iSin * 3 + 0] = freqX[k]; W1[iSin * 3 + 2] = freqZ[k]; B1[iSin] = 0.0f;
+            W1[iCos * 3 + 0] = freqX[k]; W1[iCos * 3 + 2] = freqZ[k]; B1[iCos] = 1.5707963f;
+        }
+        W1[16 * 3 + 1] = 0.25f; B1[16] = 0.0f;
+        W1[17 * 3 + 0] = 0.18f; B1[17] = 0.0f;
+        W1[18 * 3 + 2] = 0.18f; B1[18] = 0.0f;
+        W1[19 * 3 + 0] = 0.18f; B1[19] = 1.5707963f;
+        W1[20 * 3 + 2] = 0.18f; B1[20] = 1.5707963f;
+
+        for (int k = 0; k < 21; k++) W2[k * H1 + k] = 1.0f;
+
+        for (int k = 0; k < 8; k++) {
+            W3[0 * H2 + k] = -ampH[k];
+            W3[1 * H2 + (8 + k)] = -ampH[k] * freqX[k];
+            W3[3 * H2 + (8 + k)] = -ampH[k] * freqZ[k];
+        }
+        W3[0 * H2 + 16] = 4.0f;
+        W3[0 * H2 + 19] = 1.15f;
+        W3[0 * H2 + 20] = 1.15f;
+        W3[1 * H2 + 17] = -1.15f * 0.18f;
+        W3[3 * H2 + 18] = -1.15f * 0.18f;
+        B3[0] = -0.35f;
+        B3[2] = 1.0f;
+
+        std::vector<std::vector<float>> chunks = {W1, B1, W2, B2, W3, B3};
+        std::vector<uint64_t> offsets;
+        size_t blobBytes = 0;
+        uint8_t *blob = pack_multi_fp16_chunks(chunks, offsets, &blobBytes);
+        ANEWeightBlob wb = {"@model_path/weights/nsdf.bin", blob, blobBytes};
+
+        char S1[40], SC[40], SNN[40], S3[40], S4[40], SH1[40], SH2[40];
+        snprintf(S1, sizeof(S1), "[1, 1, 1, %d]", N);
+        snprintf(SC, sizeof(SC), "[1, %d, 1, 1]", N);
+        snprintf(SNN, sizeof(SNN), "[1, %d, 1, %d]", N, N);
+        snprintf(S3, sizeof(S3), "[1, 3, 1, %d]", N);
+        snprintf(S4, sizeof(S4), "[1, 4, 1, %d]", N);
+        snprintf(SH1, sizeof(SH1), "[1, %d, 1, %d]", H1, N);
+        snprintf(SH2, sizeof(SH2), "[1, %d, 1, %d]", H2, N);
+
+        NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
+        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 8, 1, %d]> s_in) {\n", N];
+        [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
+        [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
+        [mil appendString:@"        bool tru = const()[name = string(\"tru\"), val = bool(true)];\n"];
+        [mil appendString:@"        string padValid = const()[name = string(\"padValid\"), val = string(\"valid\")];\n"];
+        [mil appendString:@"        tensor<int32, [2]> st1 = const()[name = string(\"st1\"), val = tensor<int32, [2]>([1, 1])];\n"];
+        [mil appendString:@"        tensor<int32, [4]> pd0 = const()[name = string(\"pd0\"), val = tensor<int32, [4]>([0, 0, 0, 0])];\n"];
+        [mil appendString:@"        int32 gr1 = const()[name = string(\"gr1\"), val = int32(1)];\n"];
+        [mil appendString:@"        tensor<int32, [1]> redAx = const()[name = string(\"redAx\"), val = tensor<int32, [1]>([3])];\n"];
+        [mil appendFormat:@"        tensor<int32, [4]> shC = const()[name = string(\"shC\"), val = tensor<int32, [4]>([1, %d, 1, 1])];\n", N];
+        [mil appendFormat:@"        tensor<int32, [4]> shW = const()[name = string(\"shW\"), val = tensor<int32, [4]>([1, 1, 1, %d])];\n", N];
+        [mil appendFormat:@"        tensor<int32, [4]> sz1 = const()[name = string(\"sz1\"), val = tensor<int32, [4]>([1, 1, 1, %d])];\n", N];
+        [mil appendFormat:@"        tensor<int32, [4]> sz3 = const()[name = string(\"sz3\"), val = tensor<int32, [4]>([1, 3, 1, %d])];\n", N];
+        for (int c = 0; c < 8; c++)
+            [mil appendFormat:@"        tensor<int32, [4]> b%d = const()[name = string(\"b%d\"), val = tensor<int32, [4]>([0, %d, 0, 0])];\n", c, c, c];
+
+        [mil appendFormat:@"        tensor<fp16, [%d, 3, 1, 1]> w1 = const()[name = string(\"w1\"), val = tensor<fp16, [%d, 3, 1, 1]>(BLOBFILE(path = string(\"@model_path/weights/nsdf.bin\"), offset = uint64(%llu)))];\n", H1, H1, (unsigned long long)offsets[0]];
+        [mil appendFormat:@"        tensor<fp16, [%d]> bias1 = const()[name = string(\"bias1\"), val = tensor<fp16, [%d]>(BLOBFILE(path = string(\"@model_path/weights/nsdf.bin\"), offset = uint64(%llu)))];\n", H1, H1, (unsigned long long)offsets[1]];
+        [mil appendFormat:@"        tensor<fp16, [%d, %d, 1, 1]> w2 = const()[name = string(\"w2\"), val = tensor<fp16, [%d, %d, 1, 1]>(BLOBFILE(path = string(\"@model_path/weights/nsdf.bin\"), offset = uint64(%llu)))];\n", H2, H1, H2, H1, (unsigned long long)offsets[2]];
+        [mil appendFormat:@"        tensor<fp16, [%d]> bias2 = const()[name = string(\"bias2\"), val = tensor<fp16, [%d]>(BLOBFILE(path = string(\"@model_path/weights/nsdf.bin\"), offset = uint64(%llu)))];\n", H2, H2, (unsigned long long)offsets[3]];
+        [mil appendFormat:@"        tensor<fp16, [4, %d, 1, 1]> w3 = const()[name = string(\"w3\"), val = tensor<fp16, [4, %d, 1, 1]>(BLOBFILE(path = string(\"@model_path/weights/nsdf.bin\"), offset = uint64(%llu)))];\n", H2, H2, (unsigned long long)offsets[4]];
+        [mil appendFormat:@"        tensor<fp16, [4]> bias3 = const()[name = string(\"bias3\"), val = tensor<fp16, [4]>(BLOBFILE(path = string(\"@model_path/weights/nsdf.bin\"), offset = uint64(%llu)))];\n", (unsigned long long)offsets[5]];
+
+        auto addC = [&](const char *nm, float v) {
+            [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> %s = const()[name = string(\"%s\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[%.6f]]]])];\n", nm, nm, v];
+        };
+        addC("c_ks", kSurf * dt); addC("c_ds", dSurf * dt);
+        addC("c_kcd", kCol * dt); addC("c_cdd", -colDamp * dt); addC("c_kwd", 420.0f * dt);
+        addC("c_half", halfArena); addC("c_nhalf", -halfArena); addC("c_ngdt", -gravity * dt);
+        addC("c_dt", dt); addC("c_adamp", airDamp); addC("c_eps", 0.001f); addC("c_40", 40.0f); addC("c_100", 100.0f);
+        [mil appendString:@"        fp16 z_lo = const()[name = string(\"z_lo\"), val = fp16(0.0)];\n"];
+        [mil appendString:@"        fp16 o_hi = const()[name = string(\"o_hi\"), val = fp16(1.0)];\n"];
+        [mil appendString:@"        fp16 v_lo = const()[name = string(\"v_lo\"), val = fp16(-16.0)];\n"];
+        [mil appendString:@"        fp16 v_hi = const()[name = string(\"v_hi\"), val = fp16(16.0)];\n"];
+
+        const char *cNames[8] = {"x0","y0","z0","vx0","vy0","vz0","rad","invm"};
+        for (int c = 0; c < 8; c++)
+            [mil appendFormat:@"        tensor<fp16, %s> %s = slice_by_size(begin = b%d, size = sz1, x = s_in)[name = string(\"s_%s\")];\n", S1, cNames[c], c, cNames[c]];
+        [mil appendFormat:@"        tensor<fp16, %s> pos3 = slice_by_size(begin = b0, size = sz3, x = s_in)[name = string(\"s_pos3\")];\n", S3];
+
+        [mil appendFormat:@"        tensor<fp16, %s> z1_lin = conv(bias = bias1, dilations = st1, groups = gr1, pad = pd0, pad_type = padValid, strides = st1, weight = w1, x = pos3)[name = string(\"mlp_l1\")];\n", SH1];
+        [mil appendFormat:@"        tensor<fp16, %s> a1 = sin(x = z1_lin)[name = string(\"mlp_a1\")];\n", SH1];
+        [mil appendFormat:@"        tensor<fp16, %s> z2_lin = conv(bias = bias2, dilations = st1, groups = gr1, pad = pd0, pad_type = padValid, strides = st1, weight = w2, x = a1)[name = string(\"mlp_l2\")];\n", SH2];
+        [mil appendFormat:@"        tensor<fp16, %s> sdf4 = conv(bias = bias3, dilations = st1, groups = gr1, pad = pd0, pad_type = padValid, strides = st1, weight = w3, x = z2_lin)[name = string(\"mlp_l3\")];\n", S4];
+
+        [mil appendFormat:@"        tensor<fp16, %s> sdf_d = slice_by_size(begin = b0, size = sz1, x = sdf4)[name = string(\"s_sd\")];\n", S1];
+        [mil appendFormat:@"        tensor<fp16, %s> raw_nx = slice_by_size(begin = b1, size = sz1, x = sdf4)[name = string(\"s_nx\")];\n", S1];
+        [mil appendFormat:@"        tensor<fp16, %s> raw_ny = slice_by_size(begin = b2, size = sz1, x = sdf4)[name = string(\"s_ny\")];\n", S1];
+        [mil appendFormat:@"        tensor<fp16, %s> raw_nz = slice_by_size(begin = b3, size = sz1, x = sdf4)[name = string(\"s_nz\")];\n", S1];
+
+        MilSSA B(mil);
+        NSString *nLen = B.un("sqrt", S1, B.bin("add", S1, B.bin("add", S1, B.bin("add", S1, B.bin("mul", S1, @"raw_nx", @"raw_nx"), B.bin("mul", S1, @"raw_ny", @"raw_ny")), B.bin("mul", S1, @"raw_nz", @"raw_nz")), @"c_eps"));
+        NSString *nx = B.bin("real_div", S1, @"raw_nx", nLen);
+        NSString *ny = B.bin("real_div", S1, @"raw_ny", nLen);
+        NSString *nz = B.bin("real_div", S1, @"raw_nz", nLen);
+
+        NSString *sPen = B.un("relu", S1, B.bin("sub", S1, @"rad", @"sdf_d"));
+        NSString *sTouch = B.clip(S1, B.bin("mul", S1, sPen, @"c_40"), "z_lo", "o_hi");
+        NSString *vn = B.bin("add", S1, B.bin("add", S1, B.bin("mul", S1, @"vx0", nx), B.bin("mul", S1, @"vy0", ny)), B.bin("mul", S1, @"vz0", nz));
+        NSString *fMag = B.un("relu", S1, B.bin("sub", S1, B.bin("mul", S1, sPen, @"c_ks"), B.bin("mul", S1, B.bin("mul", S1, sTouch, vn), @"c_ds")));
+
+        NSString *fx_s = B.bin("mul", S1, fMag, nx);
+        NSString *fy_s = B.bin("mul", S1, fMag, ny);
+        NSString *fz_s = B.bin("mul", S1, fMag, nz);
+
+        NSString *dx = B.bin("sub", SNN, B.rsh(SC, @"x0", "shC"), @"x0");
+        NSString *dy = B.bin("sub", SNN, B.rsh(SC, @"y0", "shC"), @"y0");
+        NSString *dz = B.bin("sub", SNN, B.rsh(SC, @"z0", "shC"), @"z0");
+        NSString *d2 = B.bin("add", SNN, B.bin("add", SNN, B.bin("mul", SNN, dx, dx), B.bin("mul", SNN, dy, dy)), B.bin("mul", SNN, dz, dz));
+        NSString *rsum = B.bin("add", SNN, B.rsh(SC, @"rad", "shC"), @"rad");
+        NSString *ov = B.un("relu", SNN, B.bin("sub", SNN, B.bin("mul", SNN, rsum, rsum), d2));
+        NSString *touch = B.clip(SNN, B.bin("mul", SNN, ov, @"c_40"), "z_lo", "o_hi");
+
+        NSString *fx_c = B.bin("add", S1, B.bin("mul", S1, B.rsh(S1, B.rsum(SC, B.bin("mul", SNN, ov, dx), "redAx"), "shW"), @"c_kcd"),
+                                          B.bin("mul", S1, B.rsh(S1, B.rsum(SC, B.bin("mul", SNN, touch, B.bin("sub", SNN, B.rsh(SC, @"vx0", "shC"), @"vx0")), "redAx"), "shW"), @"c_cdd"));
+        NSString *fy_c = B.bin("add", S1, B.bin("mul", S1, B.rsh(S1, B.rsum(SC, B.bin("mul", SNN, ov, dy), "redAx"), "shW"), @"c_kcd"),
+                                          B.bin("mul", S1, B.rsh(S1, B.rsum(SC, B.bin("mul", SNN, touch, B.bin("sub", SNN, B.rsh(SC, @"vy0", "shC"), @"vy0")), "redAx"), "shW"), @"c_cdd"));
+        NSString *fz_c = B.bin("add", S1, B.bin("mul", S1, B.rsh(S1, B.rsum(SC, B.bin("mul", SNN, ov, dz), "redAx"), "shW"), @"c_kcd"),
+                                          B.bin("mul", S1, B.rsh(S1, B.rsum(SC, B.bin("mul", SNN, touch, B.bin("sub", SNN, B.rsh(SC, @"vz0", "shC"), @"vz0")), "redAx"), "shW"), @"c_cdd"));
+
+        NSString *limHi = B.bin("sub", S1, @"c_half", @"rad"), *limLo = B.bin("add", S1, @"c_nhalf", @"rad");
+        NSString *fx_w = B.bin("mul", S1, B.bin("sub", S1, B.un("relu", S1, B.bin("sub", S1, limLo, @"x0")), B.un("relu", S1, B.bin("sub", S1, @"x0", limHi))), @"c_kwd");
+        NSString *fz_w = B.bin("mul", S1, B.bin("sub", S1, B.un("relu", S1, B.bin("sub", S1, limLo, @"z0")), B.un("relu", S1, B.bin("sub", S1, @"z0", limHi))), @"c_kwd");
+        NSString *isDyn = B.clip(S1, B.bin("mul", S1, @"invm", @"c_100"), "z_lo", "o_hi");
+
+        NSString *dvx = B.bin("mul", S1, B.bin("add", S1, B.bin("add", S1, fx_s, fx_c), fx_w), @"invm");
+        NSString *dvy = B.bin("add", S1, B.bin("mul", S1, B.bin("add", S1, fy_s, fy_c), @"invm"), B.bin("mul", S1, isDyn, @"c_ngdt"));
+        NSString *dvz = B.bin("mul", S1, B.bin("add", S1, B.bin("add", S1, fz_s, fz_c), fz_w), @"invm");
+
+        NSString *vx1 = B.clip(S1, B.bin("mul", S1, B.bin("mul", S1, B.bin("add", S1, @"vx0", dvx), @"c_adamp"), isDyn), "v_lo", "v_hi");
+        NSString *vy1 = B.clip(S1, B.bin("mul", S1, B.bin("mul", S1, B.bin("add", S1, @"vy0", dvy), @"c_adamp"), isDyn), "v_lo", "v_hi");
+        NSString *vz1 = B.clip(S1, B.bin("mul", S1, B.bin("mul", S1, B.bin("add", S1, @"vz0", dvz), @"c_adamp"), isDyn), "v_lo", "v_hi");
+
+        NSString *x1 = B.bin("add", S1, @"x0", B.bin("mul", S1, vx1, @"c_dt"));
+        NSString *y1 = B.bin("add", S1, @"y0", B.bin("mul", S1, vy1, @"c_dt"));
+        NSString *z1 = B.bin("add", S1, @"z0", B.bin("mul", S1, vz1, @"c_dt"));
+
+        [mil appendFormat:@"        tensor<fp16, [1, 8, 1, %d]> out = concat(axis = ax1, interleave = fls, values = (%@, %@, %@, %@, %@, %@, rad, invm))[name = string(\"out_cat\")];\n",
+         N, x1, y1, z1, vx1, vy1, vz1];
+        [mil appendString:@"    } -> (out);\n}\n"];
+
+        ANEKernel *k = ane_compile_mil(mil.UTF8String, &wb, 1, (size_t)8 * N, errBuf, errBufSize);
+        free(blob);
+        return k;
     }
 }

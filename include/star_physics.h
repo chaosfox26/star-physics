@@ -1,0 +1,95 @@
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct SPKernel SPKernel;
+typedef struct SPTiledWorld SPTiledWorld;
+typedef struct SPParticleStream SPParticleStream;
+
+typedef struct {
+    bool has_ane;
+    int num_anes;
+    int num_ane_cores;
+    char architecture[64];
+    int ane0_power;
+    int ane1_power;
+} SPHardwareInfo;
+
+typedef struct {
+    float v0[3];
+    float v1[3];
+    float v2[3];
+} SPTriangle3D;
+
+typedef struct {
+    float cx, cy, cz, radius;
+} SPColliderSphere;
+
+typedef struct {
+    int body_a;
+    int body_b;
+    float rest_len;
+    float stiffness;
+    float damping;
+} SPJoint3D;
+
+bool sp_init(void);
+SPHardwareInfo sp_get_hardware_info(void);
+void sp_poll_ane_power(int *ane0, int *ane1);
+bool sp_verify_fail_closed(char *msg_buf, size_t msg_size);
+
+void sp_destroy_kernel(SPKernel *k);
+double sp_step(SPKernel *k, char *err_buf, size_t err_size);
+double sp_step_dual(SPKernel *k0, SPKernel *k1, double *us0, double *us1);
+double sp_step_dual_multi(SPKernel *k0, int steps0, SPKernel *k1, int steps1, double *us0, double *us1);
+bool sp_step_async_metal(SPKernel *k, void *signal_mtl_shared_event, uint64_t signal_value, void *wait_mtl_shared_event, uint64_t wait_value, char *err_buf, size_t err_size);
+
+size_t sp_state_elem_count(SPKernel *k);
+void *sp_lock_state_fp16(SPKernel *k, bool read_only);
+void sp_unlock_state_fp16(SPKernel *k, bool read_only);
+void sp_write_state_f32(SPKernel *k, const float *src, size_t count);
+void sp_read_state_f32(SPKernel *k, float *dst, size_t count);
+void sp_get_zero_copy_buffers(SPKernel *k, void **ptr_a, void **ptr_b, size_t *aligned_bytes, int *current_idx);
+
+SPKernel *sp_create_obb_3d(int num_boxes, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
+SPKernel *sp_create_trimesh_capsule_3d(int num_bodies, const SPTriangle3D *tris, int num_tris, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
+SPKernel *sp_create_raycast_trimesh_3d(int num_rays, const SPTriangle3D *tris, int num_tris, char *err_buf, size_t err_size);
+SPKernel *sp_create_raycast_spheres_3d(int num_slots, char *err_buf, size_t err_size);
+SPKernel *sp_create_shape_sweeps_3d(int num_slots, char *err_buf, size_t err_size);
+SPKernel *sp_create_joints_3d(int num_bodies, const SPJoint3D *joints, int num_joints, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
+SPKernel *sp_create_vehicles_3d(int num_vehicles, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
+SPKernel *sp_create_neural_sdf_3d(int num_bodies, float dt, float half_arena, float gravity, char *err_buf, size_t err_size);
+SPKernel *sp_create_gameplay_3d(int num_bodies, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
+SPKernel *sp_create_rigid_bodies_3d(int num_bodies, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
+SPKernel *sp_create_particles_3d(int batch_tiles, int grid_h, int grid_w, int substeps, float dt, float half_arena, float floor_y, float gravity, const SPColliderSphere *obstacles, int num_obstacles, char *err_buf, size_t err_size);
+SPKernel *sp_create_hair_3d(int segments, int num_strands, int substeps, float dt, float gravity, char *err_buf, size_t err_size);
+SPKernel *sp_create_ragdolls_3d(int num_ragdolls, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
+SPKernel *sp_create_nbody_3d(int num_bodies, float dt, float grav_const, char *err_buf, size_t err_size);
+SPKernel *sp_create_fluid_2d(int size, int substeps, float dt, char *err_buf, size_t err_size);
+SPKernel *sp_create_softbody_3d(int substeps, float dt, float gravity, float floor_y, char *err_buf, size_t err_size);
+SPKernel *sp_create_cloth_3d(int grid_n, int substeps, float dt, float gravity, char *err_buf, size_t err_size);
+SPKernel *sp_create_wave_2d(int size, int substeps, char *err_buf, size_t err_size);
+SPKernel *sp_create_blast_2d(int size, int substeps, char *err_buf, size_t err_size);
+
+SPTiledWorld *sp_tiled_create(int grid_x, int grid_z, int bodies_per_tile, float tile_span, float dt, float floor_y, float gravity, char *err_buf, size_t err_size);
+void sp_tiled_destroy(SPTiledWorld *w);
+bool sp_tiled_set_body(SPTiledWorld *w, int tile_idx, int slot, float wx, float wy, float wz, float vx, float vy, float vz, float radius, float inv_mass);
+bool sp_tiled_get_body(SPTiledWorld *w, int tile_idx, int slot, float out_pos[3], float out_vel[3], float *out_radius, float *out_inv_mass);
+double sp_tiled_step(SPTiledWorld *w, int *out_migrated, char *err_buf, size_t err_size);
+SPKernel *sp_tiled_kernel(SPTiledWorld *w);
+
+SPParticleStream *sp_particle_stream_create(int num_chunks, int batch_tiles, int grid_h, int grid_w, int substeps, float dt, float half_arena, float floor_y, float gravity, const SPColliderSphere *obstacles, int num_obstacles, char *err_buf, size_t err_size);
+void sp_particle_stream_destroy(SPParticleStream *ps);
+double sp_particle_stream_step(SPParticleStream *ps, char *err_buf, size_t err_size);
+size_t sp_particle_stream_total_count(SPParticleStream *ps);
+int sp_particle_stream_chunk_count(SPParticleStream *ps);
+SPKernel *sp_particle_stream_chunk_kernel(SPParticleStream *ps, int chunk_idx);
+
+#ifdef __cplusplus
+}
+#endif

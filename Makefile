@@ -5,8 +5,23 @@ FRAMEWORKS_CORE = -framework Foundation -framework IOSurface -framework IOKit
 FRAMEWORKS_APP = $(FRAMEWORKS_CORE) -framework Cocoa -framework QuartzCore -framework Metal
 
 ENGINE_SRCS = engine/ane_direct.mm engine/physics_mil_compiler.mm
+SDK_SRCS = $(ENGINE_SRCS) engine/star_physics.mm
 
-all: verify app
+all: lib verify app
+
+lib: build/libstarphysics.a
+
+build/libstarphysics.a: $(SDK_SRCS) include/star_physics.h
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -c engine/ane_direct.mm -o build/ane_direct.o
+	$(CXX) $(CXXFLAGS) -c engine/physics_mil_compiler.mm -o build/physics_mil_compiler.o
+	$(CXX) $(CXXFLAGS) -c engine/star_physics.mm -o build/star_physics.o
+	ar rcs build/libstarphysics.a build/ane_direct.o build/physics_mil_compiler.o build/star_physics.o
+	rm -f build/*.o
+
+verify-sdk: build/libstarphysics.a tests/verify_c_sdk.c
+	clang -Os -std=c11 -Wall -Wno-unused-parameter $(LDFLAGS) tests/verify_c_sdk.c build/libstarphysics.a -lc++ -lobjc $(FRAMEWORKS_CORE) -o tests/verify_c_sdk
+	./tests/verify_c_sdk
 
 verify: tests/verify_ane_only
 	./tests/verify_ane_only
@@ -44,6 +59,18 @@ verify-trimesh: tests/verify_trimesh_capsule
 tests/verify_trimesh_capsule: $(ENGINE_SRCS) tests/verify_trimesh_capsule.mm
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) $(ENGINE_SRCS) tests/verify_trimesh_capsule.mm -o tests/verify_trimesh_capsule
 
+verify-particles: tests/verify_massive_particles
+	./tests/verify_massive_particles
+
+tests/verify_massive_particles: $(ENGINE_SRCS) tests/verify_massive_particles.mm
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) $(ENGINE_SRCS) tests/verify_massive_particles.mm -o tests/verify_massive_particles
+
+verify-flagship: tests/verify_star_sdk_solvers
+	./tests/verify_star_sdk_solvers
+
+tests/verify_star_sdk_solvers: $(ENGINE_SRCS) tests/verify_star_sdk_solvers.mm
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) $(ENGINE_SRCS) tests/verify_star_sdk_solvers.mm -o tests/verify_star_sdk_solvers
+
 app: ANEPhysics.app/Contents/MacOS/ANEPhysics
 
 ANEPhysics.app/Contents/MacOS/ANEPhysics: $(ENGINE_SRCS) app/ANEPhysicsApp.mm
@@ -65,6 +92,6 @@ install: app
 	mv ANEPhysics.app /Applications/ANEPhysics.app
 
 clean:
-	rm -rf tests/verify_ane_only tests/verify_full_suite tests/verify_gameplay_ane tests/verify_obb_3d tests/verify_trimesh_capsule tests/bench_gpu_offload ANEPhysics.app
+	rm -rf build tests/verify_ane_only tests/verify_full_suite tests/verify_gameplay_ane tests/verify_obb_3d tests/verify_trimesh_capsule tests/verify_massive_particles tests/verify_star_sdk_solvers tests/verify_c_sdk tests/bench_gpu_offload ANEPhysics.app
 
-.PHONY: all verify bench-offload verify-full verify-gameplay verify-obb verify-trimesh app install clean
+.PHONY: all lib verify verify-sdk verify-particles verify-flagship bench-offload verify-full verify-gameplay verify-obb verify-trimesh app install clean
