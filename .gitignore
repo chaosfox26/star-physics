@@ -12,4 +12,3 @@ tests/verify_gameplay_ane
 tests/verify_obb_3d
 tests/verify_trimesh_capsule
 tests/bench_gpu_offload
-tests/direct_ane_smoke

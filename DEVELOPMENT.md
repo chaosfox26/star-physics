@@ -21,7 +21,6 @@ All explanatory code comments from the `ANEPhysics` codebase have been relocated
 - [`tests/verify_obb_3d.mm`](#testsverify-obb-3dmm)
 - [`tests/verify_trimesh_capsule.mm`](#testsverify-trimesh-capsulemm)
 - [`tests/bench_gpu_offload.mm`](#testsbench-gpu-offloadmm)
-- [`tests/direct_ane_smoke.mm`](#testsdirect-ane-smokemm)
 
 ## `engine/ane_direct.h`
 
@@ -853,23 +852,3 @@ All explanatory code comments from the `ANEPhysics` codebase have been relocated
 - CPU writes player projectile velocity directly into unified IOSurface
 - ANE solves 256 3D bodies (65,536 pairs)
   CPU immediately reads updated position straight from unified memory (zero PCIe copy!)
-
-## `tests/direct_ane_smoke.mm`
-
-### `File Scope`
-
-- Minimal IEEE 754 float32 <-> float16 helpers
-### `makeFP16Blob`
-
-- Build CoreML BLOBFILE weight blob (64-byte file header + 64-byte chunk header + fp16 payload)
-- File header (64 bytes): count=1, version=2
-- Chunk header at offset 64 (64 bytes): magic=0xDEADBEEF, dataType=FP16(2), dataSize, dataOffset=128
-- **`*(uint32_t *)(p + 68) = 2;`** — FP16
-### `main`
-
-- Build a 2D Wave Physics 3x3 conv kernel: [C_out=2, C_in=2, 3, 3]
-- Build RAW MIL 1.3 program with 8 fused 2D wave physics steps on [1, 2, 256, 256]!
-- Save MIL + weights to temp dir expected by _ANEInMemoryModel (hexStringIdentifier)
-- Allocate zero-copy IOSurface FP16 buffers: 2 * 256 * 256 * 2 bytes = 262,144 bytes
-- Drop a crisp ripple in the center!
-- Warmup + Benchmark 200 DIRECT ANE evaluations (zero CoreML, zero Metal, zero CPU math!)

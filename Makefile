@@ -65,6 +65,6 @@ install: app
 	mv ANEPhysics.app /Applications/ANEPhysics.app
 
 clean:
-	rm -rf tests/verify_ane_only tests/verify_full_suite tests/verify_gameplay_ane tests/verify_obb_3d tests/verify_trimesh_capsule tests/bench_gpu_offload tests/direct_ane_smoke ANEPhysics.app
+	rm -rf tests/verify_ane_only tests/verify_full_suite tests/verify_gameplay_ane tests/verify_obb_3d tests/verify_trimesh_capsule tests/bench_gpu_offload ANEPhysics.app
 
 .PHONY: all verify bench-offload verify-full verify-gameplay verify-obb verify-trimesh app install clean
