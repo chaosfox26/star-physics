@@ -705,7 +705,11 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 - (void)resetVehiclesScene;
 - (void)resetJointBridgeScene;
 - (void)resetNeuralSDFScene;
+- (void)resetXPBDSkyscraper;
+- (void)detonateXPBDTower:(float)bx z:(float)bz;
+- (BOOL)isModeLoaded:(SimMode)m;
 - (BOOL)ensureModeLoaded:(SimMode)m;
+- (void)switchToMode:(SimMode)m then:(void (^)(void))postAction;
 - (NSString *)telemetrySummary;
 - (void)currentPowerStates:(int *)p0 ane1:(int *)p1;
 @end
@@ -765,7 +769,11 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     int _nextCityProjectileSlot;
 
     dispatch_source_t _powerPollTimer;
+    dispatch_queue_t _compileQ;
     std::atomic<int> _ane0Power, _ane1Power;
+    std::atomic<bool> _shuttingDown;
+    BOOL _modeCompiling[17];
+    void (^_pendingPostLoad[17])(void);
 
     double _lastAneUs, _lastDisplayUs, _lastDualOverlap, _smoothedFps;
     int _frameCounter;
@@ -790,6 +798,8 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
         _gameAimDir = {0, 0, -1};
         _smoothedFps = 60.0;
         _ane0Power.store(0); _ane1Power.store(0);
+        _shuttingDown.store(false);
+        _compileQ = dispatch_queue_create("com.local.anephysics.compile", DISPATCH_QUEUE_SERIAL);
 
         _overlayTop = [CATextLayer layer];
         _overlayTop.font = (__bridge CFTypeRef)[NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightBold];
@@ -950,6 +960,10 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
         snprintf(errBuf, errSize, "Failed to compile default ANE mode"); return NO;
     }
 
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(400 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        if (!self->_shuttingDown.load()) [self loadModeAsync:MODE_XPBD_DESTR then:nil];
+    });
+
     _powerPollTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
     dispatch_source_set_timer(_powerPollTimer, DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC, 50 * NSEC_PER_MSEC);
     __weak FullSuiteView *ws = self;
@@ -964,148 +978,190 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     return YES;
 }
 
-- (BOOL)ensureModeLoaded:(SimMode)m {
-    char err[256] = {0};
+- (BOOL)isModeLoaded:(SimMode)m {
     switch (m) {
-        case MODE_OBB_TORQUE:
-            if (!_obbK) {
-                if (!(_obbK = physics_compile_obb_3d(OBB_N, 1.0f/180.0f, 5.2f, -2.5f, 9.8f, 900.0f, 32.0f, 16.0f, 900.0f, 28.0f, 14.0f, 0.996f, 0.985f, err, sizeof(err)))) return NO;
-                _zcOBB = wrapZeroCopy(_dev, _obbK);
-                [self resetOBBScene:0];
-            }
-            return YES;
-        case MODE_TRIMESH_CAP:
-            if (!_triCapK) {
-                if (!(_triCapK = physics_compile_trimesh_capsule_world_3d(CAP_N, _levelTris.data(), (int)_levelTris.size(), 1.0f/120.0f, 5.5f, -2.5f, 9.8f, 3800.0f, 55.0f, 900.0f, 24.0f, 0.994f, 0.05f, err, sizeof(err)))) return NO;
-                if (!(_rayTriK = physics_compile_raycast_trimesh_3d(256, _levelTris.data(), (int)_levelTris.size(), err, sizeof(err)))) return NO;
-                _zcTriCap = wrapZeroCopy(_dev, _triCapK);
-                [self resetTriMeshCapsuleScene];
-            }
-            return YES;
-        case MODE_TILED_4096:
-            if (!_tiled4096K) {
-                if (!(_tiled4096K = physics_compile_spatial_tiled_3d(TILE_K, TILE_B, 1.0f/120.0f, 8.0f, -2.5f, 9.8f, 920.0f, 14.0f, 500.0f, 0.996f, 0.05f, err, sizeof(err)))) return NO;
-                _zcTiled = wrapZeroCopy(_dev, _tiled4096K);
-                [self resetTiled4096Scene];
-            }
-            return YES;
-        case MODE_GAMEPLAY_3D:
-            if (!_gameK) {
-                if (!(_gameK = physics_compile_gameplay_world_3d(GAME_N, 1.0f/120.0f, 5.5f, -2.5f, 9.8f, 950.0f, 34.0f, 520.0f, 0.994f, 0.07f, 18.0f, 0.016f, err, sizeof(err)))) return NO;
-                if (!(_rayK  = physics_compile_raycast_batch_3d(GAME_N, err, sizeof(err)))) return NO;
-                _zcGame = wrapZeroCopy(_dev, _gameK);
-                [self resetPlayableGame];
-            }
-            return YES;
-        case MODE_CITY_1024:
-            if (!_cityK) {
-                if (!(_cityK   = physics_compile_rigid_bodies_3d(CITY_N, 1.0f/120.0f, 5.5f, -2.5f, 9.8f, 920.0f, 15.0f, 520.0f, 0.995f, 0.055f, err, sizeof(err)))) return NO;
-                if (!(_cityZGK = physics_compile_rigid_bodies_3d(CITY_N, 1.0f/120.0f, 5.5f, -2.5f, 0.0f, 920.0f,  6.0f, 520.0f, 0.998f, 0.005f, err, sizeof(err)))) return NO;
-                _zcCity = wrapZeroCopy(_dev, _cityK); _zcCityZG = wrapZeroCopy(_dev, _cityZGK);
-                [self load3DCityScene:0];
-            }
-            return YES;
-        case MODE_VFX_262K:
-            if (!_part262kK) {
-                const PhysicsColliderSphere obs[4] = {{0,-0.5f,0,1.2f},{-2.4f,-1.0f,-1.6f,0.9f},{+2.4f,-1.0f,+1.6f,0.9f},{0,+1.2f,-2.0f,0.85f}};
-                if (!(_part262kK = physics_compile_particles_massive_3d(PART_BATCH, PART_S, PART_S, 2, 1.0f/120.0f, 5.2f, -2.4f, 6.0f, 4.5f, 0.9f, 7.5f, 0.992f, obs, 4, err, sizeof(err)))) return NO;
-                if (!(_hair512K  = physics_compile_hair_strands(HAIR_L, HAIR_S, 8, 0.008f, 38.0f, 8.0f, 0.990f, 0.85f, 0.45f, 0.30f, err, sizeof(err)))) return NO;
-                _zcPart = wrapZeroCopy(_dev, _part262kK); _zcHair = wrapZeroCopy(_dev, _hair512K);
-                [self resetVFX262kAndHair];
-            }
-            return YES;
-        case MODE_RAGDOLLS_3D:
-            if (!_ragdollK) {
-                if (!(_ragdollK = physics_compile_ragdoll_swarm_3d(RAG_CNT, 1.0f/120.0f, 4.8f, -2.5f, 9.8f, 340.0f, 850.0f, 16.0f, 520.0f, err, sizeof(err)))) return NO;
-                _zcRag = wrapZeroCopy(_dev, _ragdollK);
-                [self resetRagdolls3D];
-            }
-            return YES;
-        case MODE_NBODY_512:
-            if (!_nbodyK) {
-                if (!(_nbodyK = physics_compile_nbody_gravity_3d(NBODY_N, 1.0f/90.0f, 0.95f, 0.22f, 0.9996f, err, sizeof(err)))) return NO;
-                _zcNBody = wrapZeroCopy(_dev, _nbodyK);
-                [self resetNBodyGalaxies];
-            }
-            return YES;
-        case MODE_FLUID_NS:
-            if (!_fluidK) {
-                if (!(_fluidK = physics_compile_fluid_navier_stokes(WS, 4, 0.24f, 0.025f, 0.995f, 0.16f, err, sizeof(err)))) return NO;
-                _zcFluid = wrapZeroCopy(_dev, _fluidK);
-                [self resetFluidJets];
-            }
-            return YES;
-        case MODE_SOFTBODY_3D:
-            if (!_softBodyK) {
-                if (!(_softBodyK = physics_compile_softbody_3d(8, 0.008f, 34.0f, 0.991f, 7.5f, -2.4f, err, sizeof(err)))) return NO;
-                _zcSoft = wrapZeroCopy(_dev, _softBodyK);
-                [self dropSoftBodyJelly];
-            }
-            return YES;
-        case MODE_CLOTH_3D:
-            if (!_clothK) {
-                if (!(_clothK = physics_compile_cloth_mesh(CN, 8, 0.008f, 42.0f, 0.991f, 0.55f, 0.28f, err, sizeof(err)))) return NO;
-                _zcCloth = wrapZeroCopy(_dev, _clothK);
-                [self resetCloth:YES];
-            }
-            return YES;
-        case MODE_WAVE_OPTICS:
-            if (!_waveK) {
-                if (!(_waveK = physics_compile_wave_tank(WS, 8, 0.996f, 0.22f, err, sizeof(err)))) return NO;
-                _zcWave = wrapZeroCopy(_dev, _waveK);
-                [self applyWavePreset];
-            }
-            return YES;
-        case MODE_BLAST_2D:
-            if (!_shrap2DK) {
-                if (!(_shrap2DK = physics_compile_rigid_bodies(SHRAP_N, 1, 1.0f/120.0f, 0.14f, 4.0f, 5.2f, 1500.0f, 460.0f, 0.994f, err, sizeof(err)))) return NO;
-                _zcShrap = wrapZeroCopy(_dev, _shrap2DK);
-                [self load2DBlastPreset];
-            }
-            return YES;
-        case MODE_VEHICLES_3D:
-            if (!_vehK) {
-                if (!(_vehK = physics_compile_vehicles_3d(VEH_N, 1.0f/120.0f, 11.0f, -2.5f, 9.8f, 140.0f, 14.0f, 0.55f, 16.0f, 5.0f, 0.42f, 45.0f, err, sizeof(err)))) return NO;
-                _zcVeh = wrapZeroCopy(_dev, _vehK);
-                [self resetVehiclesScene];
-            }
-            return YES;
-        case MODE_JOINTS_3D:
-            if (!_jointK) {
-                std::vector<PhysicsJoint3D> js;
-                for (int i = 0; i < 11; i++) js.push_back({i, i + 1, 0.55f, 500.0f, 14.0f});
-                for (int i = 16; i < 23; i++) js.push_back({i, i + 1, 0.46f, 420.0f, 10.0f});
-                for (int i = 24; i < 31; i++) js.push_back({i, i + 1, 0.46f, 420.0f, 10.0f});
-                if (!(_jointK = physics_compile_joint_constraints_3d(JNT_N, js.data(), (int)js.size(), 1.0f/120.0f, 5.5f, -2.5f, 9.8f, 820.0f, 16.0f, 480.0f, 0.992f, 0.06f, err, sizeof(err)))) return NO;
-                _zcJoint = wrapZeroCopy(_dev, _jointK);
-                [self resetJointBridgeScene];
-            }
-            return YES;
-        case MODE_NEURAL_SDF:
-            if (!_nsdfK) {
-                if (!(_nsdfK = physics_compile_neural_sdf_world_3d(NSDF_N, 1.0f/120.0f, 5.2f, 9.8f, 650.0f, 18.0f, 700.0f, 14.0f, 0.994f, err, sizeof(err)))) return NO;
-                _zcNSDF = wrapZeroCopy(_dev, _nsdfK);
-                [self resetNeuralSDFScene];
-            }
-            return YES;
-        case MODE_XPBD_DESTR:
-            if (!_xpbdK) {
-                if (!(_xpbdK = physics_compile_xpbd_breakable_3d(XPBD_N, 6, 1.0f/120.0f, 6.0f, -2.5f, 9.8f, 0.24f, 0.50f, 0.994f, err, sizeof(err)))) return NO;
-                _zcXPBD = wrapZeroCopy(_dev, _xpbdK);
-                [self resetXPBDSkyscraper];
-            }
-            return YES;
+        case MODE_OBB_TORQUE:  return _obbK != NULL;
+        case MODE_TRIMESH_CAP: return _triCapK != NULL && _rayTriK != NULL;
+        case MODE_TILED_4096:  return _tiled4096K != NULL;
+        case MODE_GAMEPLAY_3D: return _gameK != NULL && _rayK != NULL;
+        case MODE_CITY_1024:   return _cityK != NULL && _cityZGK != NULL;
+        case MODE_VFX_262K:    return _part262kK != NULL && _hair512K != NULL;
+        case MODE_RAGDOLLS_3D: return _ragdollK != NULL;
+        case MODE_NBODY_512:   return _nbodyK != NULL;
+        case MODE_FLUID_NS:    return _fluidK != NULL;
+        case MODE_SOFTBODY_3D: return _softBodyK != NULL;
+        case MODE_CLOTH_3D:    return _clothK != NULL;
+        case MODE_WAVE_OPTICS: return _waveK != NULL;
+        case MODE_BLAST_2D:    return _shrap2DK != NULL;
+        case MODE_VEHICLES_3D: return _vehK != NULL;
+        case MODE_JOINTS_3D:   return _jointK != NULL;
+        case MODE_NEURAL_SDF:  return _nsdfK != NULL;
+        case MODE_XPBD_DESTR:  return _xpbdK != NULL;
     }
     return NO;
 }
 
+- (BOOL)ensureModeLoaded:(SimMode)m {
+    char err[256] = {0};
+    if (m == MODE_OBB_TORQUE && !_obbK) {
+        if (!(_obbK = physics_compile_obb_3d(OBB_N, 1.0f/180.0f, 5.2f, -2.5f, 9.8f, 900.0f, 32.0f, 16.0f, 900.0f, 28.0f, 14.0f, 0.996f, 0.985f, err, sizeof(err)))) return NO;
+        _zcOBB = wrapZeroCopy(_dev, _obbK);
+        [self resetOBBScene:0];
+    }
+    return [self isModeLoaded:m];
+}
+
+- (void)loadModeAsync:(SimMode)m then:(void (^)(void))doneBlock {
+    if ([self isModeLoaded:m]) {
+        if (doneBlock) doneBlock();
+        return;
+    }
+    int mi = (int)m;
+    if (mi < 0 || mi >= 17) return;
+    if (doneBlock) _pendingPostLoad[mi] = [doneBlock copy];
+    if (_modeCompiling[mi]) return;
+    _modeCompiling[mi] = YES;
+
+    id<MTLDevice> dev = _dev;
+    std::vector<PhysicsTri3D> trisCopy = _levelTris;
+    dispatch_async(_compileQ, ^{
+        if (self->_shuttingDown.load()) return;
+        char err[256] = {0};
+        ANEKernel *k0 = NULL, *k1 = NULL;
+        ZeroCopyPair z0 = {nil, nil}, z1 = {nil, nil};
+        switch (m) {
+            case MODE_OBB_TORQUE:
+                k0 = physics_compile_obb_3d(OBB_N, 1.0f/180.0f, 5.2f, -2.5f, 9.8f, 900.0f, 32.0f, 16.0f, 900.0f, 28.0f, 14.0f, 0.996f, 0.985f, err, sizeof(err));
+                if (k0) z0 = wrapZeroCopy(dev, k0);
+                break;
+            case MODE_TRIMESH_CAP:
+                k0 = physics_compile_trimesh_capsule_world_3d(CAP_N, trisCopy.data(), (int)trisCopy.size(), 1.0f/120.0f, 5.5f, -2.5f, 9.8f, 3800.0f, 55.0f, 900.0f, 24.0f, 0.994f, 0.05f, err, sizeof(err));
+                if (k0) k1 = physics_compile_raycast_trimesh_3d(256, trisCopy.data(), (int)trisCopy.size(), err, sizeof(err));
+                if (k0 && k1) z0 = wrapZeroCopy(dev, k0);
+                break;
+            case MODE_TILED_4096:
+                k0 = physics_compile_spatial_tiled_3d(TILE_K, TILE_B, 1.0f/120.0f, 8.0f, -2.5f, 9.8f, 920.0f, 14.0f, 500.0f, 0.996f, 0.05f, err, sizeof(err));
+                if (k0) z0 = wrapZeroCopy(dev, k0);
+                break;
+            case MODE_GAMEPLAY_3D:
+                k0 = physics_compile_gameplay_world_3d(GAME_N, 1.0f/120.0f, 5.5f, -2.5f, 9.8f, 950.0f, 34.0f, 520.0f, 0.994f, 0.07f, 18.0f, 0.016f, err, sizeof(err));
+                if (k0) k1 = physics_compile_raycast_batch_3d(GAME_N, err, sizeof(err));
+                if (k0 && k1) z0 = wrapZeroCopy(dev, k0);
+                break;
+            case MODE_CITY_1024:
+                k0 = physics_compile_rigid_bodies_3d(CITY_N, 1.0f/120.0f, 5.5f, -2.5f, 9.8f, 920.0f, 15.0f, 520.0f, 0.995f, 0.055f, err, sizeof(err));
+                if (k0) k1 = physics_compile_rigid_bodies_3d(CITY_N, 1.0f/120.0f, 5.5f, -2.5f, 0.0f, 920.0f, 6.0f, 520.0f, 0.998f, 0.005f, err, sizeof(err));
+                if (k0 && k1) { z0 = wrapZeroCopy(dev, k0); z1 = wrapZeroCopy(dev, k1); }
+                break;
+            case MODE_VFX_262K: {
+                const PhysicsColliderSphere obs[4] = {{0,-0.5f,0,1.2f},{-2.4f,-1.0f,-1.6f,0.9f},{+2.4f,-1.0f,+1.6f,0.9f},{0,+1.2f,-2.0f,0.85f}};
+                k0 = physics_compile_particles_massive_3d(PART_BATCH, PART_S, PART_S, 2, 1.0f/120.0f, 5.2f, -2.4f, 6.0f, 4.5f, 0.9f, 7.5f, 0.992f, obs, 4, err, sizeof(err));
+                if (k0) k1 = physics_compile_hair_strands(HAIR_L, HAIR_S, 8, 0.008f, 38.0f, 8.0f, 0.990f, 0.85f, 0.45f, 0.30f, err, sizeof(err));
+                if (k0 && k1) { z0 = wrapZeroCopy(dev, k0); z1 = wrapZeroCopy(dev, k1); }
+                break;
+            }
+            case MODE_RAGDOLLS_3D:
+                k0 = physics_compile_ragdoll_swarm_3d(RAG_CNT, 1.0f/120.0f, 4.8f, -2.5f, 9.8f, 340.0f, 850.0f, 16.0f, 520.0f, err, sizeof(err));
+                if (k0) z0 = wrapZeroCopy(dev, k0);
+                break;
+            case MODE_NBODY_512:
+                k0 = physics_compile_nbody_gravity_3d(NBODY_N, 1.0f/90.0f, 0.95f, 0.22f, 0.9996f, err, sizeof(err));
+                if (k0) z0 = wrapZeroCopy(dev, k0);
+                break;
+            case MODE_FLUID_NS:
+                k0 = physics_compile_fluid_navier_stokes(WS, 4, 0.24f, 0.025f, 0.995f, 0.16f, err, sizeof(err));
+                if (k0) z0 = wrapZeroCopy(dev, k0);
+                break;
+            case MODE_SOFTBODY_3D:
+                k0 = physics_compile_softbody_3d(8, 0.008f, 34.0f, 0.991f, 7.5f, -2.4f, err, sizeof(err));
+                if (k0) z0 = wrapZeroCopy(dev, k0);
+                break;
+            case MODE_CLOTH_3D:
+                k0 = physics_compile_cloth_mesh(CN, 8, 0.008f, 42.0f, 0.991f, 0.55f, 0.28f, err, sizeof(err));
+                if (k0) z0 = wrapZeroCopy(dev, k0);
+                break;
+            case MODE_WAVE_OPTICS:
+                k0 = physics_compile_wave_tank(WS, 8, 0.996f, 0.22f, err, sizeof(err));
+                if (k0) z0 = wrapZeroCopy(dev, k0);
+                break;
+            case MODE_BLAST_2D:
+                k0 = physics_compile_rigid_bodies(SHRAP_N, 1, 1.0f/120.0f, 0.14f, 4.0f, 5.2f, 1500.0f, 460.0f, 0.994f, err, sizeof(err));
+                if (k0) z0 = wrapZeroCopy(dev, k0);
+                break;
+            case MODE_VEHICLES_3D:
+                k0 = physics_compile_vehicles_3d(VEH_N, 1.0f/120.0f, 11.0f, -2.5f, 9.8f, 140.0f, 14.0f, 0.55f, 16.0f, 5.0f, 0.42f, 45.0f, err, sizeof(err));
+                if (k0) z0 = wrapZeroCopy(dev, k0);
+                break;
+            case MODE_JOINTS_3D: {
+                std::vector<PhysicsJoint3D> js;
+                for (int i = 0; i < 11; i++) js.push_back({i, i + 1, 0.55f, 500.0f, 14.0f});
+                for (int i = 16; i < 23; i++) js.push_back({i, i + 1, 0.46f, 420.0f, 10.0f});
+                for (int i = 24; i < 31; i++) js.push_back({i, i + 1, 0.46f, 420.0f, 10.0f});
+                k0 = physics_compile_joint_constraints_3d(JNT_N, js.data(), (int)js.size(), 1.0f/120.0f, 5.5f, -2.5f, 9.8f, 820.0f, 16.0f, 480.0f, 0.992f, 0.06f, err, sizeof(err));
+                if (k0) z0 = wrapZeroCopy(dev, k0);
+                break;
+            }
+            case MODE_NEURAL_SDF:
+                k0 = physics_compile_neural_sdf_world_3d(NSDF_N, 1.0f/120.0f, 5.2f, 9.8f, 650.0f, 18.0f, 700.0f, 14.0f, 0.994f, err, sizeof(err));
+                if (k0) z0 = wrapZeroCopy(dev, k0);
+                break;
+            case MODE_XPBD_DESTR:
+                k0 = physics_compile_xpbd_breakable_3d(XPBD_N, 2, 1.0f/180.0f, 6.0f, -2.5f, 9.8f, 0.24f, 0.50f, 0.996f, err, sizeof(err));
+                if (k0) z0 = wrapZeroCopy(dev, k0);
+                break;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_modeCompiling[mi] = NO;
+            if (self->_shuttingDown.load()) {
+                if (k0) ane_destroy_kernel(k0);
+                if (k1) ane_destroy_kernel(k1);
+                return;
+            }
+            BOOL ok = YES;
+            switch (m) {
+                case MODE_OBB_TORQUE:  if (k0 && !self->_obbK) { self->_obbK = k0; self->_zcOBB = z0; [self resetOBBScene:0]; } else { ok = NO; } break;
+                case MODE_TRIMESH_CAP: if (k0 && k1 && !self->_triCapK) { self->_triCapK = k0; self->_rayTriK = k1; self->_zcTriCap = z0; [self resetTriMeshCapsuleScene]; } else { ok = NO; } break;
+                case MODE_TILED_4096:  if (k0 && !self->_tiled4096K) { self->_tiled4096K = k0; self->_zcTiled = z0; [self resetTiled4096Scene]; } else { ok = NO; } break;
+                case MODE_GAMEPLAY_3D: if (k0 && k1 && !self->_gameK) { self->_gameK = k0; self->_rayK = k1; self->_zcGame = z0; [self resetPlayableGame]; } else { ok = NO; } break;
+                case MODE_CITY_1024:   if (k0 && k1 && !self->_cityK) { self->_cityK = k0; self->_cityZGK = k1; self->_zcCity = z0; self->_zcCityZG = z1; [self load3DCityScene:0]; } else { ok = NO; } break;
+                case MODE_VFX_262K:    if (k0 && k1 && !self->_part262kK) { self->_part262kK = k0; self->_hair512K = k1; self->_zcPart = z0; self->_zcHair = z1; [self resetVFX262kAndHair]; } else { ok = NO; } break;
+                case MODE_RAGDOLLS_3D: if (k0 && !self->_ragdollK) { self->_ragdollK = k0; self->_zcRag = z0; [self resetRagdolls3D]; } else { ok = NO; } break;
+                case MODE_NBODY_512:   if (k0 && !self->_nbodyK) { self->_nbodyK = k0; self->_zcNBody = z0; [self resetNBodyGalaxies]; } else { ok = NO; } break;
+                case MODE_FLUID_NS:    if (k0 && !self->_fluidK) { self->_fluidK = k0; self->_zcFluid = z0; [self resetFluidJets]; } else { ok = NO; } break;
+                case MODE_SOFTBODY_3D: if (k0 && !self->_softBodyK) { self->_softBodyK = k0; self->_zcSoft = z0; [self dropSoftBodyJelly]; } else { ok = NO; } break;
+                case MODE_CLOTH_3D:    if (k0 && !self->_clothK) { self->_clothK = k0; self->_zcCloth = z0; [self resetCloth:YES]; } else { ok = NO; } break;
+                case MODE_WAVE_OPTICS: if (k0 && !self->_waveK) { self->_waveK = k0; self->_zcWave = z0; [self applyWavePreset]; } else { ok = NO; } break;
+                case MODE_BLAST_2D:    if (k0 && !self->_shrap2DK) { self->_shrap2DK = k0; self->_zcShrap = z0; [self load2DBlastPreset]; } else { ok = NO; } break;
+                case MODE_VEHICLES_3D: if (k0 && !self->_vehK) { self->_vehK = k0; self->_zcVeh = z0; [self resetVehiclesScene]; } else { ok = NO; } break;
+                case MODE_JOINTS_3D:   if (k0 && !self->_jointK) { self->_jointK = k0; self->_zcJoint = z0; [self resetJointBridgeScene]; } else { ok = NO; } break;
+                case MODE_NEURAL_SDF:  if (k0 && !self->_nsdfK) { self->_nsdfK = k0; self->_zcNSDF = z0; [self resetNeuralSDFScene]; } else { ok = NO; } break;
+                case MODE_XPBD_DESTR:  if (k0 && !self->_xpbdK) { self->_xpbdK = k0; self->_zcXPBD = z0; [self resetXPBDSkyscraper]; } else { ok = NO; } break;
+            }
+            if (!ok) {
+                if (k0) ane_destroy_kernel(k0);
+                if (k1) ane_destroy_kernel(k1);
+            }
+            void (^cb)(void) = self->_pendingPostLoad[mi];
+            self->_pendingPostLoad[mi] = nil;
+            if (cb && [self isModeLoaded:m]) cb();
+        });
+    });
+}
+
+- (void)switchToMode:(SimMode)m then:(void (^)(void))postAction {
+    _mode = m;
+    [self loadModeAsync:m then:postAction];
+}
+
 - (void)setMode:(SimMode)mode {
-    [self ensureModeLoaded:mode];
-    _mode = mode;
+    [self switchToMode:mode then:nil];
 }
 
 - (void)shutdownEngines {
+    _shuttingDown.store(true);
     if (_powerPollTimer) { dispatch_source_cancel(_powerPollTimer); _powerPollTimer = nil; }
+    if (_compileQ) dispatch_sync(_compileQ, ^{});
+    for (int i = 0; i < 17; i++) _pendingPostLoad[i] = nil;
     ANEKernel *ks[] = {_obbK, _triCapK, _rayTriK, _tiled4096K, _gameK, _rayK, _cityK, _cityZGK, _blastK, _part262kK, _hair512K, _ragdollK, _nbodyK, _fluidK, _softBodyK, _clothK, _waveK, _shrap2DK, _vehK, _jointK, _nsdfK, _xpbdK};
     for (auto *k : ks) if (k) ane_destroy_kernel(k);
     _obbK=_triCapK=_rayTriK=_tiled4096K=_gameK=_rayK=_cityK=_cityZGK=_blastK=_part262kK=_hair512K=_ragdollK=_nbodyK=_fluidK=_softBodyK=_clothK=_waveK=_shrap2DK=_vehK=_jointK=_nsdfK=_xpbdK=NULL;
@@ -1886,6 +1942,29 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     float timeSec = (float)((double)(now - _startTime) * _tb.numer / _tb.denom / 1e9);
     if (_screenShake > 0.0004f) _screenShake *= 0.86f; else _screenShake = 0.0f;
 
+    if (![self isModeLoaded:_mode]) {
+        @autoreleasepool {
+            id<CAMetalDrawable> drawable = [_metalLayer nextDrawable];
+            if (drawable) {
+                MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+                rp.colorAttachments[0].texture = drawable.texture;
+                rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                rp.colorAttachments[0].clearColor = MTLClearColorMake(0.032, 0.042, 0.072, 1.0);
+                id<MTLCommandBuffer> cb = [_cmdQ commandBuffer];
+                id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+                [enc endEncoding];
+                [cb presentDrawable:drawable];
+                [cb commit];
+            }
+        }
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        _overlayTop.string = @"COMPILING SOLVER DIRECTLY ONTO APPLE NEURAL ENGINE SILICON (NON-BLOCKING BACKGROUND THREAD)...";
+        [CATransaction commit];
+        _frameCounter++;
+        return;
+    }
+
     if (!_paused && (_mode == MODE_CITY_1024 || _mode == MODE_RAGDOLLS_3D)) {
         ANEKernel *rk = (_mode == MODE_RAGDOLLS_3D) ? _ragdollK : (_zeroGravity ? _cityZGK : _cityK);
         int N = (_mode == MODE_RAGDOLLS_3D) ? RAG_N : CITY_N;
@@ -2123,7 +2202,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
             _lastAneUs = ane_step(_nsdfK, err, sizeof(err)) + ane_step(_nsdfK, err, sizeof(err));
             _lastDualOverlap = 1.0;
         } else if (_mode == MODE_XPBD_DESTR) {
-            double wall = ane_step_dual_multi(_xpbdK, 2, _blastK, 1, &u0, &u1);
+            double wall = ane_step_dual_multi(_xpbdK, 3, _blastK, 1, &u0, &u1);
             _lastAneUs = wall; _lastDualOverlap = (wall > 1.0) ? ((u0 + u1) / wall) : 1.0;
             struct LaserSeg3D { simd_float4 p0, p1, col; };
             LaserSeg3D *ls = (LaserSeg3D *)_laserBuf.contents;
@@ -2521,6 +2600,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)apply2DPointer:(NSPoint)pt prev:(NSPoint)prev isRight:(BOOL)isRight {
+    if (![self isModeLoaded:_mode]) return;
     NSRect b = self.bounds;
     float nx = clampf((float)(pt.x / b.size.width), 0.0f, 0.999f);
     float ny = clampf((float)(1.0 - pt.y / b.size.height), 0.0f, 0.999f);
@@ -2621,6 +2701,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)mouseMoved:(NSEvent *)event {
+    if (![self isModeLoaded:_mode]) return;
     if (_mode == MODE_GAMEPLAY_3D || _mode == MODE_TRIMESH_CAP) {
         _hoverPt = [self convertPoint:event.locationInWindow fromView:nil];
         [self updateAimRayFromPt:_hoverPt];
@@ -2629,6 +2710,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 
 - (void)mouseDown:(NSEvent *)event {
     [self.window makeFirstResponder:self];
+    if (![self isModeLoaded:_mode]) return;
     _dragging = YES;
     _dragPt = _prevDragPt = [self convertPoint:event.locationInWindow fromView:nil];
     if (_mode == MODE_OBB_TORQUE) [self fireOBBCubeAt:_dragPt];
@@ -2710,6 +2792,9 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (NSString *)telemetrySummary {
+    if (![self isModeLoaded:_mode]) {
+        return [NSString stringWithFormat:@"Compiling Direct-ANE MIL solver on background thread (0 ms UI stall)... · %.0f FPS", _smoothedFps];
+    }
     if (_mode == MODE_OBB_TORQUE) {
         return [NSString stringWithFormat:@"Phase 1 OBB+Torque (128 Boxes x 3 substeps): %.0f µs (%.2fx Dual-ANE · Real Quaternions · Zero-Copy) · Draw: %.0f µs · %.0f FPS",
                 _lastAneUs, _lastDualOverlap, _lastDisplayUs, _smoothedFps];
@@ -2864,29 +2949,36 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)modeChanged:(NSSegmentedControl *)seg {
-    _canvas.mode = (SimMode)seg.selectedSegment;
-    if (_canvas.mode == MODE_BLAST_2D) [_canvas load2DBlastPreset];
-    if (_canvas.mode == MODE_CITY_1024) [_canvas clearBlastFloor];
-    if (_canvas.mode == MODE_TRIMESH_CAP || _canvas.mode == MODE_GAMEPLAY_3D || _canvas.mode == MODE_VEHICLES_3D) {
+    SimMode m = (SimMode)seg.selectedSegment;
+    [_canvas switchToMode:m then:^{
+        if (m == MODE_BLAST_2D) [self->_canvas load2DBlastPreset];
+        if (m == MODE_CITY_1024) [self->_canvas clearBlastFloor];
+    }];
+    if (m == MODE_TRIMESH_CAP || m == MODE_GAMEPLAY_3D || m == MODE_VEHICLES_3D) {
         [_window makeFirstResponder:_canvas];
     }
 }
-- (void)actOBBDom    { _modeSeg.selectedSegment = 0; _canvas.mode = MODE_OBB_TORQUE; [_canvas resetOBBScene:0]; }
-- (void)actOBBTowers { _modeSeg.selectedSegment = 0; _canvas.mode = MODE_OBB_TORQUE; [_canvas resetOBBScene:1]; }
-- (void)actTriMesh   { _modeSeg.selectedSegment = 1; _canvas.mode = MODE_TRIMESH_CAP; [_canvas resetTriMeshCapsuleScene]; [_window makeFirstResponder:_canvas]; }
-- (void)actTiled     { _modeSeg.selectedSegment = 2; _canvas.mode = MODE_TILED_4096; [_canvas resetTiled4096Scene]; }
-- (void)actTiledNuke { _modeSeg.selectedSegment = 2; _canvas.mode = MODE_TILED_4096; [_canvas nukeTiled4096]; }
-- (void)actGame      { _modeSeg.selectedSegment = 3; _canvas.mode = MODE_GAMEPLAY_3D; [_canvas resetPlayableGame]; [_window makeFirstResponder:_canvas]; }
-- (void)actCity      { _modeSeg.selectedSegment = 4; _canvas.mode = MODE_CITY_1024; [_canvas load3DCityScene:0]; }
-- (void)actAvalanche { _modeSeg.selectedSegment = 4; _canvas.mode = MODE_CITY_1024; [_canvas load3DCityScene:1]; }
-- (void)actAirstrike { _modeSeg.selectedSegment = 4; _canvas.mode = MODE_CITY_1024; [_canvas triggerCityAirstrike]; }
-- (void)actNuke      { if (_canvas.mode == MODE_TILED_4096) { [_canvas nukeTiled4096]; return; } if (_canvas.mode == MODE_XPBD_DESTR) { [_canvas detonateXPBDTower:-1.55f z:0.0f]; [_canvas detonateXPBDTower:+1.55f z:0.0f]; return; } if (_canvas.mode != MODE_RAGDOLLS_3D) { _modeSeg.selectedSegment = 4; _canvas.mode = MODE_CITY_1024; } [_canvas triggerCityMegaNuke]; }
-- (void)actQuake     { _modeSeg.selectedSegment = 4; _canvas.mode = MODE_CITY_1024; [_canvas triggerCityEarthquake]; }
+- (void)actOBBDom    { _modeSeg.selectedSegment = 0; [_canvas switchToMode:MODE_OBB_TORQUE  then:^{ [self->_canvas resetOBBScene:0]; }]; }
+- (void)actOBBTowers { _modeSeg.selectedSegment = 0; [_canvas switchToMode:MODE_OBB_TORQUE  then:^{ [self->_canvas resetOBBScene:1]; }]; }
+- (void)actTriMesh   { _modeSeg.selectedSegment = 1; [_canvas switchToMode:MODE_TRIMESH_CAP then:^{ [self->_canvas resetTriMeshCapsuleScene]; }]; [_window makeFirstResponder:_canvas]; }
+- (void)actTiled     { _modeSeg.selectedSegment = 2; [_canvas switchToMode:MODE_TILED_4096  then:^{ [self->_canvas resetTiled4096Scene]; }]; }
+- (void)actTiledNuke { _modeSeg.selectedSegment = 2; [_canvas switchToMode:MODE_TILED_4096  then:^{ [self->_canvas nukeTiled4096]; }]; }
+- (void)actGame      { _modeSeg.selectedSegment = 3; [_canvas switchToMode:MODE_GAMEPLAY_3D then:^{ [self->_canvas resetPlayableGame]; }]; [_window makeFirstResponder:_canvas]; }
+- (void)actCity      { _modeSeg.selectedSegment = 4; [_canvas switchToMode:MODE_CITY_1024   then:^{ [self->_canvas load3DCityScene:0]; }]; }
+- (void)actAvalanche { _modeSeg.selectedSegment = 4; [_canvas switchToMode:MODE_CITY_1024   then:^{ [self->_canvas load3DCityScene:1]; }]; }
+- (void)actAirstrike { _modeSeg.selectedSegment = 4; [_canvas switchToMode:MODE_CITY_1024   then:^{ [self->_canvas triggerCityAirstrike]; }]; }
+- (void)actNuke      {
+    if (_canvas.mode == MODE_TILED_4096) { [_canvas switchToMode:MODE_TILED_4096 then:^{ [self->_canvas nukeTiled4096]; }]; return; }
+    if (_canvas.mode == MODE_XPBD_DESTR) { [_canvas switchToMode:MODE_XPBD_DESTR then:^{ [self->_canvas detonateXPBDTower:-1.55f z:0.0f]; [self->_canvas detonateXPBDTower:+1.55f z:0.0f]; }]; return; }
+    if (_canvas.mode != MODE_RAGDOLLS_3D) { _modeSeg.selectedSegment = 4; [_canvas switchToMode:MODE_CITY_1024 then:^{ [self->_canvas triggerCityMegaNuke]; }]; return; }
+    [_canvas switchToMode:MODE_RAGDOLLS_3D then:^{ [self->_canvas triggerCityMegaNuke]; }];
+}
+- (void)actQuake     { _modeSeg.selectedSegment = 4; [_canvas switchToMode:MODE_CITY_1024   then:^{ [self->_canvas triggerCityEarthquake]; }]; }
 - (void)actGrav      { [_canvas toggleGravityMode]; _gravBtn.title = _canvas.zeroGravity ? @"Gravity: ZERO-G" : @"Gravity: ON"; }
-- (void)actRagdolls  { _modeSeg.selectedSegment = 6; _canvas.mode = MODE_RAGDOLLS_3D; [_canvas resetRagdolls3D]; }
-- (void)actGalaxies  { _modeSeg.selectedSegment = 7; _canvas.mode = MODE_NBODY_512; [_canvas resetNBodyGalaxies]; }
-- (void)actFluid     { _modeSeg.selectedSegment = 8; _canvas.mode = MODE_FLUID_NS; [_canvas resetFluidJets]; }
-- (void)actJelly     { _modeSeg.selectedSegment = 9; _canvas.mode = MODE_SOFTBODY_3D; [_canvas dropSoftBodyJelly]; }
+- (void)actRagdolls  { _modeSeg.selectedSegment = 6; [_canvas switchToMode:MODE_RAGDOLLS_3D then:^{ [self->_canvas resetRagdolls3D]; }]; }
+- (void)actGalaxies  { _modeSeg.selectedSegment = 7; [_canvas switchToMode:MODE_NBODY_512   then:^{ [self->_canvas resetNBodyGalaxies]; }]; }
+- (void)actFluid     { _modeSeg.selectedSegment = 8; [_canvas switchToMode:MODE_FLUID_NS    then:^{ [self->_canvas resetFluidJets]; }]; }
+- (void)actJelly     { _modeSeg.selectedSegment = 9; [_canvas switchToMode:MODE_SOFTBODY_3D then:^{ [self->_canvas dropSoftBodyJelly]; }]; }
 - (void)actPause     { _canvas.paused = !_canvas.paused; }
 - (void)actFailClosed {
     _statusLabel.stringValue = @"Running async fail-closed ANE compiler probe...";
