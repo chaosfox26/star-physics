@@ -439,6 +439,7 @@ svg#starmapSvg {
   font-family: var(--mono); font-size: 12px;
 }
 .code-scroll {
+  position: relative;
   flex: 1; overflow: auto;
   font-family: var(--mono); font-size: 12.5px; line-height: 1.55;
   padding: 8px 0;
@@ -1114,12 +1115,17 @@ function playCelestialSoundscape() {
 
 function speakWelcome(isGuidedMode, fromGesture) {
   if (welcomeSpoken || !state.voice) return;
+  // Don't poison Chrome's speech queue before user activation if the browser reports no gesture yet
+  const hasActivation = fromGesture || speechUnlocked || !navigator.userActivation || navigator.userActivation.hasBeenActive;
+  if (!hasActivation) {
+    toast("🔊 Click anywhere to hear Starmap Quest GPS Voice!");
+    return;
+  }
   const line = isGuidedMode
     ? "Welcome to Starmap Quest. Preparing turn-by-turn directions so you don't get lost."
     : "Welcome to Starmap Quest. Satellite lock confirmed. Please keep your eyes on the code.";
-  // Only mark spoken once the browser actually starts speaking (or synchronously on a real gesture)
   speak(line, () => { welcomeSpoken = true; });
-  if (fromGesture) welcomeSpoken = true;
+  if (fromGesture || speechUnlocked) welcomeSpoken = true;
 }
 
 // Twinkling cosmic starfield
@@ -1175,8 +1181,23 @@ if ("speechSynthesis" in window) {
   window.speechSynthesis.onvoiceschanged = () => { window.speechSynthesis.getVoices(); };
 }
 
+let speechUnlocked = false;
+function primeSpeechEngine() {
+  if (speechUnlocked || !("speechSynthesis" in window)) return;
+  try {
+    const ss = window.speechSynthesis;
+    if (ss.paused) ss.resume();
+    // Silent 0-volume prime inside a real user gesture unlocks macOS Safari/Chrome speechSynthesis
+    const u = new SpeechSynthesisUtterance(" ");
+    u.volume = 0;
+    u.rate = 10;
+    ss.speak(u);
+    speechUnlocked = true;
+  } catch (_) {}
+}
+
 function speak(text, onStarted) {
-  if (!state.voice || !("speechSynthesis" in window)) return;
+  if (!state.voice || !("speechSynthesis" in window)) return false;
   try {
     const ss = window.speechSynthesis;
     if (ss.paused) ss.resume();
@@ -1189,9 +1210,12 @@ function speak(text, onStarted) {
     u.rate = 1.02;
     u.pitch = 0.96;
     if (onStarted) u.onstart = onStarted;
-    window._lastUtterance = u; // prevent GC before speech completes
+    window._lastUtterance = u;
     ss.speak(u);
-  } catch (_) {}
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 function githubBlobUrl(file, line) {
@@ -1452,7 +1476,9 @@ function renderCodeLines(linesArr, startLine, targetLine, file) {
   scroller.innerHTML = "";
   scroller.appendChild(frag);
   if (targetRow) {
-    targetRow.scrollIntoView({ behavior: "smooth", block: "center" });
+    // Scroll ONLY the inner code pane — never yank the main page window down!
+    const offset = targetRow.offsetTop - (scroller.clientHeight / 2) + (targetRow.offsetHeight / 2);
+    scroller.scrollTop = Math.max(0, offset);
   }
 }
 
@@ -1616,11 +1642,22 @@ const splashFill = document.getElementById("splashFill");
 let splashDone = false;
 let splashTimers = [];
 
-function unlockAudioOnGesture() {
-  if (!celestialPlayed) {
-    playCelestialSoundscape();
+function unlockAudioOnGesture(e) {
+  if (!celestialPlayed) playCelestialSoundscape();
+  if (!splashDone) {
+    // Clicking anywhere on the splash unlocks audio + primes speech without cancelling the boot animation
+    primeSpeechEngine();
+    const hint = document.getElementById("splashAudioHint");
+    if (hint) hint.textContent = "🎵 Celestial audio & GPS Voice unlocked — booting Starmap Quest…";
+    return;
   }
-  if (splashDone && !welcomeSpoken && state.voice) {
+  // If splash auto-finished with zero prior clicks, speak welcome on first click (unless clicking a button that already speaks)
+  if (!welcomeSpoken && state.voice) {
+    const t = e && e.target;
+    if (t && t.closest && t.closest("#btnVoice, .res-item, .turn-step, .sign-group, #btnNextTurn, #btnGo")) {
+      welcomeSpoken = true;
+      return;
+    }
     speakWelcome(isGuided, true);
   }
 }
@@ -1631,9 +1668,8 @@ function dismissSplash(onClosed, fromGesture) {
   splashTimers.forEach(t => clearTimeout(t));
   splashEl.classList.add("hidden");
   playCelestialSoundscape();
-  // Speak synchronously so Safari/Chrome preserve the user-gesture audio token!
   speakWelcome(isGuided, Boolean(fromGesture));
-  if (onClosed) setTimeout(onClosed, 260);
+  if (onClosed) setTimeout(onClosed, 220);
 }
 
 // Initial boot
@@ -1646,16 +1682,15 @@ window._pendingPostSplash = () => {
   if (state.selected) selectItem(state.selected, false);
 };
 
-// Attempt immediate celestial boot chime (plays immediately when browser permits; unlocks on first click/key otherwise)
+// Attempt immediate celestial boot chime; click anywhere on splash unlocks audio + voice cleanly
 playCelestialSoundscape();
-window.addEventListener("pointerdown", unlockAudioOnGesture, { passive: true });
-window.addEventListener("keydown", unlockAudioOnGesture, { passive: true });
+window.addEventListener("click", unlockAudioOnGesture);
+window.addEventListener("keydown", unlockAudioOnGesture);
 
-document.getElementById("btnEnterSplash").onclick = () => dismissSplash(window._pendingPostSplash, true);
-splashEl.addEventListener("click", e => {
-  playCelestialSoundscape();
-  if (e.target === splashEl) dismissSplash(window._pendingPostSplash, true);
-});
+document.getElementById("btnEnterSplash").onclick = e => {
+  e.stopPropagation();
+  dismissSplash(window._pendingPostSplash, true);
+};
 window.addEventListener("keydown", e => {
   if (!splashDone && (e.key === "Enter" || e.key === "Escape")) {
     dismissSplash(window._pendingPostSplash, true);
