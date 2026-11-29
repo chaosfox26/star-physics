@@ -26,7 +26,7 @@ Internal contributor map indexing every file, internal `ANEBackendOps` runtime b
 | `app/ANEPhysicsApp.mm` | Retina Metal Showcase | Interactive 17-mode macOS `NSView` + `CAMetalLayer` showcase app (`FullSuiteView`, `AppController`) with lazy ANE compilation and zero-copy `MTLBuffer` rendering. |
 | `app/ANEPhysicsShaders.h` | Metal Display Shaders | 28 vertex/fragment Metal rendering shaders (`0` compute kernels) reading ANE `IOSurface` FP16 buffers directly. |
 | `Makefile` | Build & Test Driver | Builds `build/libstarphysics.a`, `ANEPhysics.app`, and all 16 live ANE silicon verification/benchmark binaries (`-Os -flto=thin -Wl,-dead_strip`). |
-| `docs/index.html` | Interactive Code GPS | **Starmap Quest**: self-contained celestial turn-by-turn API & Code Map navigator (GitHub Pages online + full offline local-folder viewer, zero external dependencies). |
+| `docs/index.html`, `docs/starmap-preview.jpg` | Interactive Code GPS | **Starmap Quest**: self-contained celestial turn-by-turn API & Code Map navigator with splash screen & social link-preview card (GitHub Pages online + full offline local-folder viewer, zero external dependencies). |
 | `tests/` | Verification Suites | 16 hardware-verified test & benchmark programs covering C11 ABI, numerical stability, multi-lane scheduling, fail-closed checks, and benchmarks. |
 
 ---
