@@ -48,7 +48,7 @@ ANEKernel *physics_compile_neural_multigrid_2d(int gridSize, int mode, int postP
         [mil appendString:@"        tensor<int32, [4]> pd0 = const()[name = string(\"pd0\"), val = tensor<int32, [4]>([0, 0, 0, 0])];\n"];
         [mil appendString:@"        int32 gr1 = const()[name = string(\"gr1\"), val = int32(1)];\n"];
         [mil appendFormat:@"        tensor<int32, [4]> sz1 = const()[name = string(\"sz1\"), val = tensor<int32, [4]>([1, 1, %d, %d])];\n", S, S];
-        for (int c = 0; c < 4; c++)
+        for (int c = 0; c < 3; c++)
             [mil appendFormat:@"        tensor<int32, [4]> b%d = const()[name = string(\"b%d\"), val = tensor<int32, [4]>([0, %d, 0, 0])];\n", c, c, c];
 
         [mil appendFormat:@"        tensor<fp16, [1, 1, 3, 3]> lapW = const()[name = string(\"lapW\"), val = tensor<fp16, [1, 1, 3, 3]>(BLOBFILE(path = string(\"@model_path/weights/mg2d.bin\"), offset = uint64(%llu)))];\n", (unsigned long long)offsets[0]];
