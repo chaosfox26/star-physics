@@ -55,7 +55,11 @@ typedef enum {
     SP_MOD_PERIDYNAMIC_SHELL = 20,
     SP_MOD_VOLUMETRIC_FOG_3D = 21,
     SP_MOD_SHOCKWAVE_EULER_3D = 22,
-    SP_MOD_COUNT = 23
+    SP_MOD_WET_BODY_FILM = 23,
+    SP_MOD_WET_CLOTH = 24,
+    SP_MOD_WET_HAIR = 25,
+    SP_MOD_ACOUSTIC_DIFFRACTION = 26,
+    SP_MOD_COUNT = 27
 } SPModuleKind;
 
 typedef struct {
@@ -148,6 +152,10 @@ SPKernel *sp_create_material_fracture_3d(int num_bodies, int xpbd_iters, float d
 SPKernel *sp_create_peridynamic_shell_25d(int grid_size, int substeps, float break_thresh, char *err_buf, size_t err_size);
 SPKernel *sp_create_volumetric_fog_3d(int grid_xy, int grid_z, float tau, float buoyancy, char *err_buf, size_t err_size);
 SPKernel *sp_create_shockwave_euler_3d(int grid_xy, int grid_z, int substeps, float cfl, char *err_buf, size_t err_size);
+SPKernel *sp_create_wet_body_film_3d(int grid_size, int substeps, float grav_flow, float evap_rate, float drip_thresh, char *err_buf, size_t err_size);
+SPKernel *sp_create_wet_cloth_3d(int grid_n, int substeps, float dt, float gravity, float wick_rate, char *err_buf, size_t err_size);
+SPKernel *sp_create_wet_hair_3d(int segments, int num_strands, int neighbor_window, int substeps, float dt, float gravity, float clump_strength, char *err_buf, size_t err_size);
+SPKernel *sp_create_acoustic_diffraction_25d(int grid_size, int substeps, char *err_buf, size_t err_size);
 SPKernel *sp_create_gameplay_3d(int num_bodies, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
 SPKernel *sp_create_rigid_bodies_3d(int num_bodies, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
 SPKernel *sp_create_particles_3d(int batch_tiles, int grid_h, int grid_w, int substeps, float dt, float half_arena, float floor_y, float gravity, const SPColliderSphere *obstacles, int num_obstacles, char *err_buf, size_t err_size);

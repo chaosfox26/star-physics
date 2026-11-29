@@ -152,6 +152,22 @@ SPKernel *sp_create_shockwave_euler_3d(int grid_xy, int grid_z, int substeps, fl
     return as_sp(physics_compile_shockwave_euler_3d(grid_xy, grid_z, substeps, cfl, 1.4f, err_buf, err_size));
 }
 
+SPKernel *sp_create_wet_body_film_3d(int grid_size, int substeps, float grav_flow, float evap_rate, float drip_thresh, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_wet_body_film_3d(grid_size, substeps, grav_flow, evap_rate, drip_thresh, err_buf, err_size));
+}
+
+SPKernel *sp_create_wet_cloth_3d(int grid_n, int substeps, float dt, float gravity, float wick_rate, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_wet_cloth_3d(grid_n, substeps, dt, 38.0f, gravity, wick_rate, err_buf, err_size));
+}
+
+SPKernel *sp_create_wet_hair_3d(int segments, int num_strands, int neighbor_window, int substeps, float dt, float gravity, float clump_strength, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_wet_hair_3d(segments, num_strands, neighbor_window, substeps, dt, gravity, clump_strength, err_buf, err_size));
+}
+
+SPKernel *sp_create_acoustic_diffraction_25d(int grid_size, int substeps, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_acoustic_diffraction_25d(grid_size, substeps, 0.22f, 0.996f, err_buf, err_size));
+}
+
 SPKernel *sp_create_gameplay_3d(int num_bodies, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size) {
     return as_sp(physics_compile_gameplay_world_3d(num_bodies, dt, half_arena, floor_y, gravity, 950.0f, 34.0f, 520.0f, 0.994f, 0.07f, 18.0f, 0.016f, err_buf, err_size));
 }
@@ -458,6 +474,19 @@ static ANEKernel *compile_bus_module(const SPSceneManifest &m, SPModuleKind mod,
             break;
         case SP_MOD_SHOCKWAVE_EULER_3D:
             k = physics_compile_shockwave_euler_3d(64, 8, 4, 0.28f, 1.4f, err_buf, err_size);
+            break;
+        case SP_MOD_WET_BODY_FILM:
+            k = physics_compile_wet_body_film_3d(64, 4, 0.24f, 0.0008f, 0.90f, err_buf, err_size);
+            break;
+        case SP_MOD_WET_CLOTH:
+            k = physics_compile_wet_cloth_3d(64, 6, m.dt, 38.0f, m.gravity, 0.24f, err_buf, err_size);
+            break;
+        case SP_MOD_WET_HAIR:
+            k = physics_compile_wet_hair_3d(16, 256, 6, 4, m.dt, m.gravity, 45.0f, err_buf, err_size);
+            if (k && cmdSurf) ane_bind_shared_cmd_surface(k, cmdSurf);
+            break;
+        case SP_MOD_ACOUSTIC_DIFFRACTION:
+            k = physics_compile_acoustic_diffraction_25d(128, 8, 0.22f, 0.996f, err_buf, err_size);
             break;
         default:
             break;

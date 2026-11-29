@@ -91,6 +91,14 @@ ANEKernel *physics_compile_volumetric_fog_3d(int gridXY, int gridZ, float tau, f
 
 ANEKernel *physics_compile_shockwave_euler_3d(int gridXY, int gridZ, int substeps, float cfl, float gammaGas, char *errBuf, size_t errBufSize);
 
+ANEKernel *physics_compile_wet_body_film_3d(int gridSize, int substeps, float gravFlow, float evapRate, float dripThresh, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_wet_cloth_3d(int gridN, int substeps, float dt, float kSpring, float gravity, float wickRate, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_wet_hair_3d(int segments, int numStrands, int neighborWindow, int substeps, float dt, float gravity, float clumpStrength, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_acoustic_diffraction_25d(int gridSize, int substeps, float c2, float airDamp, char *errBuf, size_t errBufSize);
+
 #ifdef __cplusplus
 }
 #endif

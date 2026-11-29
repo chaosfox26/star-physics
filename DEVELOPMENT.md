@@ -540,7 +540,7 @@ All explanatory code comments from the `ANEPhysics` codebase have been relocated
 - ---------- 8. 2D FLUID, DESTRUCTION, WAVE, SHRAPNEL & 3D CLOTH SHADERS ----------
 ### `@implementation FullSuiteView`
 
-- 18 Direct-to-Silicon M6 ANE Physics Solvers — ZERO GPU compute, ZERO CPU fallback!
+- 18 Direct-to-Silicon Apple Silicon ANE Physics Solvers — ZERO GPU compute, ZERO CPU fallback!
 - **`ANEKernel *_obbK;`** — PHASE 1: 128 Full 3D Oriented Boxes + Quaternion Rotation + Real Torque!
 - **`ANEKernel *_triCapK;`** — PHASE 2+3: 128 3D Capsules/Bodies vs Real 3D Triangle-Mesh Level!
 - **`ANEKernel *_rayTriK;`** — PHASE 2A: 256 Simultaneous Exact Möller-Trumbore Ray-vs-Triangle-Mesh!
@@ -569,7 +569,7 @@ All explanatory code comments from the `ANEPhysics` codebase have been relocated
   2. Elevated Upper Sniper Deck at y = -0.50
   3. Solid Wall with OPEN DOORWAY PORTAL at z = +3.2 (open portal x in [-1.1, +1.1]!)
 - 4. Side angled cover walls
-- Compile ALL 18 Direct-to-Silicon MIL 1.3 Physics Solvers straight onto M6 ANE!
+- Compile ALL 18 Direct-to-Silicon MIL 1.3 Physics Solvers straight onto Apple Silicon ANE!
 - Display-Only Retina Metal Setup (ZERO GPU compute!)
 - Wrap ALL ANE kernels' ping-pong IOSurfaces directly as TRUE ZERO-COPY Metal buffers!
 - **`_laserBuf    = [_dev newBufferWithLength:32 * 48                     options:MTLResourc...`** — up to 32 LaserSeg3D (48B each)
@@ -814,7 +814,7 @@ All explanatory code comments from the `ANEPhysics` codebase have been relocated
   Simulates a saturated GPU rendering frame so we can measure REAL GPU time saved by offloading physics to ANE!
 ### `heavyRenderFS (MSL Shader)`
 
-- 48-step volumetric/raymarch PBR lighting loop to keep M6 GPU ALU saturated (~6-10 ms/frame at 1080p)
+- 48-step volumetric/raymarch PBR lighting loop to keep Apple Silicon GPU ALU saturated (~6-10 ms/frame at 1080p)
 - Sample 1 particle from the zero-copy ANE particle buffer so the render pass genuinely consumes ANE output!
 ### `gpuParticles65k (MSL Shader)`
 
@@ -940,3 +940,16 @@ All explanatory code comments from the `ANEPhysics` codebase have been relocated
 ### `include/star_physics.h`, `engine/star_physics.mm` & `tests/verify_real_world_cores.mm`
 - Exposed `sp_create_continuum_25d`, `sp_create_material_fracture_3d`, `sp_create_peridynamic_shell_25d`, `sp_create_volumetric_fog_3d`, `sp_create_shockwave_euler_3d`, and `SP_MOD_CONTINUUM_25D .. SP_MOD_SHOCKWAVE_EULER_3D` in `SPWorldBus`.
 - Verified by `make verify-real-world-cores`: all 5 cores pass physical accuracy gates individually and execute concurrently on Dual ANE (`Sand + Fracture || 3D Fog + 3D Shockwave`) in `1.03 ms/frame` total Dual-ANE + Metal wall time (`970 FPS`, `0` CPU state locks).
+
+
+## Star Physics Milestone M4 — Wet-Body Film, Capillary Wet Cloth, 100%-NPU Wet-Clumping Hair & 2.5D Acoustic Diffraction
+
+### `engine/physics_mil_compiler.mm` (4 New Direct-ANE Solvers #33–36)
+- **`physics_compile_wet_body_film_3d`** (`[1, 8, S, S]` FP16): Surface-normal UV-atlas shallow-film solver (`film_h, vx, vy, mu_dry, slope_ny, skin_temp, drip_flux, mu_fric`) running 4 fused substeps with gravity-driven downward sheet runoff, isotropic Laplacian beading, surface-tension overhang dripping (`relu(h - dripThresh)`), skin-temperature-modulated evaporation, and real-time slippery lubrication (`mu_fric = mu_dry / (1 + 8 * film_h)`). Verified at `124–187 µs/dispatch` (`64x64 x 4`): runoff `0.000 -> 0.530`, friction `0.85 -> 0.14`, overhang drip `0.102`, cold `119.1` vs hot `75.7`.
+- **`physics_compile_wet_cloth_3d`** (`[1, 10, S, S]` FP16): Coupled cloth-and-capillary-moisture solver (`px, py, pz, vx, vy, vz, wet, inv_mass, body_prox, drip_out`) running 6 fused substeps with 3-channel grouped elastic spring conv + 2D capillary wicking diffusion, saturation dripping (`relu(wet - 0.85)`), wet-mass gravitational load (`1 + 1.8 * wet`), and wet body-cling damping (`wet * body_prox`). Verified at `103–154 µs/dispatch` (`64x64 x 6`): dry sag `0.943` vs soaked wet sag `2.963` (`3.14x`), body-cling sag `0.321`, upward capillary wicking `0.318`, saturation drip `0.090`.
+- **`physics_compile_wet_hair_3d`** (`[1, 12, L, S]` FP16 + `[1, 1, 1, 32]` `b_cmd`): 100%-NPU per-strand 3D hair solver (`px, py, pz, vx, vy, vz, pin, wet, rdx, rdy, rdz, shed`) with zero GPU compute shaders. Uses native ANE systolic `1 x (2W+1)` shifted-identity convolutions (`nbW`) + boundary validity mask (`nbValid`) for `±W` cross-strand neighbor gathers, `1x1` conv (`sumW`) for pairwise force reduction, and `3x1` conv (`upW`/`dnW`) + `hasUp`/`hasDn` boundary masks for along-strand springs — avoiding FP16 far-pad overflow (`(-500)^2`) and eliminating all `concat`/`slice_by_size` neighbor shuffles. Models dry self-collision repulsion, linear-tent capillary wet clumping (`min(relu(r_clp - d), relu(d - r_rep)) * wet_i * wet_j`), wet gravity weight, wind (`b_cmd`), and centrifugal water shake-off (`relu(speed - v_shake) * wet`). Verified at `255.2 µs/dispatch` (`16x256 = 4,096` nodes, `±6` window, `4` substeps): dry repulsion `0.020 m -> 0.337 m`, wet clumping `0.132 m` vs dry `0.180 m`, shake-off `shed = 0.841` (`wet 1.000 -> 0.000`).
+- **`physics_compile_acoustic_diffraction_25d`** (`[1, 6, S, S]` FP16): Zero-recompile 2.5D acoustic wave solver (`p_cur, p_prev, wall_mask, absorb, wet_echo, env`) running 8 fused isotropic 9-point Laplacian substeps per dispatch. Solid geometry lives in live `IOSurface` channel 2 (`wall_mask`) so walls can be breached in `<1 µs` with zero ANE recompilation. Verified at `158.6 µs/dispatch` (`128x128 x 8`): solid-wall leak `0.0000`, corner diffraction `0.045 -> 2.734` (`60.75x` louder) immediately after live doorway breach.
+
+### `include/star_physics.h`, `engine/star_physics.mm` & `tests/verify_wet_hair_audio.mm`
+- Exposed `sp_create_wet_body_film_3d`, `sp_create_wet_cloth_3d`, `sp_create_wet_hair_3d`, `sp_create_acoustic_diffraction_25d`, and `SP_MOD_WET_BODY_FILM .. SP_MOD_ACOUSTIC_DIFFRACTION` in `SPWorldBus`.
+- Verified by `make verify-wet-hair-audio`: all 4 cores pass physical gates individually and run concurrently on Dual ANE (`Wet-Body + Wet-Hair` on ANE #0 || `Wet-Cloth + Acoustics` on ANE #1) in `0.48 ms/frame` total Dual-ANE + Metal wall time (`2,078 FPS`, `0` CPU state locks).
