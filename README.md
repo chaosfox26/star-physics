@@ -2,11 +2,11 @@
 
 **Zero Core ML. Zero Metal compute shaders. Zero CPU physics fallback.**
 
-`Star Physics` compiles **43 distinct physics solvers** from raw **MIL 1.3** directly to Apple Silicon's Dual Neural Engine via `AppleNeuralEngine.framework` (`_ANEInMemoryModel`), packaged both as a drop-in pure-C11 static library (`include/star_physics.h` + `build/libstarphysics.a`) and a lazy-loaded Retina 3D Metal showcase app (`/Applications/ANEPhysics.app`). State is shared **zero-copy** via page-aligned `IOSurface` → `MTLBuffer` / `MTLTexture` (`newBufferWithBytesNoCopy:` + `sp_get_plane_layout()`) with **true zero-CPU-roundtrip hardware sync** (`MTLSharedEvent` / `IOSurfaceSharedEvent`).
+`Star Physics` compiles **42 distinct physics solvers** from raw **MIL 1.3** directly to Apple Silicon's Dual Neural Engine via `AppleNeuralEngine.framework` (`_ANEInMemoryModel`), packaged both as a drop-in pure-C11 static library (`include/star_physics.h` + `build/libstarphysics.a`) and a lazy-loaded Retina 3D Metal showcase app (`/Applications/ANEPhysics.app`). State is shared **zero-copy** via page-aligned `IOSurface` → `MTLBuffer` / `MTLTexture` (`newBufferWithBytesNoCopy:` + `sp_get_plane_layout()`) with **true zero-CPU-roundtrip hardware sync** (`MTLSharedEvent` / `IOSurfaceSharedEvent`).
 
 ## 🌌 Starmap Quest — Interactive API & Code GPS
 
-> *And so you don't get lost, we created **[Starmap Quest](docs/index.html)** — an interactive, turn-by-turn galactic code GPS covering all 14 public types, 91 C11 `sp_*` APIs, 46 MIL 1.3 compilers, 17 showcase modes, 28 Metal shaders, and 16 live silicon test suites.*
+> *And so you don't get lost, we created **[Starmap Quest](docs/index.html)** — an interactive, turn-by-turn galactic code GPS covering all 14 public types, 90 C11 `sp_*` APIs, 45 MIL 1.3 compilers, 17 showcase modes, 28 Metal shaders, and 16 live silicon test suites.*
 
 - **Online (GitHub Pages):** Enable **Settings → Pages → Deploy from `main` / `/docs`** to run Starmap Quest directly in any browser with live repository code browsing, street-sign routing, optional GPS voice guidance, printable directions, and shareable `#route=<symbol>` *"Let Me Starmap That For You"* guided tours.
 - **Offline (Zero Dependencies):** Open [`docs/index.html`](docs/index.html) directly in your browser (click **Attach Local Repo** to inspect every full source file offline with zero server and zero internet).
@@ -16,14 +16,14 @@
 
 - **🛣️ Interstate C11 (Public SDK Ave):** [`include/star_physics.h`](include/star_physics.h) · Full caller contract in [`API_MAP.md`](API_MAP.md)
 - **↗️ Exit 1 — World Bus & Facade Pkwy:** [`engine/star_physics.mm`](engine/star_physics.mm) (`SPTiledWorld`, `SPParticleStream`, zero-alloc N-lane `SPWorldBus`)
-- **⚙️ Exit 2 — MIL 1.3 Solver District (46 Compilers):** [`physics_mil_common.h`](engine/physics_mil_common.h) · [`classic`](engine/physics_mil_classic.mm) · [`geometry`](engine/physics_mil_geometry.mm) · [`continuum`](engine/physics_mil_continuum.mm) · [`wet_audio`](engine/physics_mil_wet_audio.mm) · [`moonshots`](engine/physics_mil_moonshots.mm)
+- **⚙️ Exit 2 — MIL 1.3 Solver District (45 Compilers):** [`physics_mil_common.h`](engine/physics_mil_common.h) · [`classic`](engine/physics_mil_classic.mm) · [`geometry`](engine/physics_mil_geometry.mm) · [`continuum`](engine/physics_mil_continuum.mm) · [`wet_audio`](engine/physics_mil_wet_audio.mm) · [`moonshots`](engine/physics_mil_moonshots.mm)
 - **⚡ Express Tunnel — Direct-ANE Silicon Bridge:** [`engine/ane_direct.h`](engine/ane_direct.h) · [`engine/ane_direct.mm`](engine/ane_direct.mm) (`ANEBackendOps` vtable, `h16+` floor, FW-to-FW fence probe)
 - **🎨 Scenic Overlook — Retina Metal Showcase (0 Compute Shaders):** [`app/ANEPhysicsApp.mm`](app/ANEPhysicsApp.mm) · [`app/ANEPhysicsShaders.h`](app/ANEPhysicsShaders.h)
 - **🏁 Silicon Proving Grounds (16 Verification Suites):** [`Makefile`](Makefile) · [`tests/verify_code_tester.mm`](tests/verify_code_tester.mm) · [`tests/verify_c_sdk.c`](tests/verify_c_sdk.c)
 
 </details>
 
-## All 43 Direct-ANE Solvers (Hardware-Verified on Dual-ANE Apple Silicon)
+## All 42 Direct-ANE Solvers (Hardware-Verified on Dual-ANE Apple Silicon)
 
 | # | Physics Domain | Scale & Capabilities | Measured ANE Speed |
 |---|---|---|---|
@@ -69,7 +69,10 @@
 | 40 | **2D Shrapnel Rigid Bodies** | **256 2D colliding debris chunks** (`65,536` pairs/step) | **`108–131 µs/step`** |
 | 41 | **65k–262k Compact Particle Vortex** | **65k–262k particles** (`512×512×6`, 4 fused substeps, 100% ANE SRAM-resident) | **`240–501 µs`** (`2.09B` updates/s) |
 | 42 | **Command-Driven 2D Wave Optics + On-ANE Normals** | **`128×128×5` (`u_cur, u_prev, mask, dh_dx, dh_dz`)** — live `b_cmd` dual-impulse splashes/wakes + fused 9-point substeps + Sobel surface slopes (`0` CPU locks, zero-copy `MTLTexture` planes) | **Real-time (`0` CPU locks)** |
-| 43 | **Cyclic 2D Sky Clouds + On-ANE Beer-Lambert Lighting** | **`128×128×4` (`density, detail, sun_lit, transmittance`)** — toroidal periodic wind advection, parallax detail, speed-scaled anti-diffusion, and 4-step directional Beer-Lambert + powder scattering (`0` CPU locks) | **Real-time (`0` CPU locks)** |
+
+## Companion Add-on: Star Physics FX
+
+To keep **Star Physics** strictly focused on pure physical simulation, optional Direct-ANE graphics, lighting, atmospheric rendering, and post-processing filters are packaged separately in the companion add-on library **Star Physics FX** (`include/star_physics_fx.h` + `libstarphysics_fx.a`). It shares the exact same Direct-ANE `IOSurface` → `MTLTexture` zero-copy and `MTLSharedEvent` hardware-fence architecture — providing ANE-offloaded periodic sky clouds & Beer-Lambert lighting, VSM/ESM shadow moment pre-filtering, depth-guided multi-scale SSAO, and multi-scale bloom + anamorphic streaks — so engines can link **Star Physics** alone for pure physics or link both libraries side-by-side without mixing rendering filters into the physics engine.
 
 ## C11 Public SDK (`include/star_physics.h` + `libstarphysics.a`)
 

@@ -7,7 +7,6 @@ extern "C" {
 
 ANEKernel *physics_compile_wave_tank(int size, int substeps, float damping, float c2, char *errBuf, size_t errBufSize);
 ANEKernel *physics_compile_wave_cmd_2d(int size, int substeps, float damping, float c2, char *errBuf, size_t errBufSize);
-ANEKernel *physics_compile_sky_clouds_2d(int size, int substeps, char *errBuf, size_t errBufSize);
 
 ANEKernel *physics_compile_cloth_mesh(int gridN, int substeps, float dt, float kSpring, float damping, float gravity, float windZ, char *errBuf, size_t errBufSize);
 

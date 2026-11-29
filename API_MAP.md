@@ -3,6 +3,8 @@
 Caller-facing reference for the **Star Physics** public C11 SDK (`include/star_physics.h` + `build/libstarphysics.a`). External integrators need only this single header and static library — zero Objective-C, zero Core ML, and zero private Apple headers are required.
 
 > For internal engine architecture, runtime dispatch internals, MIL 1.3 compiler shapes, showcase app modes, Metal shaders, and verification targets, see [CODE_MAP.md](CODE_MAP.md).
+>
+> **Pure Physics Scope:** Star Physics focuses exclusively on physical simulation on the Apple Neural Engine. Optional Direct-ANE graphics, lighting, atmospheric rendering, and post-processing filters (such as sky cloud lighting, shadow moment pre-filtering, SSAO, and multi-scale bloom) live in the companion add-on library **Star Physics FX** (`libstarphysics_fx.a`), designed to link side-by-side over the same zero-copy `IOSurface` / `MTLSharedEvent` pipeline.
 
 ---
 
@@ -110,7 +112,7 @@ Caller-facing reference for the **Star Physics** public C11 SDK (`include/star_p
 
 ---
 
-## 6. Direct Kernel Constructors (`sp_create_*`, 43 functions)
+## 6. Direct Kernel Constructors (`sp_create_*`, 42 functions)
 
 All constructors allocate and return a caller-owned `SPKernel *` (`NULL` on invalid/non-finite/out-of-range inputs or ANE compile failure, writing a NUL-terminated reason into `err_buf` when supplied). Free every non-`NULL` result with `sp_destroy_kernel()`. Unless noted, `dt > 0`, `half_arena > 0`, grid/body counts `> 0`, and all float arguments must be finite.
 
@@ -145,7 +147,7 @@ All constructors allocate and return a caller-owned `SPKernel *` (`NULL` on inva
 | `sp_create_wave_cmd_2d(size, substeps, err_buf, err_size)` | `1 <= size <= 1024` (padded to 32), `substeps` clamped `1..16`; command-driven dual-impulse wave optics (`b_cmd` splashes/wakes) + on-ANE Sobel `(dh/dx, dh/dz)` normals (`[1, 5, S, S]`, `0` CPU locks). |
 | `sp_create_blast_2d(size, substeps, err_buf, err_size)` | `1 <= size <= 2048`, `substeps` clamped `1..64`; 2D shockwave/fracture/smoke. |
 
-### 6.2 Experimental / Lab Solvers (17 constructors)
+### 6.2 Experimental / Lab Solvers (16 constructors)
 
 | Constructor | Exact Parameter Bounds & Alignment |
 |---|---|
@@ -154,7 +156,6 @@ All constructors allocate and return a caller-owned `SPKernel *` (`NULL` on inva
 | `sp_create_material_fracture_3d(num_bodies, xpbd_iters, dt, half_arena, floor_y, gravity, err_buf, err_size)` | `1 <= num_bodies <= 1024` (padded to 32), `xpbd_iters` clamped `1..4`; unified `L_mat+` glass/concrete/steel fracture. |
 | `sp_create_peridynamic_shell_25d(grid_size, substeps, break_thresh, err_buf, err_size)` | `1 <= grid_size <= 2048` (padded to 32), `substeps` clamped `1..8`; auto-sleeping 8-neighbor shatter shell. |
 | `sp_create_volumetric_fog_3d(grid_xy, grid_z, tau, buoyancy, err_buf, err_size)` | `1 <= grid_xy <= 2048` (padded to 32), `grid_z > 0` (clamped `4..16`), finite `tau` (clamped `>= 0.55`); 3D D3Q15 fog + Schlieren + `SPCommandPacket` (`quake_amp > 0` activates autonomous `z=0` floor emitter with `0` CPU locks). |
-| `sp_create_sky_clouds_2d(size, substeps, err_buf, err_size)` | `1 <= size <= 1024` (padded to 32), `substeps` clamped `1..4`; cyclic periodic 2D cloud advection + directional Beer-Lambert `sun_lit` & `transmittance` (`[1, 4, S, S]`, `0` CPU locks). |
 | `sp_create_shockwave_euler_3d(grid_xy, grid_z, substeps, cfl, err_buf, err_size)` | `1 <= grid_xy <= 2048` (padded to 32), `grid_z > 0` (clamped `4..16`), `cfl > 0`, `substeps` clamped `1..6`; 3D compressible Euler + Schlieren. |
 | `sp_create_wet_body_film_3d(grid_size, substeps, grav_flow, evap_rate, drip_thresh, err_buf, err_size)` | `1 <= grid_size <= 2048` (padded to 32), `substeps` clamped `1..6`; UV-atlas film runoff, drip, evaporation & wet friction. |
 | `sp_create_wet_cloth_3d(grid_n, substeps, dt, gravity, wick_rate, err_buf, err_size)` | `1 <= grid_n <= 2048` (padded to 32), `dt > 0`, `substeps` clamped `1..6`; capillary wicking, body-cling & stylized wet weight sag. |

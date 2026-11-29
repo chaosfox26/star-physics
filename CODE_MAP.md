@@ -1,6 +1,6 @@
 # Star Physics — Internal Contributor Code Map
 
-Internal contributor map indexing every file, internal `ANEBackendOps` runtime boundary, `engine/star_physics.mm` facade/bus implementation, shared MIL helpers, all 46 MIL 1.3 physics compilers (with verified tensor shapes and safety invariants), all 17 showcase app modes, all 28 Metal display shaders, and all 16 verification suites.
+Internal contributor map indexing every file, internal `ANEBackendOps` runtime boundary, `engine/star_physics.mm` facade/bus implementation, shared MIL helpers, all 45 MIL 1.3 physics compilers (with verified tensor shapes and safety invariants), all 17 showcase app modes, all 28 Metal display shaders, and all 16 verification suites.
 
 > **Public Caller Contract:** External SDK callers should use [API_MAP.md](API_MAP.md) (`include/star_physics.h` + `build/libstarphysics.a`), which documents public types, stability tiers, ownership, error semantics, and thread safety without internal engine clutter.
 >
@@ -12,15 +12,15 @@ Internal contributor map indexing every file, internal `ANEBackendOps` runtime b
 
 | Path | Layer | Role |
 |---|---|---|
-| `include/star_physics.h` | Public C11 SDK | Pure-C11 public ABI: opaque handles, structs, enums, 91 exported `sp_*` entry points. |
+| `include/star_physics.h` | Public C11 SDK | Pure-C11 public ABI: opaque handles, structs, enums, 90 exported `sp_*` entry points. |
 | `engine/star_physics.mm` | SDK Facade & Bus | C11 wrapper implementations, `SPTiledWorld` cross-tile migration, `SPParticleStream` Dual-ANE streaming, dynamic N-lane `SPWorldBus`. |
 | `engine/ane_direct.h` | Internal Runtime API | Internal C/ObjC++ header for ANE probing, `ANE_MIN_GENERATION` (`16`), `MIL_OPSET` (`"ios18"`), compilation, zero-copy `IOSurface`, and HW fences. |
 | `engine/ane_direct.mm` | Internal ANE Bridge | Sole file touching private `AppleNeuralEngine.framework`; upfront selector probing, `ANEBackendOps` vtable, FW-to-FW fence self-probe + sync fallback, dynamic IORegistry power-state enumeration, 8-slot command ring, content-addressed kernel cache. |
-| `engine/physics_mil_compiler.h` | Internal Compiler API | Declarations for all 46 `physics_compile_*` MIL 1.3 graph generators + `PhysicsTri3D`, `PhysicsColliderSphere`, `PhysicsJoint3D`. |
+| `engine/physics_mil_compiler.h` | Internal Compiler API | Declarations for all 45 `physics_compile_*` MIL 1.3 graph generators + `PhysicsTri3D`, `PhysicsColliderSphere`, `PhysicsJoint3D`. |
 | `engine/physics_mil_common.h` | Shared MIL Helpers | `MIL_HEADER`, `pack_multi_fp16_chunks`, `mil_align32_bounded`, `mil_all_finite`, `mil_pack_chunks_checked`, `mil_make_blob_checked`, and `MilSSA` flat-SSA builder. |
 | `engine/physics_mil_classic.mm` | MIL Compilers (14) | Wave, command-driven wave + normals, cloth, 2D/3D rigid bodies, blast, 65k particles, hair strands, N-body, 2D Navier-Stokes fluid, 3D softbody, ragdolls, gameplay 3D, sphere raycast batch. |
 | `engine/physics_mil_geometry.mm` | MIL Compilers (14) | OBBs, trimesh raycast, trimesh-capsule, spatial-tiled 3D, massive particles, joint constraints, vehicles (regular & cmd), shape sweeps, neural SDF, XPBD breakable, Mach-2 CCD, dynamic trimesh, rigid bodies cmd. |
-| `engine/physics_mil_continuum.mm` | MIL Compilers (8) | Double-FP16 stacker, Morton bitonic broadphase, 2.5D sand/mud/Oobleck continuum, unified `L_mat+` material fracture, 2.5D peridynamic shatter shell, 3D D3Q15 volumetric fog (with autonomous floor emitter), 3D compressible Euler shockwave, cyclic 2D sky clouds + Beer-Lambert lighting. |
+| `engine/physics_mil_continuum.mm` | MIL Compilers (7) | Double-FP16 stacker, Morton bitonic broadphase, 2.5D sand/mud/Oobleck continuum, unified `L_mat+` material fracture, 2.5D peridynamic shatter shell, 3D D3Q15 volumetric fog (with autonomous floor emitter), 3D compressible Euler shockwave. |
 | `engine/physics_mil_wet_audio.mm` | MIL Compilers (4) | Wet-body surface film, capillary wet cloth, 100%-NPU self-colliding/wet-clumping hair, 2.5D acoustic diffraction. |
 | `engine/physics_mil_moonshots.mm` | MIL Compilers (6) | Neural/Chebyshev 4-level multigrid V-cycle, QTT compressed `128³` diffusion + Newton-Schulz, Koopman + Port-Hamiltonian coupler, Parareal batched fine & coarse integrators, multi-bounce radiative GI. |
 | `app/ANEPhysicsApp.mm` | Retina Metal Showcase | Interactive 17-mode macOS `NSView` + `CAMetalLayer` showcase app (`FullSuiteView`, `AppController`) with lazy ANE compilation and zero-copy `MTLBuffer` rendering. |
@@ -33,7 +33,7 @@ Internal contributor map indexing every file, internal `ANEBackendOps` runtime b
 
 ## 2. Internal SDK Facade & Bus Implementation (`engine/star_physics.mm`)
 
-> Complete caller-facing public types, parameter bounds, ownership, error contracts, thread safety, and stability tiers for all 91 `sp_*` symbols live in [API_MAP.md](API_MAP.md).
+> Complete caller-facing public types, parameter bounds, ownership, error contracts, thread safety, and stability tiers for all 90 `sp_*` symbols live in [API_MAP.md](API_MAP.md).
 
 ### 2.1 Internal Structs, Casts & Compile-Time ABI Parity
 
@@ -93,7 +93,6 @@ Internal contributor map indexing every file, internal `ANEBackendOps` runtime b
 | `sp_create_cloth_3d` | `physics_compile_cloth_mesh` |
 | `sp_create_wave_2d` | `physics_compile_wave_tank` |
 | `sp_create_wave_cmd_2d` | `physics_compile_wave_cmd_2d` |
-| `sp_create_sky_clouds_2d` | `physics_compile_sky_clouds_2d` |
 | `sp_create_blast_2d` | `physics_compile_destruction_blast` |
 
 ---
@@ -140,7 +139,7 @@ All private `AppleNeuralEngine.framework` interaction is localized inside `engin
 
 ---
 
-## 4. Shared MIL Helpers & All 46 MIL 1.3 Physics Compilers
+## 4. Shared MIL Helpers & All 45 MIL 1.3 Physics Compilers
 
 ### 4.1 Shared Helpers (`engine/physics_mil_common.h`)
 
@@ -192,7 +191,7 @@ All private `AppleNeuralEngine.framework` interaction is localized inside `engin
 | `physics_compile_dynamic_trimesh_3d` | `[1, 17, 1, N]` | Runtime-editable `IOSurface` triangle vertices (`ch8..16`); guards `s1/s2 >= c_eps` to prevent FP16 subnormal FTZ `0/0 = NaN`. |
 | `physics_compile_rigid_bodies_cmd_3d` | `[1, 8, 1, N]` + `b_cmd[32]` | 3D rigid bodies with live `SPCommandPacket` gravity, blast impulse, and seismic quake (`1 <= N <= 2048`). |
 
-### 4.4 Precision, Broadphase, Continuum, Fracture & Volumetric Solvers (`engine/physics_mil_continuum.mm` — 8 compilers)
+### 4.4 Precision, Broadphase, Continuum, Fracture & Volumetric Solvers (`engine/physics_mil_continuum.mm` — 7 compilers)
 
 | Compiler | State Shape | Key Method & Safety Invariants |
 |---|---|---|
@@ -203,7 +202,6 @@ All private `AppleNeuralEngine.framework` interaction is localized inside `engin
 | `physics_compile_peridynamic_shell_25d` | `[1, 10, S, S]` | Auto-sleeping 8-neighbor bond-severing wave shell (`S <= 2048`, `substeps` clamped `1..8`). |
 | `physics_compile_volumetric_fog_3d` | `[1, 18*Z+4, S, S]` + `b_cmd[32]` | 3D D3Q15 perturbation LBM parting fog + thermal buoyancy + autonomous `z=0` floor emitter (`quake_amp > 0`) + Sobel `|∇T|` Schlieren tail (`S <= 2048`, `Z` clamped `4..16`). |
 | `physics_compile_shockwave_euler_3d` | `[1, 6*Z+4, S, S]` | 3D nonlinear compressible Euler shockwave + wall reflection + Sobel `|∇p|` Schlieren; symmetric momentum bounds `m_lo = -18.0, m_hi = 18.0`. |
-| `physics_compile_sky_clouds_2d` | `[1, 4, S, S]` + `b_cmd[32]` | Toroidal periodic 2D cloud + parallax detail advection with speed-scaled anti-diffusion + 4-step directional Beer-Lambert `sun_lit` & `transmittance` (`0` CPU locks). |
 
 ### 4.5 Wet-Surface, Wet-Cloth, Wet-Hair & Acoustic Solvers (`engine/physics_mil_wet_audio.mm` — 4 compilers)
 
@@ -283,7 +281,7 @@ All private `AppleNeuralEngine.framework` interaction is localized inside `engin
 
 | Make Target | Source File | What It Verifies on Live ANE Silicon |
 |---|---|---|
-| `make verify-code-tester` | `tests/verify_code_tester.mm` | 59 pass/fail regression & Principal-Engine gates + 1 informational lifecycle sanity check: runtime selector/generation probing, IORegistry power enumeration, N-lane bus aliasing/overflow/pre-flight event validation, handle churn (240 cycles), seeded bus & scalar fuzzing + atomic rollback, domain symmetry, 60-step bitwise determinism + save/reload roundtrip, hot-path 0-lock latency + concurrent telemetry, M6 zero-copy plane layout/command wave/sky clouds/autonomous fog emitter, and FP16 edge-case numerics across all solvers. |
+| `make verify-code-tester` | `tests/verify_code_tester.mm` | 58 pass/fail regression & Principal-Engine gates + 1 informational lifecycle sanity check: runtime selector/generation probing, IORegistry power enumeration, N-lane bus aliasing/overflow/pre-flight event validation, handle churn (240 cycles), seeded bus & scalar fuzzing + atomic rollback, domain symmetry, 60-step bitwise determinism + save/reload roundtrip, hot-path 0-lock latency + concurrent telemetry, M6 zero-copy plane layout/command wave/autonomous fog emitter, and FP16 edge-case numerics across all solvers. |
 | `make verify-sdk` | `tests/verify_c_sdk.c` | Pure-C11 (`-std=c11`) link & execution proof against `build/libstarphysics.a` (`SPTiledWorld` migration, 2.1M streamed particles, XPBD, CCD, dynamic trimesh). |
 | `make verify` | `tests/verify_ane_only.mm` | Core 8-part fail-closed & Dual-ANE verification (wave, cloth, rigid, blast, power states). |
 | `make verify-full` | `tests/verify_full_suite.mm` | 1,024-body City, N-body, Navier-Stokes fluid, 3D soft-body, 32 ragdolls, 262k particles & 512-strand hair. |

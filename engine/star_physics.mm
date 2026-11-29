@@ -391,10 +391,6 @@ SPKernel *sp_create_wave_cmd_2d(int size, int substeps, char *err_buf, size_t er
     return as_sp(physics_compile_wave_cmd_2d(size, substeps, 0.996f, 0.22f, err_buf, err_size));
 }
 
-SPKernel *sp_create_sky_clouds_2d(int size, int substeps, char *err_buf, size_t err_size) {
-    return as_sp(physics_compile_sky_clouds_2d(size, substeps, err_buf, err_size));
-}
-
 SPKernel *sp_create_blast_2d(int size, int substeps, char *err_buf, size_t err_size) {
     return as_sp(physics_compile_destruction_blast(size, substeps, 0.72f, 0.85f, err_buf, err_size));
 }

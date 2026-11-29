@@ -209,7 +209,6 @@ SPKernel *sp_create_softbody_3d(int substeps, float dt, float gravity, float flo
 SPKernel *sp_create_cloth_3d(int grid_n, int substeps, float dt, float gravity, char *err_buf, size_t err_size);
 SPKernel *sp_create_wave_2d(int size, int substeps, char *err_buf, size_t err_size);
 SPKernel *sp_create_wave_cmd_2d(int size, int substeps, char *err_buf, size_t err_size);
-SPKernel *sp_create_sky_clouds_2d(int size, int substeps, char *err_buf, size_t err_size);
 SPKernel *sp_create_blast_2d(int size, int substeps, char *err_buf, size_t err_size);
 
 SPTiledWorld *sp_tiled_create(int grid_x, int grid_z, int bodies_per_tile, float tile_span, float dt, float floor_y, float gravity, char *err_buf, size_t err_size);
