@@ -4,6 +4,7 @@ LDFLAGS = -Wl,-dead_strip -Wl,-dead_strip_dylibs -Wl,-x
 FRAMEWORKS_CORE = -framework Foundation -framework IOSurface -framework IOKit
 FRAMEWORKS_APP = $(FRAMEWORKS_CORE) -framework Cocoa -framework QuartzCore -framework Metal
 
+ENGINE_HDRS = engine/ane_direct.h engine/physics_mil_compiler.h
 ENGINE_SRCS = engine/ane_direct.mm engine/physics_mil_compiler.mm
 SDK_SRCS = $(ENGINE_SRCS) engine/star_physics.mm
 
@@ -11,7 +12,7 @@ all: lib verify app
 
 lib: build/libstarphysics.a
 
-build/libstarphysics.a: $(SDK_SRCS) include/star_physics.h
+build/libstarphysics.a: $(SDK_SRCS) $(ENGINE_HDRS) include/star_physics.h
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -c engine/ane_direct.mm -o build/ane_direct.o
 	$(CXX) $(CXXFLAGS) -c engine/physics_mil_compiler.mm -o build/physics_mil_compiler.o
@@ -20,7 +21,7 @@ build/libstarphysics.a: $(SDK_SRCS) include/star_physics.h
 	rm -f build/*.o
 
 verify-sdk: build/libstarphysics.a tests/verify_c_sdk.c
-	clang -Os -std=c11 -Wall -Wno-unused-parameter $(LDFLAGS) tests/verify_c_sdk.c build/libstarphysics.a -lc++ -lobjc $(FRAMEWORKS_CORE) -o tests/verify_c_sdk
+	clang -Os -flto=thin -std=c11 -Wall -Wno-unused-parameter $(LDFLAGS) tests/verify_c_sdk.c build/libstarphysics.a -lc++ -lobjc $(FRAMEWORKS_CORE) -o tests/verify_c_sdk
 	./tests/verify_c_sdk
 
 verify: tests/verify_ane_only
@@ -97,9 +98,13 @@ verify-moonshots: build/libstarphysics.a tests/verify_moonshots.mm
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) -framework Metal tests/verify_moonshots.mm build/libstarphysics.a -o tests/verify_moonshots
 	./tests/verify_moonshots
 
+verify-code-tester: build/libstarphysics.a tests/verify_code_tester.mm
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) -framework Metal tests/verify_code_tester.mm build/libstarphysics.a -o tests/verify_code_tester
+	./tests/verify_code_tester
+
 app: ANEPhysics.app/Contents/MacOS/ANEPhysics
 
-ANEPhysics.app/Contents/MacOS/ANEPhysics: $(ENGINE_SRCS) app/ANEPhysicsApp.mm
+ANEPhysics.app/Contents/MacOS/ANEPhysics: $(ENGINE_SRCS) $(ENGINE_HDRS) app/ANEPhysicsApp.mm
 	mkdir -p ANEPhysics.app/Contents/MacOS
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_APP) $(ENGINE_SRCS) app/ANEPhysicsApp.mm -o ANEPhysics.app/Contents/MacOS/ANEPhysics
 	printf '%s\n' \
@@ -118,6 +123,6 @@ install: app
 	mv ANEPhysics.app /Applications/ANEPhysics.app
 
 clean:
-	rm -rf build tests/verify_ane_only tests/verify_full_suite tests/verify_gameplay_ane tests/verify_obb_3d tests/verify_trimesh_capsule tests/verify_massive_particles tests/verify_star_sdk_solvers tests/verify_battlefield_scale tests/verify_zero_cpu tests/verify_precision_broadphase tests/verify_real_world_cores tests/verify_wet_hair_audio tests/verify_moonshots tests/verify_c_sdk tests/bench_gpu_offload ANEPhysics.app
+	rm -rf build tests/verify_ane_only tests/verify_full_suite tests/verify_gameplay_ane tests/verify_obb_3d tests/verify_trimesh_capsule tests/verify_massive_particles tests/verify_star_sdk_solvers tests/verify_battlefield_scale tests/verify_zero_cpu tests/verify_precision_broadphase tests/verify_real_world_cores tests/verify_wet_hair_audio tests/verify_moonshots tests/verify_code_tester tests/verify_c_sdk tests/bench_gpu_offload ANEPhysics.app
 
-.PHONY: all lib verify verify-sdk verify-zero-cpu verify-precision-broadphase verify-real-world-cores verify-wet-hair-audio verify-moonshots verify-particles verify-flagship verify-battlefield bench-offload verify-full verify-gameplay verify-obb verify-trimesh app install clean
+.PHONY: all lib verify verify-sdk verify-zero-cpu verify-precision-broadphase verify-real-world-cores verify-wet-hair-audio verify-moonshots verify-code-tester verify-particles verify-flagship verify-battlefield bench-offload verify-full verify-gameplay verify-obb verify-trimesh app install clean

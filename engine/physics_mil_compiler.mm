@@ -797,7 +797,9 @@ ANEKernel *physics_compile_nbody_gravity_3d(int N, float dt, float G, float eps2
         for (int c = 0; c < 7; c++) {
             [mil appendFormat:@"        tensor<int32, [4]> b%d = const()[name = string(\"b%d\"), val = tensor<int32, [4]>([0, %d, 0, 0])];\n", c, c, c];
         }
-        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> c_eps2 = const()[name = string(\"c_eps2\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[%.6f]]]])];\n", eps2];
+        float safeEps2 = fmaxf(eps2, 0.002f);
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> c_eps2 = const()[name = string(\"c_eps2\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[%.6f]]]])];\n", safeEps2];
+        [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_zero = const()[name = string(\"c_zero\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[0.0]]]])];\n"];
         [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_m15 = const()[name = string(\"c_m15\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[-1.5]]]])];\n"];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> c_gdt = const()[name = string(\"c_gdt\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[%.6f]]]])];\n", G * dt];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> c_dt = const()[name = string(\"c_dt\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[%.6f]]]])];\n", dt];
@@ -829,7 +831,9 @@ ANEKernel *physics_compile_nbody_gravity_3d(int N, float dt, float G, float eps2
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> d2 = add(x = dxy, y = dz2)[name = string(\"d2\")];\n", N, N];
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> r2s = add(x = d2, y = c_eps2)[name = string(\"r2s\")];\n", N, N];
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> inv3 = pow(x = r2s, y = c_m15)[name = string(\"inv3\")];\n", N, N];
-        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> w = mul(x = inv3, y = mass)[name = string(\"w\")];\n", N, N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> w_raw = mul(x = inv3, y = mass)[name = string(\"w_raw\")];\n", N, N];
+        [mil appendFormat:@"        tensor<bool, [1, %d, 1, %d]> nz = greater(x = d2, y = c_zero)[name = string(\"nz\")];\n", N, N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> w = select(a = w_raw, b = c_zero, cond = nz)[name = string(\"w\")];\n", N, N];
 
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> fxp = mul(x = w, y = dx)[name = string(\"fxp\")];\n", N, N];
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> fyp = mul(x = w, y = dy)[name = string(\"fyp\")];\n", N, N];
@@ -1842,6 +1846,10 @@ ANEKernel *physics_compile_obb_3d(int N, float dt, float halfArena, float floorY
 }
 
 ANEKernel *physics_compile_raycast_trimesh_3d(int R, const PhysicsTri3D *tris, int numTris, char *errBuf, size_t errBufSize) {
+    if (numTris > 0 && !tris) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Null triangle array");
+        return NULL;
+    }
     @autoreleasepool {
         int T = ((numTris + 31) / 32) * 32;
         if (T < 32) T = 32;
@@ -1954,6 +1962,10 @@ ANEKernel *physics_compile_raycast_trimesh_3d(int R, const PhysicsTri3D *tris, i
 }
 
 ANEKernel *physics_compile_trimesh_capsule_world_3d(int N, const PhysicsTri3D *tris, int numTris, float dt, float halfArena, float floorY, float gravity, float kTri, float dTri, float kCol, float colDamp, float airDamp, float floorFric, char *errBuf, size_t errBufSize) {
+    if (numTris > 0 && !tris) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Null triangle array");
+        return NULL;
+    }
     @autoreleasepool {
         int T = ((numTris + 31) / 32) * 32;
         if (T < 32) T = 32;
@@ -2255,7 +2267,7 @@ ANEKernel *physics_compile_particles_massive_3d(int batchTiles, int gridH, int g
         addC("c_kw", 180.0f * dt);
         addC("c_kobs", 260.0f * dt);
 
-        for (int m = 0; m < M; m++) {
+        for (int m = 0; m < M && obstacles; m++) {
             char nm[24];
             snprintf(nm, sizeof(nm), "ox_%d", m); addC(nm, obstacles[m].cx);
             snprintf(nm, sizeof(nm), "oy_%d", m); addC(nm, obstacles[m].cy);
@@ -2288,7 +2300,7 @@ ANEKernel *physics_compile_particles_massive_3d(int batchTiles, int gridH, int g
             fz = B.bin("add", S1, fz, B.bin("mul", S1, B.bin("sub", S1, B.un("relu", S1, B.bin("sub", S1, @"c_nhalf", pz)), B.un("relu", S1, B.bin("sub", S1, pz, @"c_half"))), @"c_kw"));
             fy = B.bin("add", S1, fy, B.bin("mul", S1, B.bin("sub", S1, B.un("relu", S1, B.bin("sub", S1, @"c_flr", py)), B.un("relu", S1, B.bin("sub", S1, py, @"c_ceil"))), @"c_kw"));
 
-            for (int m = 0; m < M; m++) {
+            for (int m = 0; m < M && obstacles; m++) {
                 NSString *ox = [NSString stringWithFormat:@"ox_%d", m];
                 NSString *oy = [NSString stringWithFormat:@"oy_%d", m];
                 NSString *oz = [NSString stringWithFormat:@"oz_%d", m];
@@ -2321,6 +2333,10 @@ ANEKernel *physics_compile_particles_massive_3d(int batchTiles, int gridH, int g
 }
 
 ANEKernel *physics_compile_joint_constraints_3d(int numBodies, const PhysicsJoint3D *joints, int numJoints, float dt, float halfArena, float floorY, float gravity, float kCol, float colDamp, float kWall, float airDamp, float floorFric, char *errBuf, size_t errBufSize) {
+    if (numJoints > 0 && !joints) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Null joint array");
+        return NULL;
+    }
     @autoreleasepool {
         int N = std::max(32, ((numBodies + 31) / 32) * 32);
         std::vector<float> wStiff((size_t)N * N, 0.0f);
@@ -2860,7 +2876,8 @@ ANEKernel *physics_compile_xpbd_breakable_3d(int numBodies, int xpbdIters, float
         auto addC = [&](const char *nm, float v) {
             [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> %s = const()[name = string(\"%s\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[%.6f]]]])];\n", nm, nm, v];
         };
-        addC("c_dt", dt); addC("c_invdt", 1.0f / dt); addC("c_ngdt", -gravity * dt);
+        float safeDt = fmaxf(dt, 1e-4f);
+        addC("c_dt", safeDt); addC("c_invdt", 1.0f / safeDt); addC("c_ngdt", -gravity * safeDt);
         addC("c_adamp", airDamp); addC("c_relax", 0.32f); addC("c_colr", colStiff);
         addC("c_brk", breakStrain); addC("c_half", halfArena); addC("c_nhalf", -halfArena); addC("c_flr", floorY);
         addC("c_one", 1.0f); addC("c_zero", 0.0f); addC("c_eps", 0.001f); addC("c_100", 100.0f); addC("c_200", 200.0f);
@@ -2933,7 +2950,7 @@ ANEKernel *physics_compile_xpbd_breakable_3d(int numBodies, int xpbdIters, float
 
             NSString *jNum = B.bin("mul", SNN, B.bin("mul", SNN, hasBond, B.bin("mul", SNN, wFrac, errJ)), @"c_relax");
             NSString *penC = B.un("relu", SNN, B.bin("sub", SNN, rSum, dist));
-            NSString *notSelf = B.clip(SNN, B.bin("mul", SNN, B.un("relu", SNN, B.bin("sub", SNN, dist, @"c_eps")), @"c_200"), "z_lo", "o_hi");
+            NSString *notSelf = B.clip(SNN, B.bin("mul", SNN, B.un("relu", SNN, d2), @"c_200"), "z_lo", "o_hi");
             NSString *cNum = B.bin("mul", SNN, B.bin("mul", SNN, B.bin("mul", SNN, penC, notSelf), wFrac), @"c_colr");
             NSString *totNum = B.bin("sub", SNN, cNum, jNum);
             NSString *fac = B.bin("real_div", SNN, totNum, dist);
@@ -3002,7 +3019,7 @@ ANEKernel *physics_compile_ccd_bullets_3d(int numSlots, float dt, float restitut
         };
         addC("c_dt", dt); addC("c_nrest", -restitution); addC("c_one", 1.0f); addC("c_two", 2.0f);
         addC("c_zero", 0.0f); addC("c_eps", 0.0005f); addC("c_big", 500.0f); addC("c_100", 100.0f);
-        addC("c_1p5", 1.5f); addC("c_098", 0.98f); addC("c_tiny", 0.0002f);
+        addC("c_1p5", 1.5f); addC("c_098", 0.98f); addC("c_tiny", 0.0002f); addC("c_neg1", -1.0f);
         [mil appendString:@"        fp16 z_lo = const()[name = string(\"z_lo\"), val = fp16(0.0)];\n"];
         [mil appendString:@"        fp16 o_hi = const()[name = string(\"o_hi\"), val = fp16(1.0)];\n"];
 
@@ -3016,8 +3033,10 @@ ANEKernel *physics_compile_ccd_bullets_3d(int numSlots, float dt, float restitut
         NSString *dz = B.bin("mul", S1, @"vz", @"c_dt");
 
         auto safeInv = [&](NSString *v) -> NSString * {
-            NSString *pos = B.clip(S1, B.bin("mul", S1, B.un("relu", S1, v), @"c_big"), "z_lo", "o_hi");
-            NSString *sgn = B.bin("sub", S1, B.bin("mul", S1, pos, @"c_two"), @"c_one");
+            NSString *ge0 = B.fresh("ge");
+            [mil appendFormat:@"        tensor<bool, %s> %@ = greater_equal(x = %@, y = c_zero)[name = string(\"%@\")];\n", S1, ge0, v, ge0];
+            NSString *sgn = B.fresh("sg");
+            [mil appendFormat:@"        tensor<fp16, %s> %@ = select(a = c_one, b = c_neg1, cond = %@)[name = string(\"%@\")];\n", S1, sgn, ge0, sgn];
             NSString *den = B.bin("add", S1, v, B.bin("mul", S1, sgn, @"c_tiny"));
             return B.bin("real_div", S1, @"c_one", den);
         };
@@ -4142,7 +4161,8 @@ ANEKernel *physics_compile_material_fracture_3d(int numBodies, int xpbdIters, fl
         auto addC = [&](const char *nm, float v) {
             [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> %s = const()[name = string(\"%s\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[%.6f]]]])];\n", nm, nm, v];
         };
-        addC("c_dt", dt); addC("c_invdt", 1.0f / dt); addC("c_ngdt", -gravity * dt);
+        float safeDt = fmaxf(dt, 1e-4f);
+        addC("c_dt", safeDt); addC("c_invdt", 1.0f / safeDt); addC("c_ngdt", -gravity * safeDt);
         addC("c_flr", floorY); addC("c_half", halfArena); addC("c_nhalf", -halfArena);
         addC("c_adamp", airDamp); addC("c_zero", 0.0f); addC("c_one", 1.0f); addC("c_neg1", -1.0f);
         addC("c_halfv", 0.5f); addC("c_eps", 0.002f); addC("c_200", 200.0f);
@@ -4220,10 +4240,10 @@ ANEKernel *physics_compile_material_fracture_3d(int numBodies, int xpbdIters, fl
                 errJ = B.bin("sub", SNN, dist, Lcur);
             }
 
-            NSString *kEff = B.bin("mul", SNN, Kcur, B.bin("sub", SNN, @"c_one", B.bin("mul", SNN, tmpPair, @"c_thk")));
+            NSString *kEff = B.bin("mul", SNN, Kcur, B.un("relu", SNN, B.bin("sub", SNN, @"c_one", B.bin("mul", SNN, tmpPair, @"c_thk"))));
             NSString *jNum = B.bin("mul", SNN, B.bin("mul", SNN, B.bin("mul", SNN, kEff, wFrac), errJ), @"c_relax");
             NSString *penC = B.un("relu", SNN, B.bin("sub", SNN, rSum, dist));
-            NSString *notSelf = B.clip(SNN, B.bin("mul", SNN, B.un("relu", SNN, B.bin("sub", SNN, dist, @"c_eps")), @"c_200"), "z_lo", "o_hi");
+            NSString *notSelf = B.clip(SNN, B.bin("mul", SNN, B.un("relu", SNN, d2), @"c_200"), "z_lo", "o_hi");
             NSString *cNum = B.bin("mul", SNN, B.bin("mul", SNN, B.bin("mul", SNN, penC, notSelf), wFrac), @"c_colr");
             NSString *fac = B.bin("real_div", SNN, B.bin("sub", SNN, cNum, jNum), dist);
 
@@ -4779,8 +4799,6 @@ ANEKernel *physics_compile_shockwave_euler_3d(int gridXY, int gridZ, int substep
             mz = B.clip(SZ, B.bin("mul", SZ, B.bin("mul", SZ, B.bin("sub", SZ, mz, B.bin("mul", SZ, dpz, @"c_hcfl")), @"c_dmp"), openM), "p_lo", "p_hi");
 
             NSString *divM = B.bin("add", SZ, B.bin("add", SZ, B.bin("sub", SZ, shX(mx, -1), shX(mx, +1)), B.bin("sub", SZ, shY(my, -1), shY(my, +1))), B.bin("sub", SZ, shZ(mz, -1), shZ(mz, +1)));
-            NSString *lapP = B.bin("sub", SZ, B.bin("add", SZ, B.bin("add", SZ, B.bin("add", SZ, pXp, pXm), B.bin("add", SZ, pYp, pYm)), B.bin("add", SZ, pZp, pZm)), B.bin("mul", SZ, pNL, @"c_one"));
-            (void)lapP;
             NSString *pNext = B.bin("sub", SZ, dp, B.bin("mul", SZ, divM, @"c_hcfl"));
             dp = B.clip(SZ, B.bin("mul", SZ, B.bin("mul", SZ, pNext, @"c_dmp"), openM), "p_lo", "p_hi");
             tb = B.clip(SZ, B.bin("mul", SZ, B.bin("mul", SZ, B.bin("add", SZ, tb, B.bin("mul", SZ, B.un("relu", SZ, dp), @"c_visc")), @"c_tdmp"), openM), "p_lo", "p_hi");
@@ -4903,7 +4921,7 @@ ANEKernel *physics_compile_wet_body_film_3d(int gridSize, int substeps, float gr
 
             NSString *mT = sliceV(mob, false), *sT = sliceV(@"slope", false), *hT = sliceV(hf, false);
             NSString *hB = sliceV(hf, true);
-            NSString *fDownRaw = B.bin("add", SV, B.bin("mul", SV, B.bin("mul", SV, mT, sT), @"c_gflw"),
+            NSString *fDownRaw = B.bin("add", SV, B.bin("mul", SV, B.bin("mul", SV, mT, B.un("relu", SV, sT)), @"c_gflw"),
                                                   B.bin("mul", SV, B.un("relu", SV, B.bin("sub", SV, hT, hB)), @"c_lat"));
             NSString *fDown = B.bin("minimum", SV, fDownRaw, B.bin("mul", SV, hT, @"c_q24"));
             NSString *fUp = B.bin("minimum", SV, B.bin("mul", SV, B.un("relu", SV, B.bin("sub", SV, hB, hT)), @"c_lat"), B.bin("mul", SV, hB, @"c_q24"));
@@ -4986,7 +5004,7 @@ ANEKernel *physics_compile_wet_cloth_3d(int gridN, int substeps, float dt, float
             [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> %s = const()[name = string(\"%s\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[%.6f]]]])];\n", nm, nm, v];
         };
         addC("c_dt", dt); addC("c_ngdt", -gravity * dt);
-        addC("c_wmass", 1.8f); addC("c_one", 1.0f); addC("c_dmp", 0.991f);
+        addC("c_wmass", 1.8f); addC("c_one", 1.0f); addC("c_dmp", 0.991f); addC("c_100", 100.0f);
         addC("c_cling", 0.22f); addC("c_dthr", 0.85f); addC("c_drat", 0.25f);
         [mil appendString:@"        tensor<fp16, [1, 3, 1, 1]> c_gvec = const()[name = string(\"c_gvec\"), val = tensor<fp16, [1, 3, 1, 1]>([[[[0.0]], [[-1.0]], [[0.0]]]])];\n"];
         [mil appendString:@"        fp16 z_lo = const()[name = string(\"z_lo\"), val = fp16(0.0)];\n"];
@@ -5005,6 +5023,7 @@ ANEKernel *physics_compile_wet_cloth_3d(int gridN, int substeps, float dt, float
         MilSSA B(mil);
         NSString *pC = @"pos", *vC = @"vel", *wC = @"wet", *dripC = @"c_zero";
         addC("c_zero", 0.0f);
+        NSString *isDyn = B.clip(SS, B.bin("mul", SS, B.un("relu", SS, @"invm"), @"c_100"), "z_lo", "o_hi");
 
         for (int st = 0; st < steps; st++) {
             NSString *dw = [NSString stringWithFormat:@"v%d", B.id++];
@@ -5021,12 +5040,12 @@ ANEKernel *physics_compile_wet_cloth_3d(int gridN, int substeps, float dt, float
 
             NSString *massMul = B.bin("add", SS, @"c_one", B.bin("mul", SS, wC, @"c_wmass"));
             NSString *invMEff = B.bin("real_div", SS, @"invm", massMul);
-            NSString *gravScale = B.bin("mul", SS, B.bin("mul", SS, @"invm", massMul), @"c_ngdt");
+            NSString *gravScale = B.bin("mul", SS, B.bin("mul", SS, isDyn, massMul), @"c_ngdt");
             NSString *grav3 = B.bin("mul", S3, @"c_gvec", B.bin("sub", SS, @"c_zero", gravScale));
 
             NSString *clingDmp = B.bin("sub", SS, @"c_dmp", B.bin("mul", SS, B.bin("mul", SS, wC, @"bprox"), @"c_cling"));
             NSString *dv = B.bin("add", S3, B.bin("mul", S3, spr, invMEff), grav3);
-            vC = B.clip(S3, B.bin("mul", S3, B.bin("mul", S3, B.bin("add", S3, vC, dv), clingDmp), @"invm"), "v_lo", "v_hi");
+            vC = B.clip(S3, B.bin("mul", S3, B.bin("mul", S3, B.bin("add", S3, vC, dv), clingDmp), isDyn), "v_lo", "v_hi");
             pC = B.clip(S3, B.bin("add", S3, pC, B.bin("mul", S3, vC, @"c_dt")), "p_lo", "p_hi");
         }
 
@@ -5198,7 +5217,8 @@ ANEKernel *physics_compile_wet_hair_3d(int segments, int numStrands, int neighbo
             pz = B.bin("add", SLS, pz, B.bin("mul", SLS, vz, @"c_dt"));
 
             NSString *spd = B.un("sqrt", SLS, B.bin("add", SLS, B.bin("add", SLS, B.bin("add", SLS, B.bin("mul", SLS, vx, vx), B.bin("mul", SLS, vy, vy)), B.bin("mul", SLS, vz, vz)), @"c_eps"));
-            NSString *shStep = B.bin("mul", SLS, B.bin("mul", SLS, B.un("relu", SLS, B.bin("sub", SLS, spd, @"c_vshk")), wet), @"c_shdr");
+            NSString *shRaw = B.bin("mul", SLS, B.bin("mul", SLS, B.un("relu", SLS, B.bin("sub", SLS, spd, @"c_vshk")), wet), @"c_shdr");
+            NSString *shStep = B.bin("minimum", SLS, shRaw, wet);
             shedAcc = B.bin("add", SLS, shedAcc, shStep);
             wet = B.un("relu", SLS, B.bin("sub", SLS, wet, shStep));
         }
@@ -5266,7 +5286,7 @@ ANEKernel *physics_compile_acoustic_diffraction_25d(int gridSize, int substeps, 
 
         MilSSA B(mil);
         NSString *openM = B.bin("sub", SS, @"c_one", @"wall");
-        NSString *dmpMap = B.bin("sub", SS, @"c_dmp", @"absb");
+        NSString *dmpMap = B.un("relu", SS, B.bin("sub", SS, @"c_dmp", @"absb"));
         NSString *pc = @"pc", *pp = @"pp", *env = @"env";
 
         for (int st = 0; st < steps; st++) {
@@ -5445,8 +5465,9 @@ ANEKernel *physics_compile_qtt_diffusion_128(int rank, int substeps, float alpha
         int N = 128;
         int steps = std::max(1, std::min(16, substeps));
         int nsN = std::max(0, std::min(8, nsIters));
+        float aSafe = std::max(0.0f, std::min(0.45f, alpha));
 
-        std::vector<float> diffW = {alpha, 1.0f - 2.0f * alpha, alpha};
+        std::vector<float> diffW = {aSafe, 1.0f - 2.0f * aSafe, aSafe};
         std::vector<float> diffB = {0.0f};
         std::vector<float> eye3((size_t)R * R, 0.0f);
         for (int i = 0; i < R; i++) eye3[(size_t)i * R + i] = 3.0f;

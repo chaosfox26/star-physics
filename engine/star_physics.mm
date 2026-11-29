@@ -2,6 +2,7 @@
 #import "ane_direct.h"
 #import "physics_mil_compiler.h"
 #import <stdlib.h>
+#import <stdio.h>
 #import <string.h>
 #import <math.h>
 #import <vector>
@@ -15,6 +16,7 @@ struct SPTiledWorld {
     float tileSpan;
     float halfWorldX;
     float halfWorldZ;
+    float parkY;
 };
 
 struct SPParticleStream {
@@ -77,10 +79,18 @@ SPKernel *sp_create_obb_3d(int num_boxes, float dt, float half_arena, float floo
 }
 
 SPKernel *sp_create_trimesh_capsule_3d(int num_bodies, const SPTriangle3D *tris, int num_tris, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size) {
+    if (num_tris > 0 && !tris) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Null triangle array with num_tris > 0");
+        return NULL;
+    }
     return as_sp(physics_compile_trimesh_capsule_world_3d(num_bodies, (const PhysicsTri3D *)tris, num_tris, dt, half_arena, floor_y, gravity, 3800.0f, 55.0f, 900.0f, 24.0f, 0.994f, 0.05f, err_buf, err_size));
 }
 
 SPKernel *sp_create_raycast_trimesh_3d(int num_rays, const SPTriangle3D *tris, int num_tris, char *err_buf, size_t err_size) {
+    if (num_tris > 0 && !tris) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Null triangle array with num_tris > 0");
+        return NULL;
+    }
     return as_sp(physics_compile_raycast_trimesh_3d(num_rays, (const PhysicsTri3D *)tris, num_tris, err_buf, err_size));
 }
 
@@ -93,6 +103,10 @@ SPKernel *sp_create_shape_sweeps_3d(int num_slots, char *err_buf, size_t err_siz
 }
 
 SPKernel *sp_create_joints_3d(int num_bodies, const SPJoint3D *joints, int num_joints, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size) {
+    if (num_joints > 0 && !joints) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Null joint array with num_joints > 0");
+        return NULL;
+    }
     return as_sp(physics_compile_joint_constraints_3d(num_bodies, (const PhysicsJoint3D *)joints, num_joints, dt, half_arena, floor_y, gravity, 800.0f, 16.0f, 480.0f, 0.992f, 0.06f, err_buf, err_size));
 }
 
@@ -201,6 +215,10 @@ SPKernel *sp_create_rigid_bodies_3d(int num_bodies, float dt, float half_arena, 
 }
 
 SPKernel *sp_create_particles_3d(int batch_tiles, int grid_h, int grid_w, int substeps, float dt, float half_arena, float floor_y, float gravity, const SPColliderSphere *obstacles, int num_obstacles, char *err_buf, size_t err_size) {
+    if (num_obstacles > 0 && !obstacles) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Null obstacle array with num_obstacles > 0");
+        return NULL;
+    }
     return as_sp(physics_compile_particles_massive_3d(batch_tiles, grid_h, grid_w, substeps, dt, half_arena, floor_y, gravity, 4.5f, 0.9f, 7.5f, 0.992f, (const PhysicsColliderSphere *)obstacles, num_obstacles, err_buf, err_size));
 }
 
@@ -237,19 +255,28 @@ SPKernel *sp_create_blast_2d(int size, int substeps, char *err_buf, size_t err_s
 }
 
 SPTiledWorld *sp_tiled_create(int grid_x, int grid_z, int bodies_per_tile, float tile_span, float dt, float floor_y, float gravity, char *err_buf, size_t err_size) {
-    int gx = grid_x < 1 ? 1 : grid_x;
-    int gz = grid_z < 1 ? 1 : grid_z;
+    if (grid_x < 1 || grid_z < 1 || bodies_per_tile < 1 || !isfinite(tile_span) || tile_span <= 0.0f || !isfinite(dt) || dt <= 0.0f) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid SPTiledWorld parameters");
+        return NULL;
+    }
+    if ((long long)grid_x * (long long)grid_z > 64 || bodies_per_tile > 4096) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "SPTiledWorld tile or body count out of range");
+        return NULL;
+    }
+    int gx = grid_x;
+    int gz = grid_z;
     int k = gx * gz;
     int b = ((bodies_per_tile + 31) / 32) * 32;
     if (b < 32) b = 32;
-    float halfArena = fmaxf(gx, gz) * tile_span * 0.5f;
+    float halfArena = fmaxf((float)gx, (float)gz) * tile_span * 0.5f;
+    float parkY = fminf(floor_y - 50.0f, -50.0f);
     ANEKernel *kern = physics_compile_spatial_tiled_3d(k, b, dt, halfArena, floor_y, gravity, 920.0f, 14.0f, 500.0f, 0.995f, 0.055f, err_buf, err_size);
     if (!kern) return NULL;
     __fp16 *p = ane_lock_state_fp16(kern, false);
     memset(p, 0, ane_state_elem_count(kern) * sizeof(__fp16));
     for (int t = 0; t < k; t++) {
         __fp16 *tp = p + (size_t)t * 8 * b;
-        for (int i = 0; i < b; i++) tp[1 * b + i] = (__fp16)-50.0f;
+        for (int i = 0; i < b; i++) tp[1 * b + i] = (__fp16)parkY;
     }
     ane_unlock_state_fp16(kern, false);
 
@@ -262,6 +289,7 @@ SPTiledWorld *sp_tiled_create(int grid_x, int grid_z, int bodies_per_tile, float
     w->tileSpan = tile_span;
     w->halfWorldX = gx * tile_span * 0.5f;
     w->halfWorldZ = gz * tile_span * 0.5f;
+    w->parkY = parkY;
     return w;
 }
 
@@ -312,6 +340,7 @@ double sp_tiled_step(SPTiledWorld *w, int *out_migrated, char *err_buf, size_t e
             if (rad <= 0.001f || invM <= 0.001f) continue;
             float x = (float)tp[0 * b + i];
             float z = (float)tp[2 * b + i];
+            if (!isfinite(x) || !isfinite(z)) continue;
             int gx = (int)floorf((x + w->halfWorldX) / w->tileSpan);
             int gz = (int)floorf((z + w->halfWorldZ) / w->tileSpan);
             if (gx < 0) gx = 0; else if (gx >= w->gridX) gx = w->gridX - 1;
@@ -323,7 +352,9 @@ double sp_tiled_step(SPTiledWorld *w, int *out_migrated, char *err_buf, size_t e
             for (int j = 0; j < b; j++) {
                 if ((float)dp[6 * b + j] <= 0.001f) {
                     for (int c = 0; c < 8; c++) dp[c * b + j] = tp[c * b + i];
-                    tp[1 * b + i] = (__fp16)-50.0f;
+                    tp[0 * b + i] = (__fp16)0.0f;
+                    tp[1 * b + i] = (__fp16)w->parkY;
+                    tp[2 * b + i] = (__fp16)0.0f;
                     tp[3 * b + i] = (__fp16)0.0f; tp[4 * b + i] = (__fp16)0.0f; tp[5 * b + i] = (__fp16)0.0f;
                     tp[6 * b + i] = (__fp16)0.0f; tp[7 * b + i] = (__fp16)0.0f;
                     moved++;
@@ -340,15 +371,19 @@ double sp_tiled_step(SPTiledWorld *w, int *out_migrated, char *err_buf, size_t e
 SPKernel *sp_tiled_kernel(SPTiledWorld *w) { return w ? as_sp(w->kernel) : NULL; }
 
 SPParticleStream *sp_particle_stream_create(int num_chunks, int batch_tiles, int grid_h, int grid_w, int substeps, float dt, float half_arena, float floor_y, float gravity, const SPColliderSphere *obstacles, int num_obstacles, char *err_buf, size_t err_size) {
-    int nc = num_chunks < 1 ? 1 : num_chunks;
+    if (num_chunks < 1 || batch_tiles < 1 || grid_h < 1 || grid_w < 1 || (num_obstacles > 0 && !obstacles)) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid SPParticleStream parameters");
+        return NULL;
+    }
     SPParticleStream *ps = new SPParticleStream();
-    ps->particlesPerChunk = (size_t)(batch_tiles < 1 ? 1 : batch_tiles) * (size_t)grid_h * (size_t)grid_w;
-    for (int i = 0; i < nc; i++) {
+    ps->particlesPerChunk = 0;
+    for (int i = 0; i < num_chunks; i++) {
         ANEKernel *k = physics_compile_particles_massive_3d(batch_tiles, grid_h, grid_w, substeps, dt, half_arena, floor_y, gravity, 4.5f, 0.9f, 7.5f, 0.992f, (const PhysicsColliderSphere *)obstacles, num_obstacles, err_buf, err_size);
         if (!k) {
             sp_particle_stream_destroy(ps);
             return NULL;
         }
+        if (i == 0) ps->particlesPerChunk = ane_state_elem_count(k) / 6;
         ps->chunks.push_back(k);
     }
     return ps;
@@ -361,14 +396,20 @@ void sp_particle_stream_destroy(SPParticleStream *ps) {
 }
 
 double sp_particle_stream_step(SPParticleStream *ps, char *err_buf, size_t err_size) {
-    if (!ps || ps->chunks.empty()) return -1.0;
+    if (!ps || ps->chunks.empty()) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid SPParticleStream");
+        return -1.0;
+    }
     double totalUs = 0.0;
     size_t n = ps->chunks.size();
     for (size_t i = 0; i < n; i += 2) {
         if (i + 1 < n) {
             double u0 = 0.0, u1 = 0.0;
             double w = ane_step_dual(ps->chunks[i], ps->chunks[i + 1], &u0, &u1);
-            if (w < 0.0) return w;
+            if (w < 0.0) {
+                if (err_buf && err_size) snprintf(err_buf, err_size, "Dual-ANE particle chunk evaluation failed");
+                return w;
+            }
             totalUs += w;
         } else {
             double u = ane_step(ps->chunks[i], err_buf, err_size);
@@ -535,12 +576,24 @@ static ANEKernel *compile_bus_module(const SPSceneManifest &m, SPModuleKind mod,
 }
 
 SPWorldBus *sp_bus_create(const SPSceneManifest *manifest, char *err_buf, size_t err_size) {
-    if (!ane_init_runtime()) return NULL;
+    if (!ane_init_runtime()) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "AppleNeuralEngine.framework unavailable");
+        return NULL;
+    }
     SPWorldBus *bus = new SPWorldBus();
     memset(bus->kernels, 0, sizeof(bus->kernels));
+    memset(bus->cmdRing, 0, sizeof(bus->cmdRing));
     bus->manifest = manifest ? *manifest : sp_scene_manifest_default(0);
+    if (!isfinite(bus->manifest.dt) || bus->manifest.dt <= 0.0f) bus->manifest.dt = 1.0f / 120.0f;
     bus->cmdRingIdx = 0;
-    for (int r = 0; r < 8; r++) bus->cmdRing[r] = ane_create_cmd_surface(32);
+    for (int r = 0; r < 8; r++) {
+        bus->cmdRing[r] = ane_create_cmd_surface(32);
+        if (!bus->cmdRing[r]) {
+            sp_bus_destroy(bus);
+            if (err_buf && err_size) snprintf(err_buf, err_size, "Failed to allocate SPWorldBus command surface");
+            return NULL;
+        }
+    }
     ANEHardwareInfo hw = ane_query_hardware_info();
     bus->numANEs = hw.numANEs > 0 ? hw.numANEs : 1;
 
@@ -623,18 +676,30 @@ bool sp_bus_step_async_metal(
     void *gpu_done_ev, uint64_t gpu_wait_val,
     char *err_buf, size_t err_size
 ) {
-    if (!bus) return false;
+    if (!bus) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Null SPWorldBus");
+        return false;
+    }
     ANEKernel *k0 = (mod_ane0 >= 0 && mod_ane0 < SP_MOD_COUNT) ? bus->kernels[mod_ane0] : NULL;
     ANEKernel *k1 = (mod_ane1 >= 0 && mod_ane1 < SP_MOD_COUNT) ? bus->kernels[mod_ane1] : NULL;
-    bool ok = true;
-    if (k0 && steps0 > 0 && ev0 && seq0) {
-        ok = ane_step_async_chain_multi(k0, steps0, ev0, seq0, gpu_done_ev, gpu_wait_val, err_buf, err_size);
-        if (!ok) return false;
+    if (steps0 > 0 && (!k0 || !ev0 || !seq0)) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Lane 0 module unloaded or missing event/sequence");
+        return false;
     }
-    if (k1 && steps1 > 0 && ev1 && seq1) {
-        void *depEv = (bus->numANEs < 2 && k0 && ev0 && seq0) ? ev0 : gpu_done_ev;
-        uint64_t depVal = (bus->numANEs < 2 && k0 && ev0 && seq0) ? *seq0 : gpu_wait_val;
-        ok = ane_step_async_chain_multi(k1, steps1, ev1, seq1, depEv, depVal, err_buf, err_size);
+    if (steps1 > 0 && (!k1 || !ev1 || !seq1)) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Lane 1 module unloaded or missing event/sequence");
+        return false;
     }
-    return ok;
+    bool ran0 = false;
+    if (steps0 > 0) {
+        if (!ane_step_async_chain_multi(k0, steps0, ev0, seq0, gpu_done_ev, gpu_wait_val, err_buf, err_size)) return false;
+        ran0 = true;
+    }
+    if (steps1 > 0) {
+        bool chainAfter0 = ran0 && (bus->numANEs < 2 || k0 == k1);
+        void *depEv = chainAfter0 ? ev0 : gpu_done_ev;
+        uint64_t depVal = chainAfter0 ? *seq0 : gpu_wait_val;
+        if (!ane_step_async_chain_multi(k1, steps1, ev1, seq1, depEv, depVal, err_buf, err_size)) return false;
+    }
+    return true;
 }

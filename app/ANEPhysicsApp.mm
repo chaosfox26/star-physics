@@ -951,8 +951,8 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     _psoWave     = makePSO(@"fsQuadVS",       @"waveFS",         NO,  NO);
     _psoShrap2D  = makePSO(@"shrapnel2DVS",   @"shrapnel2DFS",   NO,  YES);
     _psoCloth    = makePSO(@"clothVS",        @"clothFS",        NO,  NO);
-    if (!_psoFloor3D || !_psoBody3D || !_psoOBB3D || !_psoTriMesh3D || !_psoCapsule3D || !_psoTiled4096 || !_psoVehicle3D || !_psoNSDFBody || !_psoLaser3D || !_psoXPBDGirder || !_psoJointLink || !_psoRagBone || !_psoPart262k || !_psoHair512 || !_psoNBody || !_psoSoftBody || !_psoFluid) {
-        snprintf(errBuf, errSize, "PSO creation failed: %s", err.localizedDescription.UTF8String); return NO;
+    if (!_psoFloor3D || !_psoBody3D || !_psoOBB3D || !_psoTriMesh3D || !_psoCapsule3D || !_psoTiled4096 || !_psoVehicle3D || !_psoNSDFBody || !_psoLaser3D || !_psoXPBDGirder || !_psoJointLink || !_psoRagBone || !_psoPart262k || !_psoHair512 || !_psoNBody || !_psoSoftBody || !_psoFluid || !_psoBlast || !_psoWave || !_psoShrap2D || !_psoCloth) {
+        snprintf(errBuf, errSize, "PSO creation failed: %s", err ? err.localizedDescription.UTF8String : "unknown"); return NO;
     }
 
     MTLDepthStencilDescriptor *dsd = [MTLDepthStencilDescriptor new];
@@ -1199,12 +1199,13 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
             }
             void (^cb)(void) = self->_pendingPostLoad[mi];
             self->_pendingPostLoad[mi] = nil;
-            if (cb && [self isModeLoaded:m]) cb();
+            if (cb && self->_mode == m && [self isModeLoaded:m]) cb();
         });
     });
 }
 
 - (void)switchToMode:(SimMode)m then:(void (^)(void))postAction {
+    [self flushAsyncLanesForEdit];
     _mode = m;
     [self loadModeAsync:m then:postAction];
 }
@@ -1214,10 +1215,11 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)flushAsyncLanesForEdit {
-    if (_evSeq0 == 0 && _evSeq1 == 0) return;
+    if (_evSeq0 == 0 && _evSeq1 == 0 && _gpuDoneSeq == 0) return;
     id<MTLCommandBuffer> cb = [_cmdQ commandBuffer];
     if (_evSeq0 > 0) [cb encodeWaitForEvent:_evLane0 value:_evSeq0];
     if (_evSeq1 > 0) [cb encodeWaitForEvent:_evLane1 value:_evSeq1];
+    if (_gpuDoneSeq > 0) [cb encodeWaitForEvent:_evGpuDone value:_gpuDoneSeq];
     [cb commit];
     [cb waitUntilCompleted];
 }
@@ -1228,12 +1230,16 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     if (_powerPollTimer) { dispatch_source_cancel(_powerPollTimer); _powerPollTimer = nil; }
     if (_compileQ) dispatch_sync(_compileQ, ^{});
     for (int i = 0; i < 17; i++) _pendingPostLoad[i] = nil;
+    _zcOBB = {}; _zcTriCap = {}; _zcTiled = {}; _zcGame = {}; _zcCity = {}; _zcBlast = {};
+    _zcPart = {}; _zcHair = {}; _zcRag = {}; _zcNBody = {}; _zcFluid = {}; _zcSoft = {};
+    _zcCloth = {}; _zcWave = {}; _zcShrap = {}; _zcVeh = {}; _zcJoint = {}; _zcNSDF = {}; _zcXPBD = {};
     ANEKernel *ks[] = {_obbK, _triCapK, _rayTriK, _tiled4096K, _gameK, _rayK, _cityK, _blastK, _part262kK, _hair512K, _ragdollK, _nbodyK, _fluidK, _softBodyK, _clothK, _waveK, _shrap2DK, _vehK, _jointK, _nsdfK, _xpbdK};
     for (auto *k : ks) if (k) ane_destroy_kernel(k);
     _obbK=_triCapK=_rayTriK=_tiled4096K=_gameK=_rayK=_cityK=_blastK=_part262kK=_hair512K=_ragdollK=_nbodyK=_fluidK=_softBodyK=_clothK=_waveK=_shrap2DK=_vehK=_jointK=_nsdfK=_xpbdK=NULL;
 }
 
 - (void)resetOBBScene:(int)preset {
+    [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_obbK, false);
     memset(p, 0, ane_state_elem_count(_obbK) * sizeof(__fp16));
     BodyMeta3D *meta = (BodyMeta3D *)_obbMetaBuf.contents;
@@ -1302,6 +1308,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)fireOBBCubeAt:(NSPoint)pt {
+    [self flushAsyncLanesForEdit];
     NSRect b = self.bounds;
     float ndcX = (float)(pt.x / b.size.width) * 2.0f - 1.0f, ndcY = (float)(pt.y / b.size.height) * 2.0f - 1.0f;
     float aspect = (float)(b.size.width / fmax(1.0, b.size.height));
@@ -1328,6 +1335,8 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)resetTriMeshCapsuleScene {
+    [self flushAsyncLanesForEdit];
+    _gameLaserCount = 0;
     __fp16 *p = ane_lock_state_fp16(_triCapK, false);
     memset(p, 0, ane_state_elem_count(_triCapK) * sizeof(__fp16));
     for (int i = 0; i < CAP_N; i++) p[1*CAP_N+i] = (__fp16)-50.0f;
@@ -1344,7 +1353,8 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)resetTiled4096Scene {
-    [self clearBlastFloor];
+    [self flushAsyncLanesForEdit];
+    if (_mode == MODE_TILED_4096) [self clearBlastFloor];
     __fp16 *p = ane_lock_state_fp16(_tiled4096K, false);
     memset(p, 0, ane_state_elem_count(_tiled4096K) * sizeof(__fp16));
     for (int t = 0; t < TILE_K; t++) {
@@ -1365,6 +1375,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)nukeTiled4096 {
+    [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_tiled4096K, false);
     for (int t = 0; t < TILE_K; t++) {
         __fp16 *tp = p + (size_t)t * 8 * TILE_B;
@@ -1435,23 +1446,35 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 
     ane_unlock_state_fp16(_gameK, false);
     _gameScore = 0; _gameEnemiesLeft = 16; _gameEnemiesSeeingPlayer = 0;
-    _gameNextBulletSlot = 140; _gamePlayerGrounded = 0.0f; _gameAimHitDist = 100.0f;
+    _gameNextBulletSlot = 140; _gamePlayerGrounded = 0.0f; _gameAimHitDist = 100.0f; _gameLaserCount = 0;
 }
 
 - (void)firePlayableWeapon {
+    [self flushAsyncLanesForEdit];
     __fp16 *gp = ane_lock_state_fp16(_gameK, false);
     BodyMeta3D *meta = (BodyMeta3D *)_gameMetaBuf.contents;
     simd_float3 pPos = {(float)gp[0], (float)gp[GAME_N], (float)gp[2*GAME_N]};
 
     const __fp16 *rp = ane_lock_state_fp16(_rayK, true);
-    for (int i = 32; i < 136; i++) {
-        if ((float)rp[2*GAME_N + i] > 0.5f && (float)gp[6*GAME_N + i] > 0.01f) {
-            float hp = fmaxf(0.0f, (float)gp[8*GAME_N + i] - 0.60f);
-            gp[8*GAME_N + i] = (__fp16)hp;
-            gp[3*GAME_N + i] = (__fp16)clampf((float)gp[3*GAME_N + i] + _gameAimDir.x * 7.5f, -15.0f, 15.0f);
-            gp[4*GAME_N + i] = (__fp16)clampf((float)gp[4*GAME_N + i] + 3.5f, -15.0f, 15.0f);
-            gp[5*GAME_N + i] = (__fp16)clampf((float)gp[5*GAME_N + i] + _gameAimDir.z * 7.5f, -15.0f, 15.0f);
-            meta[i].glow = 1.4f;
+    if ((float)rp[1*GAME_N + 0] > 0.5f) {
+        simd_float3 hitPt = {(float)rp[3*GAME_N + 0], (float)rp[4*GAME_N + 0], (float)rp[5*GAME_N + 0]};
+        int bestIdx = -1;
+        float bestD2 = 1e9f;
+        for (int i = 32; i < 136; i++) {
+            float rad = (float)gp[6*GAME_N + i];
+            if (rad <= 0.01f) continue;
+            simd_float3 c = {(float)gp[0*GAME_N + i], (float)gp[1*GAME_N + i], (float)gp[2*GAME_N + i]};
+            float d2 = simd_length_squared(c - hitPt);
+            float tol = rad + 0.25f;
+            if (d2 <= tol * tol && d2 < bestD2) { bestD2 = d2; bestIdx = i; }
+        }
+        if (bestIdx >= 0) {
+            float hp = fmaxf(0.0f, (float)gp[8*GAME_N + bestIdx] - 0.60f);
+            gp[8*GAME_N + bestIdx] = (__fp16)hp;
+            gp[3*GAME_N + bestIdx] = (__fp16)clampf((float)gp[3*GAME_N + bestIdx] + _gameAimDir.x * 7.5f, -15.0f, 15.0f);
+            gp[4*GAME_N + bestIdx] = (__fp16)clampf((float)gp[4*GAME_N + bestIdx] + 3.5f, -15.0f, 15.0f);
+            gp[5*GAME_N + bestIdx] = (__fp16)clampf((float)gp[5*GAME_N + bestIdx] + _gameAimDir.z * 7.5f, -15.0f, 15.0f);
+            meta[bestIdx].glow = 1.4f;
         }
     }
     ane_unlock_state_fp16(_rayK, true);
@@ -1469,12 +1492,16 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)clearBlastFloor {
+    if (!_blastK) return;
+    [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_blastK, false);
     memset(p, 0, ane_state_elem_count(_blastK) * sizeof(__fp16));
     ane_unlock_state_fp16(_blastK, false);
 }
 
 - (void)injectFloorBlastAtX:(float)wx z:(float)wz halfArena:(float)ha power:(float)power radius:(int)rad {
+    if (!_blastK) return;
+    [self flushAsyncLanesForEdit];
     int gx = (int)clampf(((wx + ha) / (2.0f * ha)) * WS, 4, WS - 5);
     int gy = (int)clampf(((wz + ha) / (2.0f * ha)) * WS, 4, WS - 5);
     __fp16 *p = ane_lock_state_fp16(_blastK, false);
@@ -1680,13 +1707,18 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)toggleGravityMode {
-    [self ensureModeLoaded:MODE_CITY_1024];
     _zeroGravity = !_zeroGravity;
     _cityCmd[0] = _zeroGravity ? 0.0f : -9.8f;
-    if (_cityK) ane_write_cmd_f32(_cityK, _cityCmd, 16);
+    if (_cityK) {
+        [self flushAsyncLanesForEdit];
+        ane_write_cmd_f32(_cityK, _cityCmd, 16);
+    } else {
+        [self loadModeAsync:MODE_CITY_1024 then:nil];
+    }
 }
 
 - (void)resetVFX262kAndHair {
+    [self flushAsyncLanesForEdit];
     __fp16 *pp = ane_lock_state_fp16(_part262kK, false);
     const size_t plane = (size_t)PART_S * PART_S;
     for (int b = 0; b < PART_BATCH; b++) {
@@ -1718,7 +1750,8 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)resetRagdolls3D {
-    [self clearBlastFloor];
+    [self flushAsyncLanesForEdit];
+    if (_mode == MODE_RAGDOLLS_3D) [self clearBlastFloor];
     __fp16 *p = ane_lock_state_fp16(_ragdollK, false);
     BodyMeta3D *meta = (BodyMeta3D *)_ragMetaBuf.contents;
     const simd_float3 offs[8] = {
@@ -1745,6 +1778,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)resetNBodyGalaxies {
+    [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_nbodyK, false);
     memset(p, 0, ane_state_elem_count(_nbodyK) * sizeof(__fp16));
     for (int g = 0; g < 2; g++) {
@@ -1771,6 +1805,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)resetFluidJets {
+    [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_fluidK, false);
     memset(p, 0, ane_state_elem_count(_fluidK) * sizeof(__fp16));
     for (int dy = -12; dy <= 12; dy++) for (int dx = -12; dx <= 12; dx++) {
@@ -1785,6 +1820,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)dropSoftBodyJelly {
+    [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_softBodyK, false);
     memset(p, 0, ane_state_elem_count(_softBodyK) * sizeof(__fp16));
     for (int z = 0; z < 8; z++) for (int y = 0; y < 8; y++) for (int x = 0; x < 32; x++) {
@@ -1797,6 +1833,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)resetCloth:(BOOL)pinned {
+    [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_clothK, false);
     memset(p, 0, ane_state_elem_count(_clothK) * sizeof(__fp16));
     for (int y = 0; y < CN; y++) for (int x = 0; x < CN; x++) {
@@ -1808,6 +1845,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)applyWavePreset {
+    [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_waveK, false);
     memset(p, 0, ane_state_elem_count(_waveK) * sizeof(__fp16));
     for (int y = 0; y < WS; y++) for (int x = 0; x < WS; x++) {
@@ -1822,20 +1860,23 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)load2DBlastPreset {
-    __fp16 *p = ane_lock_state_fp16(_blastK, false);
-    memset(p, 0, ane_state_elem_count(_blastK) * sizeof(__fp16));
-    __fp16 *hp = p + 2 * WS * WS;
-    for (int i = 0; i < WS; i++) for (int t = 0; t < 3; t++) {
-        hp[t*WS+i] = (__fp16)10.0f; hp[(WS-1-t)*WS+i] = (__fp16)10.0f;
-        hp[i*WS+t] = (__fp16)10.0f; hp[i*WS+(WS-1-t)] = (__fp16)10.0f;
+    [self flushAsyncLanesForEdit];
+    if (_mode == MODE_BLAST_2D && _blastK) {
+        __fp16 *p = ane_lock_state_fp16(_blastK, false);
+        memset(p, 0, ane_state_elem_count(_blastK) * sizeof(__fp16));
+        __fp16 *hp = p + 2 * WS * WS;
+        for (int i = 0; i < WS; i++) for (int t = 0; t < 3; t++) {
+            hp[t*WS+i] = (__fp16)10.0f; hp[(WS-1-t)*WS+i] = (__fp16)10.0f;
+            hp[i*WS+t] = (__fp16)10.0f; hp[i*WS+(WS-1-t)] = (__fp16)10.0f;
+        }
+        auto rect = [&](int x0, int y0, int x1, int y1, float s) {
+            for (int y = std::max(3,y0); y <= std::min(WS-4,y1); y++)
+                for (int x = std::max(3,x0); x <= std::min(WS-4,x1); x++) hp[y*WS+x] = (__fp16)s;
+        };
+        rect(30,212,226,232,2.1f); rect(46,108,58,212,1.25f); rect(198,108,210,212,1.25f);
+        rect(86,134,96,212,1.15f); rect(160,134,170,212,1.15f); rect(82,130,174,140,1.20f); rect(118,66,138,130,1.45f);
+        ane_unlock_state_fp16(_blastK, false);
     }
-    auto rect = [&](int x0, int y0, int x1, int y1, float s) {
-        for (int y = std::max(3,y0); y <= std::min(WS-4,y1); y++)
-            for (int x = std::max(3,x0); x <= std::min(WS-4,x1); x++) hp[y*WS+x] = (__fp16)s;
-    };
-    rect(30,212,226,232,2.1f); rect(46,108,58,212,1.25f); rect(198,108,210,212,1.25f);
-    rect(86,134,96,212,1.15f); rect(160,134,170,212,1.15f); rect(82,130,174,140,1.20f); rect(118,66,138,130,1.45f);
-    ane_unlock_state_fp16(_blastK, false);
     __fp16 *rp = ane_lock_state_fp16(_shrap2DK, false);
     float *gl = (float *)_glow2DBuf.contents;
     for (int i = 0; i < SHRAP_N; i++) {
@@ -1847,6 +1888,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 
 - (void)resetVehiclesScene {
     if (!_vehK) return;
+    [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_vehK, false);
     memset(p, 0, ane_state_elem_count(_vehK) * sizeof(__fp16));
     for (int i = 0; i < VEH_N; i++) {
@@ -1865,6 +1907,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 
 - (void)resetJointBridgeScene {
     if (!_jointK) return;
+    [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_jointK, false);
     memset(p, 0, ane_state_elem_count(_jointK) * sizeof(__fp16));
     BodyMeta3D *meta = (BodyMeta3D *)_jointMetaBuf.contents;
@@ -1955,6 +1998,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
             }
         }
     }
+    int beamCount = 0;
     auto addBeam = [&](int a, int b) {
         float dx = (float)p[0*XPBD_N+a] - (float)p[0*XPBD_N+b];
         float dy = (float)p[1*XPBD_N+a] - (float)p[1*XPBD_N+b];
@@ -1962,6 +2006,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
         float d = sqrtf(dx*dx + dy*dy + dz*dz);
         p[(10 + a)*XPBD_N + b] = (__fp16)d;
         p[(10 + b)*XPBD_N + a] = (__fp16)d;
+        beamCount++;
     };
     const int ring[4][2] = {{0,1},{1,3},{3,2},{2,0}};
     for (int t = 0; t < 2; t++) {
@@ -1982,8 +2027,9 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     addBeam(nodeIdx(0, 3, 1), nodeIdx(1, 4, 0));
     addBeam(nodeIdx(0, 4, 1), nodeIdx(1, 3, 0));
     ane_unlock_state_fp16(_xpbdK, false);
+    _xpbdIntactBonds = beamCount;
     _xpbdSnappedBonds = 0;
-    [self clearBlastFloor];
+    if (_mode == MODE_XPBD_DESTR) [self clearBlastFloor];
 }
 
 - (void)detonateXPBDTower:(float)bx z:(float)bz {
@@ -2530,7 +2576,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
                 [enc setFragmentBytes:&su length:sizeof(su) atIndex:3];
                 [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:_boulderVertCount instanceCount:NSDF_N];
             } else if (_mode == MODE_XPBD_DESTR) {
-                Scene3DUniforms su = {vp, camPos, -2.5f, 6.0f, timeSec, XPBD_N, 0};
+                Scene3DUniforms su = {vp, camPos, -2.5f, 6.0f, timeSec, XPBD_N, WS};
                 id<MTLBuffer> xBuf = _zcXPBD.current(_xpbdK);
                 [enc setRenderPipelineState:_psoFloor3D];
                 [enc setVertexBytes:&su length:sizeof(su) atIndex:0];
@@ -2639,6 +2685,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 
 - (void)apply2DPointer:(NSPoint)pt prev:(NSPoint)prev isRight:(BOOL)isRight {
     if (![self isModeLoaded:_mode]) return;
+    [self flushAsyncLanesForEdit];
     NSRect b = self.bounds;
     float nx = clampf((float)(pt.x / b.size.width), 0.0f, 0.999f);
     float ny = clampf((float)(1.0 - pt.y / b.size.height), 0.0f, 0.999f);
@@ -2758,6 +2805,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     else if (_mode == MODE_CITY_1024) [self fireCityCannonballAt:_dragPt];
     else if (_mode == MODE_RAGDOLLS_3D) [self triggerCityMegaNuke];
     else if (_mode == MODE_SOFTBODY_3D) {
+        [self flushAsyncLanesForEdit];
         __fp16 *p = ane_lock_state_fp16(_softBodyK, false);
         for (int z = 0; z < 8; z++) for (int y = 0; y < 8; y++) for (int x = 0; x < 32; x++) {
             int c = y*32 + x;
@@ -2766,6 +2814,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
         }
         ane_unlock_state_fp16(_softBodyK, false);
     } else if (_mode == MODE_VFX_262K) {
+        [self flushAsyncLanesForEdit];
         __fp16 *hp = ane_lock_state_fp16(_hair512K, false);
         const int stride = HAIR_S * HAIR_L;
         for (int y = 1; y < HAIR_L; y++) for (int x = 0; x < HAIR_S; x++) {
@@ -2916,15 +2965,19 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
                                 hw.architecture, hw.numANEs, hw.numANECores]
                          frame:NSMakeRect(16, 824, 960, 22) size:11.5 bold:YES
                          color:[NSColor colorWithRed:0.42 green:0.96 blue:0.86 alpha:1.0]];
+    _hwLabel.autoresizingMask = NSViewMinYMargin | NSViewMaxXMargin;
     [root addSubview:_hwLabel];
 
     _ane0Badge = [self makeLabel:@"ANE 0 (H11ANE): IDLE" frame:NSMakeRect(995, 824, 205, 22) size:12 bold:YES color:[NSColor grayColor]];
     _ane1Badge = [self makeLabel:@"ANE 1 (H11ANE1): IDLE" frame:NSMakeRect(1210, 824, 220, 22) size:12 bold:YES color:[NSColor grayColor]];
+    _ane0Badge.autoresizingMask = NSViewMinYMargin | NSViewMinXMargin;
+    _ane1Badge.autoresizingMask = NSViewMinYMargin | NSViewMinXMargin;
     [root addSubview:_ane0Badge]; [root addSubview:_ane1Badge];
 
     _telemetryLabel = [self makeLabel:@"Initializing Star Physics Direct-to-Silicon ANE Engine (Lazy On-Demand Loading)..."
                                 frame:NSMakeRect(16, 796, 1408, 20) size:11.5 bold:NO
                                 color:[NSColor colorWithRed:0.82 green:0.88 blue:0.96 alpha:1.0]];
+    _telemetryLabel.autoresizingMask = NSViewMinYMargin | NSViewWidthSizable;
     [root addSubview:_telemetryLabel];
 
     _modeSeg = [NSSegmentedControl segmentedControlWithLabels:@[
@@ -2932,6 +2985,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
         @"8.Fluid", @"9.Jelly", @"10.Cloth", @"11.Wave", @"12.Blast", @"13.Cars", @"14.Bridge", @"15.Neural", @"16.Demolish"
     ] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(modeChanged:)];
     _modeSeg.frame = NSMakeRect(16, 760, 1408, 28);
+    _modeSeg.autoresizingMask = NSViewMinYMargin | NSViewWidthSizable;
     _modeSeg.selectedSegment = 0;
     [root addSubview:_modeSeg];
 

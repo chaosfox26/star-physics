@@ -1,0 +1,241 @@
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import "../include/star_physics.h"
+#import "../engine/ane_direct.h"
+#import "../engine/physics_mil_compiler.h"
+#import <stdio.h>
+#import <math.h>
+#import <string.h>
+
+int main() {
+    @autoreleasepool {
+        if (!sp_init()) { printf("SETUP FAIL: ANE runtime unavailable\n"); return 2; }
+        int fails = 0;
+        char err[256] = {0};
+
+        printf("=== CODE TESTER REPRODUCTION & REGRESSION SUITE ===\n");
+
+        {
+            double u0 = 0.0, u1 = 0.0;
+            double w = sp_step_dual(NULL, NULL, &u0, &u1);
+            if (w >= 0.0) {
+                printf("FAIL [BUG-01]: sp_step_dual(NULL, NULL) returned %.3f (expected < 0.0)\n", w);
+                fails++;
+            } else {
+                printf("PASS [BUG-01]: sp_step_dual(NULL, NULL) cleanly returned %.1f\n", w);
+            }
+        }
+
+        {
+            SPKernel *k = sp_create_koopman_phnn_coupler(32, 1, 1.0f / 60.0f, err, sizeof(err));
+            if (k) {
+                float full[16] = {0};
+                full[10] = 7.5f;
+                for (int i = 0; i < 8; i++) ane_write_cmd_f32((ANEKernel *)k, full, 16);
+                float small[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+                ane_write_cmd_f32((ANEKernel *)k, small, 4);
+                SPKernel *k2 = sp_create_rigid_bodies_cmd_3d(32, 1.0f / 60.0f, 5.0f, -2.5f, err, sizeof(err));
+                sp_destroy_kernel(k2);
+                sp_destroy_kernel(k);
+            }
+            void *s = ane_create_cmd_surface(32);
+            if (s) {
+                float vals[16] = {0};
+                vals[0] = 3.0f; vals[15] = 9.0f;
+                ane_write_cmd_surface_f32(s, vals, 16);
+                ane_release_cmd_surface(s);
+            }
+            printf("INFO [BUG-02]: cmd surface lifecycle sanity ran\n");
+        }
+
+        {
+            SPParticleStream *ps = sp_particle_stream_create(1, 1, -1, 64, 1, 1.0f/120.0f, 5.0f, -2.5f, 9.8f, NULL, 0, err, sizeof(err));
+            if (ps) {
+                size_t cnt = sp_particle_stream_total_count(ps);
+                printf("FAIL [BUG-04]: sp_particle_stream_create(grid_h=-1) succeeded with total_count=%zu (wraparound!)\n", cnt);
+                sp_particle_stream_destroy(ps);
+                fails++;
+            } else {
+                printf("PASS [BUG-04]: sp_particle_stream_create(grid_h=-1) cleanly rejected\n");
+            }
+        }
+
+        {
+            SPSceneManifest man = sp_scene_manifest_default(1u << SP_MOD_WET_BODY_FILM);
+            SPWorldBus *bus = sp_bus_create(&man, err, sizeof(err));
+            if (bus) {
+                id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+                id<MTLSharedEvent> ev0 = [dev newSharedEvent];
+                uint64_t s0 = 0;
+                bool okUnloaded = sp_bus_step_async_metal(bus, SP_MOD_WET_CLOTH, 1, (__bridge void *)ev0, &s0,
+                                                          SP_MOD_COUNT, 0, NULL, NULL, NULL, 0, err, sizeof(err));
+                if (okUnloaded) {
+                    printf("FAIL [BUG-05]: sp_bus_step_async_metal returned true for UNLOADED module!\n");
+                    fails++;
+                } else {
+                    printf("PASS [BUG-05]: sp_bus_step_async_metal rejected unloaded module cleanly\n");
+                }
+                sp_bus_destroy(bus);
+            }
+        }
+
+        {
+            SPTiledWorld *tw = sp_tiled_create(2, 2, 32, 0.0f, 1.0f/120.0f, -2.5f, 9.8f, err, sizeof(err));
+            if (tw) {
+                printf("FAIL [BUG-06]: sp_tiled_create(tile_span=0.0f) succeeded (div-by-zero hazard)!\n");
+                sp_tiled_destroy(tw);
+                fails++;
+            } else {
+                printf("PASS [BUG-06]: sp_tiled_create(tile_span=0.0f) cleanly rejected\n");
+            }
+        }
+
+        {
+            SPKernel *kCCD = sp_create_ccd_bullets_3d(64, 1.0f / 60.0f, 0.5f, err, sizeof(err));
+            if (kCCD) {
+                __fp16 *p = (__fp16 *)sp_lock_state_fp16(kCCD, false);
+                memset(p, 0, sp_state_elem_count(kCCD) * sizeof(__fp16));
+                const int N = 64;
+                p[0 * N + 0] = (__fp16)0.0f;
+                p[1 * N + 0] = (__fp16)2.0f;
+                p[3 * N + 0] = (__fp16)20.0f;
+                p[4 * N + 0] = (__fp16)0.0f;
+                p[6 * N + 0] = (__fp16)1.0f;
+                p[8 * N + 1] = (__fp16)0.0f;
+                p[9 * N + 1] = (__fp16)-20.0f;
+                p[11 * N + 1] = (__fp16)1.0f;
+                p[12 * N + 1] = (__fp16)1.0f;
+                p[13 * N + 1] = (__fp16)1.0f;
+                sp_unlock_state_fp16(kCCD, false);
+                sp_step(kCCD, err, sizeof(err));
+                const __fp16 *r = (const __fp16 *)sp_lock_state_fp16(kCCD, true);
+                float px = (float)r[0 * N + 0], py = (float)r[1 * N + 0];
+                sp_unlock_state_fp16(kCCD, true);
+                sp_destroy_kernel(kCCD);
+                if (!isfinite(px) || !isfinite(py)) {
+                    printf("FAIL [BUG-07]: ccd_bullets_3d produced NaN/Inf (px=%.3f py=%.3f) on horizontal bullet + distant wall!\n", px, py);
+                    fails++;
+                } else {
+                    printf("PASS [BUG-07]: ccd_bullets_3d finite (px=%.3f py=%.3f) with distant wall\n", px, py);
+                }
+            }
+        }
+
+        {
+            ANEKernel *kNB = physics_compile_nbody_gravity_3d(64, 1.0f / 60.0f, 1.0f, 0.0004f, 0.999f, err, sizeof(err));
+            if (kNB) {
+                __fp16 *p = ane_lock_state_fp16(kNB, false);
+                memset(p, 0, ane_state_elem_count(kNB) * sizeof(__fp16));
+                const int N = 64;
+                p[0 * N + 0] = (__fp16)-1.0f; p[6 * N + 0] = (__fp16)2.0f;
+                p[0 * N + 1] = (__fp16) 1.0f; p[6 * N + 1] = (__fp16)2.0f;
+                ane_unlock_state_fp16(kNB, false);
+                ane_step(kNB, err, sizeof(err));
+                const __fp16 *r = ane_lock_state_fp16(kNB, true);
+                float x0 = (float)r[0 * N + 0], vx0 = (float)r[3 * N + 0];
+                ane_unlock_state_fp16(kNB, true);
+                ane_destroy_kernel(kNB);
+                if (!isfinite(x0) || !isfinite(vx0)) {
+                    printf("FAIL [BUG-08]: nbody_gravity_3d produced NaN/Inf (x0=%.3f vx0=%.3f) at eps2=0.0004!\n", x0, vx0);
+                    fails++;
+                } else {
+                    printf("PASS [BUG-08]: nbody_gravity_3d finite (x0=%.3f vx0=%.3f) at eps2=0.0004\n", x0, vx0);
+                }
+            }
+        }
+
+        {
+            SPKernel *kWC = sp_create_wet_cloth_3d(64, 6, 0.008f, 9.8f, 0.1f, err, sizeof(err));
+            if (kWC) {
+                __fp16 *p = (__fp16 *)sp_lock_state_fp16(kWC, false);
+                memset(p, 0, sp_state_elem_count(kWC) * sizeof(__fp16));
+                const int S = 64;
+                const size_t pl = (size_t)S * S;
+                for (int y = 0; y < S; y++) for (int x = 0; x < S; x++) {
+                    p[7 * pl + y * S + x] = (__fp16)(y == 0 ? 0.0f : (x < 32 ? 1.0f : 0.5f));
+                }
+                sp_unlock_state_fp16(kWC, false);
+                for (int s = 0; s < 20; s++) sp_step(kWC, err, sizeof(err));
+                const __fp16 *r = (const __fp16 *)sp_lock_state_fp16(kWC, true);
+                float sag1 = fabsf((float)r[1 * pl + 32 * S + 16]);
+                float sagHalf = fabsf((float)r[1 * pl + 32 * S + 48]);
+                sp_unlock_state_fp16(kWC, true);
+                sp_destroy_kernel(kWC);
+                if (sagHalf < sag1 * 0.40f) {
+                    printf("FAIL [BUG-09]: wet_cloth_3d raw invm velocity bug (invm=1.0 sag=%.3f vs invm=0.5 sag=%.3f — frozen!)\n", sag1, sagHalf);
+                    fails++;
+                } else {
+                    printf("PASS [BUG-09]: wet_cloth_3d dynamic invm=0.5 sag=%.3f vs invm=1.0 sag=%.3f\n", sagHalf, sag1);
+                }
+            }
+        }
+
+        {
+            SPKernel *kAc = sp_create_acoustic_diffraction_25d(64, 4, err, sizeof(err));
+            if (kAc) {
+                __fp16 *p = (__fp16 *)sp_lock_state_fp16(kAc, false);
+                memset(p, 0, sp_state_elem_count(kAc) * sizeof(__fp16));
+                const int S = 64;
+                const size_t pl = (size_t)S * S;
+                p[0 * pl + 32 * S + 32] = (__fp16)4.0f;
+                p[3 * pl + 32 * S + 32] = (__fp16)1.5f;
+                sp_unlock_state_fp16(kAc, false);
+                sp_step(kAc, err, sizeof(err));
+                const __fp16 *r = (const __fp16 *)sp_lock_state_fp16(kAc, true);
+                float pOut = (float)r[0 * pl + 32 * S + 32];
+                sp_unlock_state_fp16(kAc, true);
+                sp_destroy_kernel(kAc);
+                if (fabsf(pOut) > 0.5f) {
+                    printf("FAIL [BUG-10b]: acoustic_diffraction_25d over-absorption absb=1.5 bounced pOut=%.3f (expected ~0)\n", pOut);
+                    fails++;
+                } else {
+                    printf("PASS [BUG-10b]: acoustic_diffraction_25d absb=1.5 clamped cleanly (pOut=%.3f)\n", pOut);
+                }
+            }
+        }
+
+        {
+            size_t bsz = 123;
+            uint8_t *badBlob = ane_make_fp16_blob(NULL, 8, &bsz);
+            SPKernel *n1 = sp_create_raycast_trimesh_3d(32, NULL, 1, err, sizeof(err));
+            SPKernel *n2 = sp_create_trimesh_capsule_3d(32, NULL, 1, 1.0f/120.0f, 5.0f, -2.5f, 9.8f, err, sizeof(err));
+            SPKernel *n3 = sp_create_joints_3d(32, NULL, 1, 1.0f/120.0f, 5.0f, -2.5f, 9.8f, err, sizeof(err));
+            SPKernel *n4 = sp_create_particles_3d(1, 64, 64, 1, 1.0f/120.0f, 5.0f, -2.5f, 9.8f, NULL, 1, err, sizeof(err));
+            if (badBlob || bsz != 0 || n1 || n2 || n3 || n4) {
+                printf("FAIL [BUG-03/04]: NULL pointer guard failed!\n");
+                fails++;
+            } else {
+                printf("PASS [BUG-03/04]: All NULL array & blob creators cleanly rejected without crash\n");
+            }
+        }
+
+        {
+            SPKernel *kMat = sp_create_material_fracture_3d(32, 2, 1.0f/120.0f, 5.0f, -2.5f, 9.8f, err, sizeof(err));
+            if (kMat) {
+                __fp16 *p = (__fp16 *)sp_lock_state_fp16(kMat, false);
+                memset(p, 0, sp_state_elem_count(kMat) * sizeof(__fp16));
+                const int N = 32;
+                p[0*N+0] = (__fp16)-0.5f; p[1*N+0] = (__fp16)0.0f; p[6*N+0] = (__fp16)0.15f; p[7*N+0] = (__fp16)1.0f; p[9*N+0] = (__fp16)2.0f; p[10*N+0] = (__fp16)0.5f; p[11*N+0] = (__fp16)1.0f;
+                p[0*N+1] = (__fp16) 0.5f; p[1*N+1] = (__fp16)0.0f; p[6*N+1] = (__fp16)0.15f; p[7*N+1] = (__fp16)1.0f; p[9*N+1] = (__fp16)2.0f; p[10*N+1] = (__fp16)0.5f; p[11*N+1] = (__fp16)1.0f;
+                p[(12+0)*N+1] = (__fp16)0.6f; p[(12+1)*N+0] = (__fp16)0.6f;
+                p[(12+N+0)*N+1] = (__fp16)1.0f; p[(12+N+1)*N+0] = (__fp16)1.0f;
+                p[(12+2*N+0)*N+1] = (__fp16)2.0f; p[(12+2*N+1)*N+0] = (__fp16)2.0f;
+                sp_unlock_state_fp16(kMat, false);
+                for (int s = 0; s < 5; s++) sp_step(kMat, err, sizeof(err));
+                const __fp16 *r = (const __fp16 *)sp_lock_state_fp16(kMat, true);
+                float dist = fabsf((float)r[0*N+1] - (float)r[0*N+0]);
+                sp_unlock_state_fp16(kMat, true);
+                sp_destroy_kernel(kMat);
+                if (!isfinite(dist) || dist > 1.20f) {
+                    printf("FAIL [BUG-10a]: material_fracture_3d at temp=2.0 repelled/exploded (dist=%.3f)\n", dist);
+                    fails++;
+                } else {
+                    printf("PASS [BUG-10a]: material_fracture_3d at temp=2.0 melted cleanly without negative-k explosion (dist=%.3f)\n", dist);
+                }
+            }
+        }
+
+        printf("=== REPRODUCTION SUMMARY: %d FAILED CHECKS ===\n", fails);
+        return fails > 0 ? 1 : 0;
+    }
+}
