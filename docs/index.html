@@ -476,38 +476,123 @@ svg#starmapSvg {
 }
 .arrival-toast.show { opacity: 1; transform: translateY(0); }
 
-/* Celestial Splash Screen */
+/* Celestial Animated Splash Screen */
 .splash-screen {
   position: fixed; inset: 0; z-index: 120;
-  background: radial-gradient(circle at 50% 45%, rgba(255, 46, 147, 0.22), rgba(5, 6, 14, 0.98) 65%);
-  backdrop-filter: blur(16px);
+  background: radial-gradient(circle at 50% 45%, rgba(255, 46, 147, 0.24), rgba(5, 6, 14, 0.99) 68%);
+  backdrop-filter: blur(18px);
   display: flex; align-items: center; justify-content: center;
   padding: 20px;
-  transition: opacity 0.45s ease, visibility 0.45s ease;
+  overflow: hidden;
+  transition: opacity 0.5s ease, visibility 0.5s ease;
 }
 .splash-screen.hidden {
   opacity: 0; visibility: hidden; pointer-events: none;
 }
+.splash-ambient-svg {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  pointer-events: none; opacity: 0.7;
+}
 .splash-card {
-  width: min(760px, 94vw);
+  position: relative; z-index: 2;
+  width: min(820px, 95vw);
   border-radius: 18px;
   overflow: hidden;
-  background: #070a18;
-  border: 1.5px solid rgba(0, 212, 255, 0.45);
-  box-shadow: 0 0 55px rgba(255, 46, 147, 0.35), 0 0 45px rgba(0, 212, 255, 0.28);
+  background: #05060e;
+  border: 1.5px solid rgba(0, 212, 255, 0.5);
+  box-shadow: 0 0 65px rgba(255, 46, 147, 0.38), 0 0 50px rgba(0, 212, 255, 0.30);
   display: flex; flex-direction: column;
 }
 .splash-hero {
   position: relative; width: 100%; aspect-ratio: 1200 / 630;
-  background: #05060e; overflow: hidden;
+  background: #04050c; overflow: hidden;
 }
-.splash-hero img {
-  width: 100%; height: 100%; object-fit: cover; display: block;
+.splash-hero img.splash-bg-art {
+  position: absolute; inset: -4%; width: 108%; height: 108%;
+  object-fit: cover; opacity: 0.42;
+  animation: galaxyBreathe 9s ease-in-out infinite alternate;
+  filter: saturate(1.25) contrast(1.08);
+}
+@keyframes galaxyBreathe {
+  0% { transform: scale(1.00) rotate(-0.8deg); }
+  100% { transform: scale(1.07) rotate(1.1deg); }
+}
+.splash-hero svg.splash-live-svg {
+  position: relative; z-index: 2; width: 100%; height: 100%; display: block;
+}
+.sp-vortex-cw {
+  transform-origin: 600px 315px;
+  animation: spinCW 26s linear infinite;
+}
+.sp-vortex-ccw {
+  transform-origin: 600px 315px;
+  animation: spinCCW 34s linear infinite;
+}
+.sp-compass-1 {
+  transform-origin: 175px 120px;
+  animation: spinCW 18s linear infinite;
+}
+.sp-compass-2 {
+  transform-origin: 1040px 510px;
+  animation: spinCCW 22s linear infinite;
+}
+.sp-route-flow {
+  stroke-dasharray: 22 14;
+  animation: routeFlow 1.6s linear infinite;
+}
+.sp-route-flow-rev {
+  stroke-dasharray: 18 14;
+  animation: routeFlowRev 1.9s linear infinite;
+}
+.sp-float-a { animation: floatA 3.8s ease-in-out infinite; }
+.sp-float-b { animation: floatB 4.4s ease-in-out infinite; }
+.sp-float-c { animation: floatA 5.1s ease-in-out infinite reverse; }
+.sp-twinkle { animation: starPulse 2.1s ease-in-out infinite; }
+.sp-twinkle-2 { animation: starPulse 2.9s ease-in-out infinite 0.7s; }
+@keyframes spinCW { to { transform: rotate(360deg); } }
+@keyframes spinCCW { to { transform: rotate(-360deg); } }
+@keyframes routeFlow { to { stroke-dashoffset: -72; } }
+@keyframes routeFlowRev { to { stroke-dashoffset: 64; } }
+@keyframes floatA {
+  0%, 100% { transform: translate(0px, 0px); }
+  50% { transform: translate(8px, -11px); }
+}
+@keyframes floatB {
+  0%, 100% { transform: translate(0px, 0px); }
+  50% { transform: translate(-10px, 9px); }
+}
+@keyframes starPulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.92); }
+  50% { opacity: 1; transform: scale(1.16); }
+}
+.splash-title-overlay {
+  position: absolute; inset: 0; z-index: 3;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; pointer-events: none; padding: 16px;
+}
+.splash-title-overlay h2 {
+  margin: 0;
+  font-size: clamp(28px, 5vw, 56px);
+  font-weight: 900; letter-spacing: 0.12em;
+  color: #ffffff;
+  text-shadow: 0 0 26px rgba(0, 212, 255, 0.75), 0 0 42px rgba(255, 46, 147, 0.65), 0 4px 18px #000;
+  animation: titleGlow 3.2s ease-in-out infinite alternate;
+}
+.splash-title-overlay .splash-sub {
+  margin-top: 8px;
+  font-size: clamp(11px, 1.7vw, 17px);
+  font-weight: 700; letter-spacing: 0.24em;
+  color: #e9f4ff;
+  text-shadow: 0 0 14px rgba(0, 212, 255, 0.75), 0 2px 10px #000;
+}
+@keyframes titleGlow {
+  0% { text-shadow: 0 0 22px rgba(0, 212, 255, 0.8), 0 0 38px rgba(255, 46, 147, 0.45), 0 4px 16px #000; }
+  100% { text-shadow: 0 0 32px rgba(255, 46, 147, 0.85), 0 0 48px rgba(0, 212, 255, 0.65), 0 4px 16px #000; }
 }
 .splash-scan {
-  position: absolute; inset: 0; pointer-events: none;
+  position: absolute; inset: 0; z-index: 4; pointer-events: none;
   background: linear-gradient(180deg, transparent 0%, rgba(0, 212, 255, 0.14) 50%, transparent 100%);
-  animation: splashScan 2.2s linear infinite;
+  animation: splashScan 2.4s linear infinite;
 }
 @keyframes splashScan {
   0% { transform: translateY(-100%); }
@@ -516,7 +601,7 @@ svg#starmapSvg {
 .splash-footer {
   padding: 16px 20px;
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
-  border-top: 1px solid rgba(0, 212, 255, 0.22);
+  border-top: 1px solid rgba(0, 212, 255, 0.24);
   background: rgba(6, 9, 24, 0.96);
 }
 .splash-status {
@@ -551,9 +636,141 @@ svg#starmapSvg {
 <canvas id="stars"></canvas>
 
 <div class="splash-screen" id="splashScreen" role="dialog" aria-label="Starmap Quest Splash Screen">
+  <!-- Full-Viewport Orbiting Celestial Highways & Floating GPS Signs Around the Card -->
+  <svg class="splash-ambient-svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
+    <defs>
+      <linearGradient id="ambGrad1" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#00d4ff" /><stop offset="100%" stop-color="#ff2e93" />
+      </linearGradient>
+    </defs>
+    <path class="sp-route-flow" d="M -40 160 C 260 60, 420 260, 740 80 S 1340 120, 1650 240" fill="none" stroke="url(#ambGrad1)" stroke-width="2.5" opacity="0.55" />
+    <path class="sp-route-flow-rev" d="M -40 760 C 310 680, 560 830, 960 720 S 1380 820, 1650 640" fill="none" stroke="url(#ambGrad1)" stroke-width="2.5" opacity="0.55" />
+    <g class="sp-float-a" transform="translate(115, 210)">
+      <path d="M0 -18 L5 -5 L18 0 L5 5 L0 18 L-5 5 L-18 0 L-5 -5 Z" fill="#00d4ff" opacity="0.85" />
+    </g>
+    <g class="sp-float-b" transform="translate(1470, 230)">
+      <path d="M0 -20 L5 -5 L20 0 L5 5 L0 20 L-5 5 L-20 0 L-5 -5 Z" fill="#ff2e93" opacity="0.85" />
+    </g>
+    <g class="sp-float-c" transform="translate(150, 710)">
+      <rect x="-24" y="-20" width="48" height="40" rx="10" fill="rgba(7,26,48,0.85)" stroke="#00d4ff" stroke-width="2" />
+      <path d="M-8 8 L-8 -4 L4 -4 L4 -10 L14 0 L4 10 L4 4 L-2 4 L-2 8 Z" fill="#00d4ff" />
+    </g>
+    <g class="sp-float-a" transform="translate(1450, 690)">
+      <path d="M-20 -18 L20 -18 L24 4 C24 18, 0 26, 0 26 C0 26, -24 18, -24 4 Z" fill="rgba(30,10,36,0.85)" stroke="#ff2e93" stroke-width="2" />
+      <path d="M-7 7 L7 -7 M-1 -7 L7 -7 L7 1" fill="none" stroke="#ff7ec4" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+    </g>
+  </svg>
+
   <div class="splash-card">
     <div class="splash-hero">
-      <img src="starmap-preview.jpg" alt="Starmap Quest — Star Physics Interactive Code GPS" />
+      <svg class="splash-live-svg" viewBox="0 0 1200 630" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <linearGradient id="spGradCM" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#00d4ff" />
+            <stop offset="50%" stop-color="#ffffff" />
+            <stop offset="100%" stop-color="#ff2e93" />
+          </linearGradient>
+          <radialGradient id="spNebC" cx="28%" cy="64%" r="52%">
+            <stop offset="0%" stop-color="rgba(0,212,255,0.52)" />
+            <stop offset="55%" stop-color="rgba(0,136,204,0.18)" />
+            <stop offset="100%" stop-color="rgba(0,212,255,0)" />
+          </radialGradient>
+          <radialGradient id="spNebM" cx="74%" cy="36%" r="50%">
+            <stop offset="0%" stop-color="rgba(255,46,147,0.54)" />
+            <stop offset="55%" stop-color="rgba(160,24,180,0.18)" />
+            <stop offset="100%" stop-color="rgba(255,46,147,0)" />
+          </radialGradient>
+          <filter id="spGlow">
+            <feGaussianBlur stdDeviation="4.5" result="b" />
+            <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+          </filter>
+        </defs>
+
+        <rect width="1200" height="630" fill="#05060e" />
+        <rect width="1200" height="630" fill="url(#spNebC)" />
+        <rect width="1200" height="630" fill="url(#spNebM)" />
+
+        <!-- Swirling Dual-Arm Spiral Galaxy Vortex -->
+        <g class="sp-vortex-cw" opacity="0.95">
+          <ellipse cx="600" cy="315" rx="445" ry="192" fill="none" stroke="url(#spGradCM)" stroke-width="7" opacity="0.58" stroke-dasharray="190 65 110 55" filter="url(#spGlow)" />
+          <ellipse cx="600" cy="315" rx="355" ry="142" fill="none" stroke="#00d4ff" stroke-width="4" opacity="0.55" stroke-dasharray="130 50" filter="url(#spGlow)" />
+          <ellipse cx="600" cy="315" rx="260" ry="96" fill="none" stroke="#ff2e93" stroke-width="2.5" opacity="0.45" stroke-dasharray="75 45" />
+        </g>
+        <g class="sp-vortex-ccw" opacity="0.9">
+          <ellipse cx="600" cy="315" rx="400" ry="168" fill="none" stroke="#ff2e93" stroke-width="5.5" opacity="0.52" stroke-dasharray="155 75 65 55" filter="url(#spGlow)" />
+          <ellipse cx="600" cy="315" rx="305" ry="118" fill="none" stroke="#ffffff" stroke-width="1.8" opacity="0.32" stroke-dasharray="45 95" />
+        </g>
+
+        <!-- Animated Glowing GPS Constellation Highways -->
+        <path id="spCurve1" d="M -20 230 C 160 220, 290 155, 450 70 C 500 40, 540 10, 565 -20" fill="none" stroke="url(#spGradCM)" stroke-width="4" class="sp-route-flow" filter="url(#spGlow)" />
+        <path id="spCurve2" d="M 760 -20 C 840 75, 955 95, 1085 110 L 1230 150" fill="none" stroke="#ff2e93" stroke-width="3.8" class="sp-route-flow-rev" filter="url(#spGlow)" />
+        <path id="spCurve3" d="M -20 515 C 180 510, 390 555, 600 548 C 820 540, 1010 470, 1225 235" fill="none" stroke="url(#spGradCM)" stroke-width="4.2" class="sp-route-flow" filter="url(#spGlow)" />
+        <path id="spCurve4" d="M 430 650 C 510 565, 690 505, 860 545 C 970 572, 1070 460, 1220 355" fill="none" stroke="#ff2e93" stroke-width="3" class="sp-route-flow-rev" opacity="0.85" />
+
+        <!-- Traveling Signal Packets Along Highways -->
+        <circle r="6" fill="#ffffff" filter="url(#spGlow)">
+          <animateMotion dur="2.2s" repeatCount="indefinite" path="M -20 230 C 160 220, 290 155, 450 70 C 500 40, 540 10, 565 -20" />
+        </circle>
+        <circle r="6.5" fill="#00d4ff" filter="url(#spGlow)">
+          <animateMotion dur="2.8s" repeatCount="indefinite" path="M -20 515 C 180 510, 390 555, 600 548 C 820 540, 1010 470, 1225 235" />
+        </circle>
+        <circle r="5.5" fill="#ff2e93" filter="url(#spGlow)">
+          <animateMotion dur="2.5s" repeatCount="indefinite" path="M 1225 235 C 1010 470, 820 540, 600 548 C 390 555, 180 510, -20 515" />
+        </circle>
+
+        <!-- Rotating Celestial Compass Roses -->
+        <g class="sp-compass-1" opacity="0.55">
+          <circle cx="175" cy="120" r="46" fill="none" stroke="#00d4ff" stroke-width="1.4" />
+          <circle cx="175" cy="120" r="32" fill="none" stroke="#00d4ff" stroke-width="1" stroke-dasharray="4 4" />
+          <path d="M175 62 L183 112 L233 120 L183 128 L175 178 L167 128 L117 120 L167 112 Z" fill="none" stroke="#00d4ff" stroke-width="1.6" />
+        </g>
+        <g class="sp-compass-2" opacity="0.55">
+          <circle cx="1040" cy="510" r="44" fill="none" stroke="#ff2e93" stroke-width="1.4" />
+          <circle cx="1040" cy="510" r="30" fill="none" stroke="#ff2e93" stroke-width="1" stroke-dasharray="4 4" />
+          <path d="M1040 454 L1048 502 L1096 510 L1048 518 L1040 566 L1032 518 L984 510 L1032 502 Z" fill="none" stroke="#ff2e93" stroke-width="1.6" />
+        </g>
+
+        <!-- Floating Neon Star Waypoints -->
+        <g class="sp-float-a" filter="url(#spGlow)">
+          <path d="M158 196 L164 214 L182 220 L164 226 L158 244 L152 226 L134 220 L152 214 Z" fill="#00d4ff" />
+        </g>
+        <g class="sp-float-b" filter="url(#spGlow)">
+          <path d="M402 82 L407 96 L421 101 L407 106 L402 120 L397 106 L383 101 L397 96 Z" fill="#00d4ff" />
+        </g>
+        <g class="sp-float-c" filter="url(#spGlow)">
+          <path d="M992 70 L998 86 L1014 92 L998 98 L992 114 L986 98 L970 92 L986 86 Z" fill="#ff2e93" />
+        </g>
+        <g class="sp-float-a" filter="url(#spGlow)">
+          <path d="M600 524 L606 542 L624 548 L606 554 L600 572 L594 554 L576 548 L594 542 Z" fill="#00d4ff" />
+        </g>
+        <g class="sp-float-b" filter="url(#spGlow)">
+          <path d="M1032 374 L1038 392 L1056 398 L1038 404 L1032 422 L1026 404 L1008 398 L1026 392 Z" fill="#ff2e93" />
+        </g>
+
+        <!-- Floating Highway Shield & Turn-Sign Badges -->
+        <g class="sp-float-b" transform="translate(155, 515)" filter="url(#spGlow)">
+          <path d="M-20 -18 L20 -18 L24 4 C24 18, 0 26, 0 26 C0 26, -24 18, -24 4 Z" fill="#051326" stroke="#00d4ff" stroke-width="2.4" />
+          <line x1="-20" y1="-8" x2="20" y2="-8" stroke="#00d4ff" stroke-width="1.8" />
+        </g>
+        <g class="sp-float-a" transform="translate(212, 515)" filter="url(#spGlow)">
+          <circle cx="0" cy="4" r="21" fill="#051326" stroke="#00d4ff" stroke-width="2.4" />
+          <path d="M-6 13 L-6 1 Q-6 -4 1 -4 L6 -4 M2 -9 L8 -4 L2 1" fill="none" stroke="#00d4ff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+        </g>
+        <g class="sp-float-c" transform="translate(1058, 102)" filter="url(#spGlow)">
+          <path d="M-20 -18 L20 -18 L24 4 C24 18, 0 26, 0 26 C0 26, -24 18, -24 4 Z" fill="#1e0720" stroke="#ff2e93" stroke-width="2.4" />
+          <line x1="-20" y1="-8" x2="20" y2="-8" stroke="#ff2e93" stroke-width="1.8" />
+          <path d="M-7 12 L7 -2 M0 -2 L7 -2 L7 5" fill="none" stroke="#ff7ec4" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+        </g>
+        <g class="sp-float-a" transform="translate(936, 526)" filter="url(#spGlow)">
+          <path d="M-19 -17 L19 -17 L23 4 C23 17, 0 25, 0 25 C0 25, -23 17, -23 4 Z" fill="#1e0720" stroke="#ff2e93" stroke-width="2.4" />
+          <line x1="-19" y1="-7" x2="19" y2="-7" stroke="#ff2e93" stroke-width="1.8" />
+        </g>
+      </svg>
+
+      <div class="splash-title-overlay">
+        <h2>STARMAP QUEST</h2>
+        <div class="splash-sub">STAR PHYSICS · INTERACTIVE CODE GPS</div>
+      </div>
       <div class="splash-scan"></div>
     </div>
     <div class="splash-footer">
@@ -1306,10 +1523,10 @@ window._pendingPostSplash = () => {
 };
 
 // Animate cosmic GPS satellite lock progress then smoothly reveal the Starmap
-setTimeout(() => { splashFill.style.width = "38%"; splashLine.textContent = "Mapping 87 C11 APIs · 44 MIL 1.3 compilers · 28 Metal shaders…"; }, 180);
-setTimeout(() => { splashFill.style.width = "76%"; splashLine.textContent = isGuided ? "Incoming guided destination! Preparing hand-holding route…" : "Avoiding CPU fallback toll roads… 0 CPU locks confirmed."; }, 620);
-setTimeout(() => { splashFill.style.width = "100%"; splashLine.textContent = "★ Satellite lock acquired — welcome to Starmap Quest."; }, 1050);
-setTimeout(() => dismissSplash(window._pendingPostSplash), isGuided ? 1450 : 1850);
+setTimeout(() => { splashFill.style.width = "35%"; splashLine.textContent = "Mapping 87 C11 APIs · 44 MIL 1.3 compilers · 28 Metal shaders…"; }, 260);
+setTimeout(() => { splashFill.style.width = "74%"; splashLine.textContent = isGuided ? "Incoming guided destination! Preparing hand-holding route…" : "Avoiding CPU fallback toll roads… 0 CPU locks confirmed."; }, 980);
+setTimeout(() => { splashFill.style.width = "100%"; splashLine.textContent = "★ Satellite lock acquired — welcome to Starmap Quest."; }, 1750);
+setTimeout(() => dismissSplash(window._pendingPostSplash), isGuided ? 2350 : 2850);
 </script>
 </body>
 </html>
