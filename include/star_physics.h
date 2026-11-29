@@ -59,7 +59,12 @@ typedef enum {
     SP_MOD_WET_CLOTH = 24,
     SP_MOD_WET_HAIR = 25,
     SP_MOD_ACOUSTIC_DIFFRACTION = 26,
-    SP_MOD_COUNT = 27
+    SP_MOD_NEURAL_MULTIGRID = 27,
+    SP_MOD_QTT_DIFFUSION_128 = 28,
+    SP_MOD_KOOPMAN_PHNN = 29,
+    SP_MOD_PARAREAL_FINE = 30,
+    SP_MOD_RADIATIVE_GI = 31,
+    SP_MOD_COUNT = 32
 } SPModuleKind;
 
 typedef struct {
@@ -156,6 +161,12 @@ SPKernel *sp_create_wet_body_film_3d(int grid_size, int substeps, float grav_flo
 SPKernel *sp_create_wet_cloth_3d(int grid_n, int substeps, float dt, float gravity, float wick_rate, char *err_buf, size_t err_size);
 SPKernel *sp_create_wet_hair_3d(int segments, int num_strands, int neighbor_window, int substeps, float dt, float gravity, float clump_strength, char *err_buf, size_t err_size);
 SPKernel *sp_create_acoustic_diffraction_25d(int grid_size, int substeps, char *err_buf, size_t err_size);
+SPKernel *sp_create_neural_multigrid_2d(int grid_size, int mode, int post_polish_iters, char *err_buf, size_t err_size);
+SPKernel *sp_create_qtt_diffusion_128(int rank, int substeps, float alpha, int ns_iters, char *err_buf, size_t err_size);
+SPKernel *sp_create_koopman_phnn_coupler(int num_ports, int substeps, float dt, char *err_buf, size_t err_size);
+SPKernel *sp_create_parareal_fine_batch_2d(int grid_size, int num_slices, int fine_substeps, float alpha, char *err_buf, size_t err_size);
+SPKernel *sp_create_parareal_coarse_2d(int grid_size, float alpha_coarse, char *err_buf, size_t err_size);
+SPKernel *sp_create_radiative_gi_2d(int grid_size, int bounces, float decay, char *err_buf, size_t err_size);
 SPKernel *sp_create_gameplay_3d(int num_bodies, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
 SPKernel *sp_create_rigid_bodies_3d(int num_bodies, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
 SPKernel *sp_create_particles_3d(int batch_tiles, int grid_h, int grid_w, int substeps, float dt, float half_arena, float floor_y, float gravity, const SPColliderSphere *obstacles, int num_obstacles, char *err_buf, size_t err_size);

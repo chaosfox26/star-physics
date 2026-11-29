@@ -99,6 +99,18 @@ ANEKernel *physics_compile_wet_hair_3d(int segments, int numStrands, int neighbo
 
 ANEKernel *physics_compile_acoustic_diffraction_25d(int gridSize, int substeps, float c2, float airDamp, char *errBuf, size_t errBufSize);
 
+ANEKernel *physics_compile_neural_multigrid_2d(int gridSize, int mode, int postPolishIters, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_qtt_diffusion_128(int rank, int substeps, float alpha, int nsIters, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_koopman_phnn_coupler(int numPorts, int substeps, float dt, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_parareal_fine_batch_2d(int gridSize, int numSlices, int fineSubsteps, float alpha, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_parareal_coarse_2d(int gridSize, float alphaCoarse, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_radiative_gi_2d(int gridSize, int bounces, float decay, char *errBuf, size_t errBufSize);
+
 #ifdef __cplusplus
 }
 #endif

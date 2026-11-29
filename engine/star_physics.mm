@@ -168,6 +168,30 @@ SPKernel *sp_create_acoustic_diffraction_25d(int grid_size, int substeps, char *
     return as_sp(physics_compile_acoustic_diffraction_25d(grid_size, substeps, 0.22f, 0.996f, err_buf, err_size));
 }
 
+SPKernel *sp_create_neural_multigrid_2d(int grid_size, int mode, int post_polish_iters, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_neural_multigrid_2d(grid_size, mode, post_polish_iters, err_buf, err_size));
+}
+
+SPKernel *sp_create_qtt_diffusion_128(int rank, int substeps, float alpha, int ns_iters, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_qtt_diffusion_128(rank, substeps, alpha, ns_iters, err_buf, err_size));
+}
+
+SPKernel *sp_create_koopman_phnn_coupler(int num_ports, int substeps, float dt, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_koopman_phnn_coupler(num_ports, substeps, dt, err_buf, err_size));
+}
+
+SPKernel *sp_create_parareal_fine_batch_2d(int grid_size, int num_slices, int fine_substeps, float alpha, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_parareal_fine_batch_2d(grid_size, num_slices, fine_substeps, alpha, err_buf, err_size));
+}
+
+SPKernel *sp_create_parareal_coarse_2d(int grid_size, float alpha_coarse, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_parareal_coarse_2d(grid_size, alpha_coarse, err_buf, err_size));
+}
+
+SPKernel *sp_create_radiative_gi_2d(int grid_size, int bounces, float decay, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_radiative_gi_2d(grid_size, bounces, decay, err_buf, err_size));
+}
+
 SPKernel *sp_create_gameplay_3d(int num_bodies, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size) {
     return as_sp(physics_compile_gameplay_world_3d(num_bodies, dt, half_arena, floor_y, gravity, 950.0f, 34.0f, 520.0f, 0.994f, 0.07f, 18.0f, 0.016f, err_buf, err_size));
 }
@@ -487,6 +511,22 @@ static ANEKernel *compile_bus_module(const SPSceneManifest &m, SPModuleKind mod,
             break;
         case SP_MOD_ACOUSTIC_DIFFRACTION:
             k = physics_compile_acoustic_diffraction_25d(128, 8, 0.22f, 0.996f, err_buf, err_size);
+            break;
+        case SP_MOD_NEURAL_MULTIGRID:
+            k = physics_compile_neural_multigrid_2d(128, 1, 4, err_buf, err_size);
+            break;
+        case SP_MOD_QTT_DIFFUSION_128:
+            k = physics_compile_qtt_diffusion_128(16, 8, 0.16f, 6, err_buf, err_size);
+            break;
+        case SP_MOD_KOOPMAN_PHNN:
+            k = physics_compile_koopman_phnn_coupler(128, 4, m.dt, err_buf, err_size);
+            if (k && cmdSurf) ane_bind_shared_cmd_surface(k, cmdSurf);
+            break;
+        case SP_MOD_PARAREAL_FINE:
+            k = physics_compile_parareal_fine_batch_2d(64, 4, 8, 0.15f, err_buf, err_size);
+            break;
+        case SP_MOD_RADIATIVE_GI:
+            k = physics_compile_radiative_gi_2d(64, 8, 0.985f, err_buf, err_size);
             break;
         default:
             break;
