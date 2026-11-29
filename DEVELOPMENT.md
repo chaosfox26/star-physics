@@ -967,3 +967,34 @@ All explanatory code comments from the `ANEPhysics` codebase have been relocated
 ### `include/star_physics.h`, `engine/star_physics.mm` & `tests/verify_moonshots.mm`
 - Exposed all 6 M5 compiler APIs in the pure-C11 SDK and added `SP_MOD_NEURAL_MULTIGRID .. SP_MOD_RADIATIVE_GI` (`SP_MOD_COUNT = 32`) to `SPWorldBus`.
 - Verified by `make verify-moonshots`: all 4 moonshot gates (`G3`, `G4`, `G5`, `G6`) pass on real Dual ANE silicon, and an autonomous 3-frame `MTLSharedEvent` hardware ring running 4 M5 cores concurrently achieves `0.50 ms/frame` (`1,996 FPS`, `0` CPU state locks).
+
+
+## Code Tester & Clean Code Hardening Pass (Pre-M6)
+
+### Stage 1 — Code Tester Bug Hunt & Verified Repairs (Baseline `113ec90` -> `fc37184`)
+Four independent read-only discovery audits (`ane_direct`, `star_physics`, `physics_mil_compiler`, `ANEPhysicsApp` + `Makefile`) identified and fixed the following confirmed root causes, verified with before/after reproductions in `tests/verify_code_tester.mm` (`make verify-code-tester`):
+- **`engine/ane_direct.mm`:**
+  - `ane_step_dual_multi` / `ane_step_dual` now validate `ane_init_runtime()`, reject NULL/negative-step lanes, serialize safely when `k0 == k1`, and propagate `-1.0` on any lane failure instead of returning positive wall time.
+  - Added `dispatch_once` thread-safe init in `ane_init_runtime`, mutex-protected compile/cache staging (`g_compileMtx`), `hexId` non-empty check, NULL/overflow guards in `align_page_bytes` / `ane_make_fp16_blob` / `ane_compile_mil_with_cmd`, `@autoreleasepool` in `ane_create_cmd_surface` & `ane_poll_power_states`, bounds clamping in `ane_write_cmd_surface_f32`, trailing-element zeroing on partial `ane_write_cmd_f32` writes, allocation-size validation in `ane_bind_shared_cmd_surface`, teardown ordering (`unloadWithQoS:` before releasing `cmdRing`/`sharedCmdSurf`/`surfA`/`surfB`), zeroing out-params on NULL in `ane_get_zero_copy_buffers`, event-bridging failure checks in `ane_step_async_hw_sync_ex`, and runtime check in `ane_verify_fail_closed`.
+- **`engine/star_physics.mm`:**
+  - Added NULL-pointer guards on all 5 array-taking creators (`tris`, `joints`, `obstacles`), validated `grid_h/grid_w/batch_tiles > 0` in `sp_particle_stream_create` (computing `particlesPerChunk` from actual compiled `ane_state_elem_count / 6`), propagated `err_buf` on dual-ANE particle stream failures, validated `tile_span > 0` & finite `x/z` & dynamic `parkY = min(floor_y - 50, -50)` in `SPTiledWorld`, validated `cmdRing` allocations in `sp_bus_create`, and fixed `sp_bus_step_async_metal` (reject unloaded modules or missing events on requested lanes, fix Single-ANE `steps0 <= 0` barrier drop, serialize when `k0 == k1`).
+- **`engine/physics_mil_*.mm` (MIL Numerical & Safety Fixes):**
+  - `physics_compile_wet_cloth_3d`: replaced raw `invm` velocity multiplier with `isDyn = clip(relu(invm) * 100, 0, 1)` (fixed dynamic cloth freezing when `invm != 1.0`).
+  - `physics_compile_acoustic_diffraction_25d`: clamped `dmpMap = relu(c_dmp - absb)` so over-absorption decays cleanly to `0.0` instead of bouncing negative.
+  - `physics_compile_material_fracture_3d` & `physics_compile_xpbd_breakable_3d`: clamped `dt >= 1e-4`, guarded `kEff` with `relu(1 - tmpPair * 0.72)` against negative stiffness at high temperature, and fixed `notSelf` diagonal mask to use `relu(d2)`.
+  - `physics_compile_ccd_bullets_3d`: replaced smooth `safeInv` sign approximation (which crossed `0.0`) with exact `greater_equal` + `select`.
+  - `physics_compile_nbody_gravity_3d`: clamped `eps2 >= 0.002` and masked `d2 == 0` diagonal via `greater` + `select`.
+  - `physics_compile_wet_body_film_3d`: clamped `relu(sT)` on downward gravity flux; `physics_compile_wet_hair_3d`: capped `shStep = minimum(shRaw, wet)`; `physics_compile_qtt_diffusion_128`: clamped `alpha ∈ [0, 0.45]`; `physics_compile_shockwave_euler_3d`: removed 7 dead `lapP` ops per substep.
+- **`app/ANEPhysicsApp.mm` & `Makefile`:**
+  - `flushAsyncLanesForEdit` now waits on `_evGpuDone` in addition to `_evLane0`/`_evLane1`; added missing flushes across interactive edit/reset/click paths; cleared `_zc*` on shutdown; fixed Tab 16 `_xpbdIntactBonds` & floor blast `gridSize = WS`; fixed Tab 3 `firePlayableWeapon` to use ray 0's hit point instead of all-rays `objHit`; added nil checks for all 21 PSOs; guarded background compile completion against clobbering active mode `_blastK` or firing stale `_pendingPostLoad`; fixed `toggleGravityMode`, `_gameLaserCount` reset, and HUD `autoresizingMask`.
+  - Added header dependencies (`ENGINE_HDRS`) and `-flto=thin` C11 link consistency in `Makefile`.
+
+### Stage 2 & Stage 3 — Clean Code Modularization & Post-Cleanup Recheck
+- Split monolithic `engine/physics_mil_compiler.mm` (`5,874` lines) into shared internal header `engine/physics_mil_common.h` (`89` lines) plus 5 domain-named solver modules preserving all 44 `extern "C"` solver symbols verbatim:
+  - `engine/physics_mil_classic.mm` (`1,546` lines, 13 solvers)
+  - `engine/physics_mil_geometry.mm` (`1,892` lines, 14 solvers)
+  - `engine/physics_mil_continuum.mm` (`1,311` lines, 7 solvers)
+  - `engine/physics_mil_wet_audio.mm` (`492` lines, 4 solvers)
+  - `engine/physics_mil_moonshots.mm` (`561` lines, 6 solvers)
+- Extracted 564-line raw Metal shader string literal from `app/ANEPhysicsApp.mm` (`3,102 -> 2,539` lines) into `app/ANEPhysicsShaders.h` (`567` lines), deduplicated `LaserSeg3D` and `is3DMode()`, and removed unused ivars and unwired dead selectors.
+- Post-cleanup Code Tester recheck passed all 9 hardware verification suites (`verify-code-tester`, `verify-zero-cpu`, `verify-precision-broadphase`, `verify-real-world-cores`, `verify-wet-hair-audio`, `verify-moonshots`, `verify-sdk`, `verify-battlefield`, `verify`) plus clean builds of `libstarphysics.a` and staged `ANEPhysics.app` with zero warnings and zero regressions. Remaining known gaps: interactive GUI click/resize paths in `ANEPhysicsApp.mm` were verified by compile/static audit (no live GUI click harness), single-ANE hardware (`numANEs == 1`) was verified by static audit on this 2-ANE host, and `/Applications/ANEPhysics.app` remains at its prior installed binary until explicitly promoted.

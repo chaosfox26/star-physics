@@ -75,6 +75,7 @@ make verify-precision-broadphase # Double-FP16 10-story 100:1 stack (<0.2mm drif
 make verify-real-world-cores     # Conserved sand/Oobleck, L_mat+ fracture, 2.5D Peridynamics, 3D fog/shockwave + Schlieren
 make verify-wet-hair-audio       # Wet-body film, capillary wet cloth, 100%-NPU wet-clumping 3D hair & 2.5D acoustic diffraction
 make verify-moonshots            # T3 Neural Multigrid (15x), T4 QTT 128^3 (20KB), T5 Koopman/pHNN (10k frames), T6 Parareal & GI
+make verify-code-tester          # Code Tester regression suite (runtime, SDK, SPWorldBus, MIL numerical & NULL-safety guards)
 make bench-offload      # Zero-copy, MTLSharedEvent HW sync, GPU-offload & gameplay-latency benchmarks
 make install            # Build compressed lazy-loaded ANEPhysics.app (17 live tabs) -> /Applications/
 ```

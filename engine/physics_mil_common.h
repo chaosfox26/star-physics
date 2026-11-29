@@ -1,0 +1,89 @@
+#pragma once
+#import "physics_mil_compiler.h"
+#import <Foundation/Foundation.h>
+#import <vector>
+#import <algorithm>
+#import <math.h>
+#import <stdlib.h>
+#import <stdio.h>
+#import <string.h>
+
+static const char *const MIL_HEADER =
+    "program(1.3)\n"
+    "[buildInfo = dict<string, string>({{\"coremlc-component-MIL\", \"3510.2.1\"}, {\"coremlc-version\", \"3505.4.1\"}, {\"coremltools-component-milinternal\", \"\"}, {\"coremltools-version\", \"9.0\"}})]\n"
+    "{\n";
+
+static inline uint8_t *pack_multi_fp16_chunks(const std::vector<std::vector<float>> &chunks, std::vector<uint64_t> &outOffsets, size_t *outBytes) {
+    outOffsets.clear();
+    size_t cur = 64;
+    for (const auto &v : chunks) {
+        cur = (cur + 63) & ~(size_t)63;
+        outOffsets.push_back((uint64_t)cur);
+        cur += 64 + v.size() * sizeof(uint16_t);
+    }
+    cur = (cur + 63) & ~(size_t)63;
+    uint8_t *buf = (uint8_t *)calloc(1, cur);
+    if (!buf) {
+        if (outBytes) *outBytes = 0;
+        return NULL;
+    }
+    *(uint32_t *)(buf + 0) = 1;
+    *(uint32_t *)(buf + 4) = 2;
+    for (size_t c = 0; c < chunks.size(); c++) {
+        size_t off = (size_t)outOffsets[c];
+        size_t dataBytes = chunks[c].size() * sizeof(uint16_t);
+        *(uint32_t *)(buf + off + 0) = 0xDEADBEEF;
+        *(uint32_t *)(buf + off + 4) = 2;
+        *(uint64_t *)(buf + off + 8) = (uint64_t)dataBytes;
+        *(uint64_t *)(buf + off + 16) = (uint64_t)(off + 64);
+        uint16_t *dst = (uint16_t *)(buf + off + 64);
+        for (size_t i = 0; i < chunks[c].size(); i++) {
+            __fp16 h = (__fp16)chunks[c][i];
+            memcpy(&dst[i], &h, 2);
+        }
+    }
+    if (outBytes) *outBytes = cur;
+    return buf;
+}
+
+struct MilSSA {
+    NSMutableString *s;
+    int id = 0;
+    explicit MilSSA(NSMutableString *out) : s(out) {}
+    NSString *fresh(const char *pfx = "t") { return [NSString stringWithFormat:@"%s_%d", pfx, id++]; }
+    NSString *bin(const char *op, const char *shp, NSString *a, NSString *b) {
+        NSString *v = fresh(op);
+        [s appendFormat:@"        tensor<fp16, %s> %@ = %s(x = %@, y = %@)[name = string(\"%@\")];\n", shp, v, op, a, b, v];
+        return v;
+    }
+    NSString *un(const char *op, const char *shp, NSString *a) {
+        NSString *v = fresh(op);
+        [s appendFormat:@"        tensor<fp16, %s> %@ = %s(x = %@)[name = string(\"%@\")];\n", shp, v, op, a, v];
+        return v;
+    }
+    NSString *clip(const char *shp, NSString *a, const char *lo, const char *hi) {
+        NSString *v = fresh("cl");
+        [s appendFormat:@"        tensor<fp16, %s> %@ = clip(alpha = %s, beta = %s, x = %@)[name = string(\"%@\")];\n", shp, v, lo, hi, a, v];
+        return v;
+    }
+    NSString *rsum(const char *shp, NSString *a, const char *ax) {
+        NSString *v = fresh("rs");
+        [s appendFormat:@"        tensor<fp16, %s> %@ = reduce_sum(axes = %s, keep_dims = tru, x = %@)[name = string(\"%@\")];\n", shp, v, ax, a, v];
+        return v;
+    }
+    NSString *rmin(const char *shp, NSString *a, const char *ax) {
+        NSString *v = fresh("rmn");
+        [s appendFormat:@"        tensor<fp16, %s> %@ = reduce_min(axes = %s, keep_dims = tru, x = %@)[name = string(\"%@\")];\n", shp, v, ax, a, v];
+        return v;
+    }
+    NSString *rmax(const char *shp, NSString *a, const char *ax) {
+        NSString *v = fresh("rmx");
+        [s appendFormat:@"        tensor<fp16, %s> %@ = reduce_max(axes = %s, keep_dims = tru, x = %@)[name = string(\"%@\")];\n", shp, v, ax, a, v];
+        return v;
+    }
+    NSString *rsh(const char *shp, NSString *a, const char *shConst) {
+        NSString *v = fresh("sh");
+        [s appendFormat:@"        tensor<fp16, %s> %@ = reshape(shape = %s, x = %@)[name = string(\"%@\")];\n", shp, v, shConst, a, v];
+        return v;
+    }
+};

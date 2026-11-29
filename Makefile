@@ -4,8 +4,9 @@ LDFLAGS = -Wl,-dead_strip -Wl,-dead_strip_dylibs -Wl,-x
 FRAMEWORKS_CORE = -framework Foundation -framework IOSurface -framework IOKit
 FRAMEWORKS_APP = $(FRAMEWORKS_CORE) -framework Cocoa -framework QuartzCore -framework Metal
 
-ENGINE_HDRS = engine/ane_direct.h engine/physics_mil_compiler.h
-ENGINE_SRCS = engine/ane_direct.mm engine/physics_mil_compiler.mm
+ENGINE_HDRS = engine/ane_direct.h engine/physics_mil_compiler.h engine/physics_mil_common.h
+MIL_SRCS = engine/physics_mil_classic.mm engine/physics_mil_geometry.mm engine/physics_mil_continuum.mm engine/physics_mil_wet_audio.mm engine/physics_mil_moonshots.mm
+ENGINE_SRCS = engine/ane_direct.mm $(MIL_SRCS)
 SDK_SRCS = $(ENGINE_SRCS) engine/star_physics.mm
 
 all: lib verify app
@@ -15,9 +16,13 @@ lib: build/libstarphysics.a
 build/libstarphysics.a: $(SDK_SRCS) $(ENGINE_HDRS) include/star_physics.h
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -c engine/ane_direct.mm -o build/ane_direct.o
-	$(CXX) $(CXXFLAGS) -c engine/physics_mil_compiler.mm -o build/physics_mil_compiler.o
+	$(CXX) $(CXXFLAGS) -c engine/physics_mil_classic.mm -o build/physics_mil_classic.o
+	$(CXX) $(CXXFLAGS) -c engine/physics_mil_geometry.mm -o build/physics_mil_geometry.o
+	$(CXX) $(CXXFLAGS) -c engine/physics_mil_continuum.mm -o build/physics_mil_continuum.o
+	$(CXX) $(CXXFLAGS) -c engine/physics_mil_wet_audio.mm -o build/physics_mil_wet_audio.o
+	$(CXX) $(CXXFLAGS) -c engine/physics_mil_moonshots.mm -o build/physics_mil_moonshots.o
 	$(CXX) $(CXXFLAGS) -c engine/star_physics.mm -o build/star_physics.o
-	ar rcs build/libstarphysics.a build/ane_direct.o build/physics_mil_compiler.o build/star_physics.o
+	ar rcs build/libstarphysics.a build/ane_direct.o build/physics_mil_classic.o build/physics_mil_geometry.o build/physics_mil_continuum.o build/physics_mil_wet_audio.o build/physics_mil_moonshots.o build/star_physics.o
 	rm -f build/*.o
 
 verify-sdk: build/libstarphysics.a tests/verify_c_sdk.c
@@ -104,7 +109,7 @@ verify-code-tester: build/libstarphysics.a tests/verify_code_tester.mm
 
 app: ANEPhysics.app/Contents/MacOS/ANEPhysics
 
-ANEPhysics.app/Contents/MacOS/ANEPhysics: $(ENGINE_SRCS) $(ENGINE_HDRS) app/ANEPhysicsApp.mm
+ANEPhysics.app/Contents/MacOS/ANEPhysics: $(ENGINE_SRCS) $(ENGINE_HDRS) app/ANEPhysicsApp.mm app/ANEPhysicsShaders.h
 	mkdir -p ANEPhysics.app/Contents/MacOS
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_APP) $(ENGINE_SRCS) app/ANEPhysicsApp.mm -o ANEPhysics.app/Contents/MacOS/ANEPhysics
 	printf '%s\n' \
