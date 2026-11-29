@@ -304,7 +304,17 @@ static bool ane_priv_stage_and_compile(
     }
     for (size_t i = 0; i < numWeights; i++) {
         NSString *vp = [NSString stringWithUTF8String:weights[i].virtualPath];
+        if (!vp || vp.length == 0) {
+            [fm removeItemAtPath:tmpDir error:nil];
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid UTF-8 weight virtualPath");
+            return false;
+        }
         NSString *rel = [vp stringByReplacingOccurrencesOfString:@"@model_path/" withString:@""];
+        if ([rel hasPrefix:@"/"] || [rel containsString:@".."]) {
+            [fm removeItemAtPath:tmpDir error:nil];
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Unsafe weight virtualPath");
+            return false;
+        }
         NSString *fullPath = [tmpDir stringByAppendingPathComponent:rel];
         [fm createDirectoryAtPath:[fullPath stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
         NSData *wd = [NSData dataWithBytes:weights[i].data length:weights[i].size];
@@ -338,6 +348,10 @@ static void *ane_priv_compile_load(
         NSMutableDictionary *wDict = [NSMutableDictionary dictionary];
         for (size_t i = 0; i < numWeights; i++) {
             NSString *vp = [NSString stringWithUTF8String:weights[i].virtualPath];
+            if (!vp || vp.length == 0) {
+                if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid UTF-8 weight virtualPath");
+                return NULL;
+            }
             NSData *wd = [NSData dataWithBytes:weights[i].data length:weights[i].size];
             wDict[vp] = @{@"offset": @0, @"data": wd};
         }
@@ -464,7 +478,10 @@ static void ane_priv_release_request(void *reqHandle) {
 }
 
 static bool ane_priv_eval_sync(void *modelHandle, void *reqHandle, char *errBuf, size_t errBufSize) {
-    if (!modelHandle || !reqHandle) return false;
+    if (!modelHandle || !reqHandle) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid ANE model or request handle");
+        return false;
+    }
     @autoreleasepool {
         id model = (__bridge id)modelHandle;
         id req = (__bridge id)reqHandle;
@@ -512,7 +529,22 @@ static bool ane_priv_submit_fw_fence(
         id objIn = (__bridge id)inObj;
         id objOut = (__bridge id)outObj;
 
-        NSMutableArray *sigArr = [NSMutableArray arrayWithCapacity:1];
+        static NSDictionary *hwSyncOpts = nil;
+        static NSArray *kIdx1 = nil;
+        static NSArray *kIdx2 = nil;
+        static NSArray *kEmptyArr = nil;
+        static dispatch_once_t onceTok;
+        dispatch_once(&onceTok, ^{
+            hwSyncOpts = @{
+                @"kANEFDisableIOFencesUseSharedEventsKey": @YES,
+                @"kANEFEnableFWToFWSignal": @YES,
+            };
+            kIdx1 = @[@0];
+            kIdx2 = @[@0, @1];
+            kEmptyArr = @[];
+        });
+
+        NSArray *sigArr = kEmptyArr;
         if (signalEvent) {
             id ioSig = extract_io_shared_event((__bridge id)signalEvent);
             id sEv = ioSig ? ((id(*)(id, SEL, uint64_t, uint32_t, int64_t, id))objc_msgSend)(
@@ -522,10 +554,9 @@ static bool ane_priv_submit_fw_fence(
                 if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Failed to bridge ANE signal event");
                 return false;
             }
-            [sigArr addObject:sEv];
+            sigArr = @[sEv];
         }
 
-        NSMutableArray *waitArr = [NSMutableArray arrayWithCapacity:2];
         id ioWait1 = (waitEvent1 && waitValue1 > 0) ? extract_io_shared_event((__bridge id)waitEvent1) : nil;
         id ioWait2 = (waitEvent2 && waitValue2 > 0) ? extract_io_shared_event((__bridge id)waitEvent2) : nil;
         if (waitEvent1 && waitValue1 > 0 && !ioWait1) {
@@ -540,16 +571,16 @@ static bool ane_priv_submit_fw_fence(
             if (waitValue2 > waitValue1) waitValue1 = waitValue2;
             ioWait2 = nil;
         }
+        id wEv1 = nil, wEv2 = nil;
         if (ioWait1) {
-            id wEv = ane_priv_make_wait_event(ioWait1, waitValue1, 1, errBuf, errBufSize);
-            if (!wEv) return false;
-            [waitArr addObject:wEv];
+            wEv1 = ane_priv_make_wait_event(ioWait1, waitValue1, 1, errBuf, errBufSize);
+            if (!wEv1) return false;
         }
         if (ioWait2) {
-            id wEv = ane_priv_make_wait_event(ioWait2, waitValue2, 2, errBuf, errBufSize);
-            if (!wEv) return false;
-            [waitArr addObject:wEv];
+            wEv2 = ane_priv_make_wait_event(ioWait2, waitValue2, 2, errBuf, errBufSize);
+            if (!wEv2) return false;
         }
+        NSArray *waitArr = (wEv1 && wEv2) ? @[wEv1, wEv2] : (wEv1 ? @[wEv1] : (wEv2 ? @[wEv2] : kEmptyArr));
 
         id evs = ((id(*)(id, SEL, id, id))objc_msgSend)(
             g_SharedEvsCls, @selector(sharedEventsWithSignalEvents:waitEvents:), sigArr, waitArr);
@@ -559,10 +590,10 @@ static bool ane_priv_submit_fw_fence(
         }
 
         NSArray *inputs = cmdObj ? @[objIn, (__bridge id)cmdObj] : @[objIn];
-        NSArray *inIdx = cmdObj ? @[@0, @1] : @[@0];
+        NSArray *inIdx = cmdObj ? kIdx2 : kIdx1;
         id req = ((id(*)(id, SEL, id, id, id, id, id, id, id, id))objc_msgSend)(
             g_ReqCls, @selector(requestWithInputs:inputIndices:outputs:outputIndices:weightsBuffer:perfStats:procedureIndex:sharedEvents:),
-            inputs, inIdx, @[objOut], @[@0], nil, nil, @0, evs);
+            inputs, inIdx, @[objOut], kIdx1, nil, nil, @0, evs);
         if (!req) {
             if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Failed to build ANE async request");
             return false;
@@ -572,15 +603,6 @@ static bool ane_priv_submit_fw_fence(
             (void)evs; (void)sigArr; (void)waitArr; (void)success; (void)e;
         };
         ((void(*)(id, SEL, id))objc_msgSend)(req, @selector(setCompletionHandler:), doneBlock);
-
-        static NSDictionary *hwSyncOpts = nil;
-        static dispatch_once_t onceTok;
-        dispatch_once(&onceTok, ^{
-            hwSyncOpts = @{
-                @"kANEFDisableIOFencesUseSharedEventsKey": @YES,
-                @"kANEFEnableFWToFWSignal": @YES,
-            };
-        });
 
         NSError *err = nil;
         BOOL ok = ((BOOL(*)(id, SEL, unsigned int, id, id, NSError **))objc_msgSend)(
@@ -994,14 +1016,19 @@ uint8_t *ane_make_fp16_blob(const float *vals, size_t count, size_t *outBytes) {
     size_t totalBytes = 128 + dataBytes;
     uint8_t *p = (uint8_t *)calloc(1, totalBytes);
     if (!p) return NULL;
-    *(uint32_t *)(p + 0) = 1;
-    *(uint32_t *)(p + 4) = 2;
-    *(uint32_t *)(p + 64) = 0xDEADBEEF;
-    *(uint32_t *)(p + 68) = 2;
-    *(uint64_t *)(p + 72) = (uint64_t)dataBytes;
-    *(uint64_t *)(p + 80) = 128;
-    uint16_t *dst = (uint16_t *)(p + 128);
-    for (size_t i = 0; i < count; i++) dst[i] = f32_to_f16(vals[i]);
+    uint32_t hdrVer = 1, hdrType = 2, magic = 0xDEADBEEF, dtype = 2;
+    uint64_t uDataBytes = (uint64_t)dataBytes, uDataOff = 128;
+    memcpy(p + 0, &hdrVer, sizeof(hdrVer));
+    memcpy(p + 4, &hdrType, sizeof(hdrType));
+    memcpy(p + 64, &magic, sizeof(magic));
+    memcpy(p + 68, &dtype, sizeof(dtype));
+    memcpy(p + 72, &uDataBytes, sizeof(uDataBytes));
+    memcpy(p + 80, &uDataOff, sizeof(uDataOff));
+    uint8_t *dst = p + 128;
+    for (size_t i = 0; i < count; i++) {
+        uint16_t h = f32_to_f16(vals[i]);
+        memcpy(dst + i * 2, &h, 2);
+    }
     if (outBytes) *outBytes = totalBytes;
     return p;
 }
@@ -1015,6 +1042,7 @@ ANEKernel *ane_compile_mil_with_cmd(
     char *errBuf,
     size_t errBufSize
 ) {
+    @autoreleasepool {
     if (!milText || stateElemsFP16 == 0 || (numWeights > 0 && !weights)) {
         if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid MIL compile arguments");
         return NULL;
@@ -1089,6 +1117,7 @@ ANEKernel *ane_compile_mil_with_cmd(
     k->currentIdx = 0;
     k->syncReqDirty = true;
     return k;
+    }
 }
 
 ANEKernel *ane_compile_mil(
@@ -1146,17 +1175,50 @@ void ane_release_cmd_surface(void *ioSurfaceRef) {
     if (ioSurfaceRef) CFRelease((IOSurfaceRef)ioSurfaceRef);
 }
 
-void ane_write_cmd_surface_f32(void *ioSurfaceRef, const float *cmdF32, size_t count) {
-    if (!ioSurfaceRef || !cmdF32 || count == 0) return;
+bool ane_write_cmd_surface_f32(void *ioSurfaceRef, const float *cmdF32, size_t count) {
+    if (!ioSurfaceRef || !cmdF32 || count == 0) return false;
     IOSurfaceRef s = (IOSurfaceRef)ioSurfaceRef;
     size_t maxElems = IOSurfaceGetAllocSize(s) / sizeof(uint16_t);
     size_t n = count < maxElems ? count : maxElems;
-    if (IOSurfaceLock(s, 0, NULL) != kIOReturnSuccess) return;
+    if (IOSurfaceLock(s, 0, NULL) != kIOReturnSuccess) return false;
     uint16_t *dst = (uint16_t *)IOSurfaceGetBaseAddress(s);
+    bool ok = false;
     if (dst) {
         for (size_t i = 0; i < n; i++) dst[i] = f32_to_f16(cmdF32[i]);
+        ok = true;
     }
     IOSurfaceUnlock(s, 0, NULL);
+    return ok;
+}
+
+bool ane_validate_shared_event(void *ev, bool needSignal, bool needWait, char *errBuf, size_t errBufSize) {
+    if (!g_backend) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "ANE runtime unavailable");
+        return false;
+    }
+    if (!ev) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Null shared event handle");
+        return false;
+    }
+    @autoreleasepool {
+        id obj = (__bridge id)ev;
+        if (g_caps.hwFencesSupported && !g_caps.hwFenceFallbackActive) {
+            if (!extract_io_shared_event(obj)) {
+                if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Shared event cannot bridge to IOSurfaceSharedEvent");
+                return false;
+            }
+            return true;
+        }
+        if (needWait && !can_wait_shared_event_cpu(obj)) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Wait event lacks CPU sync fallback selector");
+            return false;
+        }
+        if (needSignal && !can_signal_shared_event_cpu(obj)) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Signal event lacks CPU sync fallback selector");
+            return false;
+        }
+        return true;
+    }
 }
 
 void ane_write_cmd_f32(ANEKernel *k, const float *cmdF32, size_t count) {
@@ -1267,7 +1329,10 @@ void ane_get_zero_copy_buffers(ANEKernel *k, void **ptrA, void **ptrB, size_t *a
 }
 
 double ane_step(ANEKernel *k, char *errBuf, size_t errBufSize) {
-    if (!k || !g_backend) return -1.0;
+    if (!k || !g_backend) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, !k ? "Null ANE kernel handle" : "ANE runtime unavailable");
+        return -1.0;
+    }
     if (k->syncReqDirty || !k->reqABPtr || !k->reqBAPtr) {
         if (!rebuild_sync_requests(k)) {
             if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "ANE IOSurface map failed");

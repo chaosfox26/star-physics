@@ -1,7 +1,9 @@
-# Star Physics — API & Code Map
+# Star Physics — Internal Contributor Code Map
 
-Complete developer index of every file, public C11 API symbol, internal ANE runtime primitive, MIL 1.3 physics compiler, showcase app mode/method, Metal display shader, and verification target in Star Physics.
+Internal contributor map indexing every file, internal `ANEBackendOps` runtime boundary, `engine/star_physics.mm` facade/bus implementation, shared MIL helpers, all 44 MIL 1.3 physics compilers (with verified tensor shapes and safety invariants), all 17 showcase app modes, all 28 Metal display shaders, and all 16 verification suites.
 
+> **Public Caller Contract:** External SDK callers should use [API_MAP.md](API_MAP.md) (`include/star_physics.h` + `build/libstarphysics.a`), which documents public types, stability tiers, ownership, error semantics, and thread safety without internal engine clutter.
+>
 > **Architecture Invariant:** Zero Core ML, zero Metal compute shaders, zero CPU physics fallback. All physics executes directly on Apple Silicon ANE hardware via `AppleNeuralEngine.framework` (`_ANEInMemoryModel`, MIL 1.3, `MIL_OPSET = "ios18"`).
 
 ---
@@ -28,113 +30,68 @@ Complete developer index of every file, public C11 API symbol, internal ANE runt
 
 ---
 
-## 2. Public C11 SDK (`include/star_physics.h` → `engine/star_physics.mm`)
+## 2. Internal SDK Facade & Bus Implementation (`engine/star_physics.mm`)
 
-### 2.1 Public Opaque Handles & Data Types
+> Complete caller-facing public types, parameter bounds, ownership, error contracts, thread safety, and stability tiers for all 87 `sp_*` symbols live in [API_MAP.md](API_MAP.md).
 
-| Symbol | Kind | Purpose |
+### 2.1 Internal Structs, Casts & Compile-Time ABI Parity
+
+| Symbol / Construct | Location | Role |
 |---|---|---|
-| `SPKernel` | Opaque struct | Compiled ANE physics kernel owning ping-pong FP16 `IOSurface` buffers and optional command surface ring. |
-| `SPTiledWorld` | Opaque struct | Multi-tile open-world 3D rigid-body container with cross-tile migration (`sp_tiled_*`). |
-| `SPParticleStream` | Opaque struct | Multi-chunk Dual-ANE streamed 3D particle system (`sp_particle_stream_*`). |
-| `SPWorldBus` | Opaque struct | Lazy-loading multi-module physics orchestrator with shared command surface and dynamic N-lane async Metal/ANE dispatch (`sp_bus_*`). |
-| `SPCommandPacket` | Struct (16 floats) | Zero-recompile live control packet (`gravity_y`, `dt_scale`, `blast_*`, `quake_*`, `throttle`, `steer`, `brake`, `wind_*`, `flags`). |
-| `SPModuleKind` | Enum (32 values) | Module IDs `SP_MOD_RIGID_CMD` (0) through `SP_MOD_RADIATIVE_GI` (31), plus `SP_MOD_COUNT` (32). |
-| `SPSceneManifest` | Struct | Declarative configuration for `sp_bus_create`: active `module_mask`, `dt`, arena bounds, and per-module capacities. |
-| `SPHardwareInfo` | Struct | ANE availability, `num_anes`, `num_ane_cores`, `architecture` string (e.g. `"h18g"`), and `ane0_power`/`ane1_power` states. |
-| `SPRuntimeStatus` | Struct | Upfront probe summary: `runtime_ready`, `hw_fences_supported`, `hw_fence_fallback_active`, `detected_generation`, `min_supported_generation`, `architecture`, `diagnostic`, `fence_diagnostic`. |
-| `SPBusLaneDispatch` | Struct | Single lane dispatch descriptor for `sp_bus_step_lanes_async_metal`: `{module, steps, signal_event, io_seq}`. |
-| `SPTriangle3D` | Struct (`float[3]` × 3) | Triangle vertices `v0, v1, v2` (layout-verified via `static_assert` against `PhysicsTri3D`). |
-| `SPColliderSphere` | Struct (`4 floats`) | Obstacle sphere `{cx, cy, cz, radius}` (layout-verified against `PhysicsColliderSphere`). |
-| `SPJoint3D` | Struct | Distance/spring joint `{body_a, body_b, rest_len, stiffness, damping}` (layout-verified against `PhysicsJoint3D`). |
+| `static_assert` ABI checks | `engine/star_physics.mm` | Verifies `sizeof` and `offsetof` parity between `SPTriangle3D`↔`PhysicsTri3D`, `SPColliderSphere`↔`PhysicsColliderSphere`, `SPJoint3D`↔`PhysicsJoint3D`, and `sizeof(SPCommandPacket) == 16 * sizeof(float)`. |
+| `pack_cmd_packet` / `copy_tris` / `copy_joints` / `copy_obstacles` | `engine/star_physics.mm` | Strict-aliasing-safe and bounds-safe conversion helpers bridging public C11 POD structs to internal compiler structs. |
+| `as_ane(SPKernel *)` / `as_sp(ANEKernel *)` | `engine/star_physics.mm` | Zero-overhead opaque-handle cast boundary between `SPKernel` and `ANEKernel`. |
+| `struct SPTiledWorld` | `engine/star_physics.mm` | Owns `ANEKernel *kernel`, `gridX/gridZ`, `numTiles`, `bodiesPerTile`, `tileSpan`, `halfWorldX/Z`, and `parkY`; performs in-place `O(b)` amortized cross-tile migration via stack `freeCursor[64]`. |
+| `struct SPParticleStream` | `engine/star_physics.mm` | Owns `std::vector<ANEKernel *> chunks` stepped in concurrent pairs via `ane_step_dual`. |
+| `struct SPWorldBus` | `engine/star_physics.mm` | Owns `SPSceneManifest manifest`, `ANEKernel *kernels[SP_MOD_COUNT]`, `void *cmdRing[8]` (shared 8-slot command `IOSurface` ring), `cmdRingIdx`, and `numANEs` lane capacity. |
+| `compile_bus_module` | `engine/star_physics.mm` | Maps each `SPModuleKind` (`0..31`) to its `physics_compile_*` compiler and binds the shared command surface (destroying `k` cleanly on bind failure). |
+| `validate_bus_lane_batch` | `engine/star_physics.mm` | Zero-heap (stack fast-path) pre-validation of all `SPBusLaneDispatch` entries atomically before any hardware dispatch (loaded modules, `ane_validate_shared_event` on all `signal_event`s and `gpu_done_ev`, `signal_event`/`io_seq` aliasing consistency, cumulative per-`io_seq` `UINT64_MAX` overflow). |
 
-### 2.2 Runtime Lifecycle, Diagnostics & Telemetry (6 functions)
+### 2.2 Public Constructor → Internal MIL Compiler Mapping (`sp_create_*` → `physics_compile_*`)
 
-| Function | Behavior |
+| Public Constructor (`include/star_physics.h`) | Internal MIL Compiler (`engine/physics_mil_*.mm`) |
 |---|---|
-| `sp_init()` | Initializes ANE runtime, runs upfront selector probe, enforces `ANE_MIN_GENERATION` (`h16+`), and runs FW-to-FW fence self-probe. |
-| `sp_get_runtime_status()` | Returns `SPRuntimeStatus` snapshot with readiness, generation floor, fence probe status, and diagnostics. |
-| `sp_get_hardware_info()` | Queries `ANEHardwareInfo` (ANE count, core count, architecture string, live ANE0/ANE1 power states). |
-| `sp_poll_ane_power_n(out_states, max_states)` | Dynamically enumerates all ANE IORegistry power-state nodes (`H11ANE*` / ANE driver classes); fills `out_states` (padding unused slots with `-1`) and returns total discovered node count. |
-| `sp_poll_ane_power(ane0, ane1)` | Legacy 2-slot convenience wrapper over `sp_poll_ane_power_n`. |
-| `sp_verify_fail_closed(msg_buf, msg_size)` | Compiles an intentionally invalid MIL program and confirms the ANE compiler rejects it without silent CPU fallback. |
-
-### 2.3 Kernel Execution, Sync, Command & Zero-Copy Buffer Access (16 functions)
-
-| Function | Behavior |
-|---|---|
-| `sp_destroy_kernel(k)` | Unmaps DMA requests, releases `IOSurface` buffers and compiled `_ANEInMemoryModel`, and frees `SPKernel`. |
-| `sp_step(k, err_buf, err_size)` | Runs one synchronous ANE evaluation, flips ping-pong state index, and returns wall time in microseconds (`< 0.0` on error). |
-| `sp_step_dual(k0, k1, us0, us1)` | Dispatches `k0` and `k1` concurrently across two threads/ANEs for 1 step each; returns total wall time (`< 0.0` if both NULL or failed). |
-| `sp_step_dual_multi(k0, steps0, k1, steps1, us0, us1)` | Runs `steps0` on `k0` and `steps1` on `k1` concurrently; rejects invalid/non-positive steps when kernel is non-NULL. |
-| `sp_step_async_metal(k, sig_ev, sig_val, wait_ev, wait_val, err, sz)` | Queues one asynchronous ANE step waiting on `wait_ev >= wait_val` and signaling `sig_ev = sig_val` via hardware FW-to-FW fences (or Direct-ANE sync fallback if probed unavailable). |
-| `sp_step_async_chain_metal(k, steps, lane_ev, io_seq, gpu_ev, gpu_val, err, sz)` | Chains `steps` back-to-back async ANE evaluations on one `MTLSharedEvent` lane with atomic `UINT64_MAX` overflow protection. |
-| `sp_write_cmd(k, cmd)` | Writes 16-float `SPCommandPacket` into the kernel's next 8-slot command ring `IOSurface` (zero-recompile runtime control). |
-| `sp_get_cache_stats(hits, misses)` | Reports compiled MIL disk/memory cache hit & miss counters. |
-| `sp_get_cpu_state_lock_count()` | Returns total CPU `IOSurfaceLock` calls made through `ane_lock_state_fp16` / `ane_write_state_f32` / `ane_read_state_f32`. |
-| `sp_reset_cpu_state_lock_count()` | Resets the CPU state lock telemetry counter to `0` (used to verify `0` CPU locks in GPU/ANE steady-state loops). |
-| `sp_state_elem_count(k)` | Returns total FP16 element count in one ping-pong state buffer (`0` if `k == NULL`). |
-| `sp_lock_state_fp16(k, read_only)` | Locks the current active `IOSurface` for direct CPU `__fp16 *` access; increments lock counter. |
-| `sp_unlock_state_fp16(k, read_only)` | Unlocks the current active `IOSurface` (must match `read_only` flag passed to `sp_lock_state_fp16`). |
-| `sp_write_state_f32(k, src, count)` | Converts `count` FP32 values to FP16 and writes them into the active state `IOSurface` (no-op if `count == 0`). |
-| `sp_read_state_f32(k, dst, count)` | Reads and converts `count` FP16 values from the active state `IOSurface` into FP32 (no-op if `count == 0`). |
-| `sp_get_zero_copy_buffers(k, ptr_a, ptr_b, aligned_bytes, current_idx)` | Exposes page-aligned base pointers for ping-pong surfaces A/B so Metal can wrap them via `newBufferWithBytesNoCopy:`. |
-
-### 2.4 Direct Kernel Constructors (`sp_create_*`, 41 functions)
-
-Every `sp_create_*` function forwards validated parameters (with tuned default material/damping constants where omitted) to the corresponding `physics_compile_*` MIL compiler (Section 4):
-
-| Public Constructor | Underlying MIL Compiler | Domain |
-|---|---|---|
-| `sp_create_obb_3d` | `physics_compile_obb_3d` | 3D oriented boxes + quaternion torque |
-| `sp_create_trimesh_capsule_3d` | `physics_compile_trimesh_capsule_world_3d` | 3D capsules colliding with static triangle mesh |
-| `sp_create_raycast_trimesh_3d` | `physics_compile_raycast_trimesh_3d` | Batched 3D Möller–Trumbore ray-vs-triangle queries |
-| `sp_create_raycast_spheres_3d` | `physics_compile_raycast_batch_3d` | Batched 3D ray-vs-sphere LOS queries |
-| `sp_create_shape_sweeps_3d` | `physics_compile_shape_sweeps_3d` | Batched 3D sphere sweeps & overlap counts |
-| `sp_create_joints_3d` | `physics_compile_joint_constraints_3d` | Arbitrary user-defined spring/damper joint graph |
-| `sp_create_vehicles_3d` | `physics_compile_vehicles_3d` | 3D 4-wheel suspension vehicles (state controls) |
-| `sp_create_neural_sdf_3d` | `physics_compile_neural_sdf_world_3d` | Embedded `3→32→32→4` SIREN-like MLP terrain world |
-| `sp_create_xpbd_breakable_3d` | `physics_compile_xpbd_breakable_3d` | Iterative XPBD + live `L_mat` breakable joints |
-| `sp_create_ccd_bullets_3d` | `physics_compile_ccd_bullets_3d` | Swept slab TOI anti-tunneling CCD |
-| `sp_create_dynamic_trimesh_3d` | `physics_compile_dynamic_trimesh_3d` | Runtime-editable `IOSurface` triangle mesh |
-| `sp_create_rigid_bodies_cmd_3d` | `physics_compile_rigid_bodies_cmd_3d` | 3D rigid bodies with live `SPCommandPacket` blasts/quakes/gravity |
-| `sp_create_vehicles_cmd_3d` | `physics_compile_vehicles_cmd_3d` | 3D 4-wheel vehicles with live `SPCommandPacket` throttle/steer/brake |
-| `sp_create_double_fp16_stack_3d` | `physics_compile_double_fp16_stack_3d` | 21-bit Double-FP16 residual XPBD stacker |
-| `sp_create_bitonic_broadphase_3d` | `physics_compile_bitonic_broadphase_3d` | 36-stage Morton bitonic broadphase + windowed narrowphase |
-| `sp_create_continuum_25d` | `physics_compile_continuum_25d` | Conservative 2.5D sand/mud/Oobleck continuum |
-| `sp_create_material_fracture_3d` | `physics_compile_material_fracture_3d` | Unified `L_mat+` glass/concrete/steel fracture & plasticity |
-| `sp_create_peridynamic_shell_25d` | `physics_compile_peridynamic_shell_25d` | Auto-sleeping 2.5D 8-neighbor peridynamic shatter shell |
-| `sp_create_volumetric_fog_3d` | `physics_compile_volumetric_fog_3d` | 3D D3Q15 volumetric parting fog + thermal buoyancy + Schlieren |
-| `sp_create_shockwave_euler_3d` | `physics_compile_shockwave_euler_3d` | 3D compressible Euler shockwave + Schlieren |
-| `sp_create_wet_body_film_3d` | `physics_compile_wet_body_film_3d` | UV-atlas wet-body film runoff, dripping, evaporation & friction |
-| `sp_create_wet_cloth_3d` | `physics_compile_wet_cloth_3d` | Capillary wet cloth (upward wicking, wet weight sag, cling) |
-| `sp_create_wet_hair_3d` | `physics_compile_wet_hair_3d` | 100%-NPU self-colliding & wet-clumping 3D hair |
-| `sp_create_acoustic_diffraction_25d` | `physics_compile_acoustic_diffraction_25d` | Zero-recompile 2.5D acoustic diffraction & wall breach |
-| `sp_create_neural_multigrid_2d` | `physics_compile_neural_multigrid_2d` | 4-level Chebyshev/Neural multigrid V-cycle (`mode=1`) or Jacobi smooths (`mode=0`) |
-| `sp_create_qtt_diffusion_128` | `physics_compile_qtt_diffusion_128` | QTT compressed `128³` 3D diffusion + Newton-Schulz orthogonalization |
-| `sp_create_koopman_phnn_coupler` | `physics_compile_koopman_phnn_coupler` | `1×1` Deep Koopman turbulence + passive Port-Hamiltonian coupler |
-| `sp_create_parareal_fine_batch_2d` | `physics_compile_parareal_fine_batch_2d` | Time-parallel Parareal batched fine `F` integrator |
-| `sp_create_parareal_coarse_2d` | `physics_compile_parareal_coarse_2d` | Time-parallel Parareal coarse `G` integrator |
-| `sp_create_radiative_gi_2d` | `physics_compile_radiative_gi_2d` | Direct-ANE multi-bounce radiative global illumination |
-| `sp_create_gameplay_3d` | `physics_compile_gameplay_world_3d` | Deterministic 3D gameplay world with HP & grounding |
-| `sp_create_rigid_bodies_3d` | `physics_compile_rigid_bodies_3d` | Classic `N×N` 3D rigid body spheres |
-| `sp_create_particles_3d` | `physics_compile_particles_massive_3d` | Batched 3D colliding particle vortex with obstacle spheres |
-| `sp_create_hair_3d` | `physics_compile_hair_strands` | Independent multi-strand 3D hair |
-| `sp_create_ragdolls_3d` | `physics_compile_ragdoll_swarm_3d` | 3D 8-joint articulated ragdoll swarm |
-| `sp_create_nbody_3d` | `physics_compile_nbody_gravity_3d` | 3D Newtonian `1/r²` N-body gravity |
-| `sp_create_fluid_2d` | `physics_compile_fluid_navier_stokes` | 2D Navier-Stokes fluid & RGB smoke |
-| `sp_create_softbody_3d` | `physics_compile_softbody_3d` | 3D `32×8×8` volumetric jelly soft-body |
-| `sp_create_cloth_3d` | `physics_compile_cloth_mesh` | 3D elastic cloth mesh |
-| `sp_create_wave_2d` | `physics_compile_wave_tank` | 2D isotropic wave optics + solid obstacles |
-| `sp_create_blast_2d` | `physics_compile_destruction_blast` | 2D fracture, shockwave & fire/smoke |
-
-### 2.5 High-Level Containers & Multi-Lane World Bus (24 functions)
-
-| Group | Functions | Behavior |
-|---|---|---|
-| **Tiled Open World** (`SPTiledWorld`, 6) | `sp_tiled_create`, `sp_tiled_destroy`, `sp_tiled_set_body`, `sp_tiled_get_body`, `sp_tiled_step`, `sp_tiled_kernel` | Manages `grid_x × grid_z` spatial tiles backed by `physics_compile_spatial_tiled_3d`; validates FP16 bounds (`tile_span`, `floor_y`, `dt`, `gravity`), steps on ANE, and migrates bodies crossing tile edges into neighboring tile slots. |
-| **Streamed Particles** (`SPParticleStream`, 6) | `sp_particle_stream_create`, `sp_particle_stream_destroy`, `sp_particle_stream_step`, `sp_particle_stream_total_count`, `sp_particle_stream_chunk_count`, `sp_particle_stream_chunk_kernel` | Orchestrates `num_chunks` particle kernels (`sp_create_particles_3d`) stepped in concurrent pairs via `sp_step_dual` for 2M–8M+ live 3D particles. |
-| **Dynamic N-Lane World Bus** (`SPWorldBus`, 12) | `sp_scene_manifest_default`, `sp_bus_create`, `sp_bus_destroy`, `sp_bus_load_module`, `sp_bus_unload_module`, `sp_bus_is_loaded`, `sp_bus_get_kernel`, `sp_bus_active_module_count`, `sp_bus_lane_capacity`, `sp_bus_set_command`, `sp_bus_step_lanes_async_metal`, `sp_bus_step_async_metal` | Lazy-compiles up to 32 `SPModuleKind` kernels sharing one live `SPCommandPacket` `IOSurface`. `sp_bus_step_lanes_async_metal` atomically validates all lanes (rejecting unloaded modules, `signal_event`/`io_seq` aliasing mismatches, and cumulative `UINT64_MAX` overflow), pins shared kernels/events to preserve ordering, and folds arbitrary lane counts onto `hw.num_anes` concurrent worker lanes (`sp_bus_step_async_metal` is the 2-lane wrapper). |
+| `sp_create_obb_3d` | `physics_compile_obb_3d` |
+| `sp_create_trimesh_capsule_3d` | `physics_compile_trimesh_capsule_world_3d` |
+| `sp_create_raycast_trimesh_3d` | `physics_compile_raycast_trimesh_3d` |
+| `sp_create_raycast_spheres_3d` | `physics_compile_raycast_batch_3d` |
+| `sp_create_shape_sweeps_3d` | `physics_compile_shape_sweeps_3d` |
+| `sp_create_joints_3d` | `physics_compile_joint_constraints_3d` |
+| `sp_create_vehicles_3d` | `physics_compile_vehicles_3d` |
+| `sp_create_neural_sdf_3d` | `physics_compile_neural_sdf_world_3d` |
+| `sp_create_xpbd_breakable_3d` | `physics_compile_xpbd_breakable_3d` |
+| `sp_create_ccd_bullets_3d` | `physics_compile_ccd_bullets_3d` |
+| `sp_create_dynamic_trimesh_3d` | `physics_compile_dynamic_trimesh_3d` |
+| `sp_create_rigid_bodies_cmd_3d` | `physics_compile_rigid_bodies_cmd_3d` |
+| `sp_create_vehicles_cmd_3d` | `physics_compile_vehicles_cmd_3d` |
+| `sp_create_double_fp16_stack_3d` | `physics_compile_double_fp16_stack_3d` |
+| `sp_create_bitonic_broadphase_3d` | `physics_compile_bitonic_broadphase_3d` |
+| `sp_create_continuum_25d` | `physics_compile_continuum_25d` |
+| `sp_create_material_fracture_3d` | `physics_compile_material_fracture_3d` |
+| `sp_create_peridynamic_shell_25d` | `physics_compile_peridynamic_shell_25d` |
+| `sp_create_volumetric_fog_3d` | `physics_compile_volumetric_fog_3d` |
+| `sp_create_shockwave_euler_3d` | `physics_compile_shockwave_euler_3d` |
+| `sp_create_wet_body_film_3d` | `physics_compile_wet_body_film_3d` |
+| `sp_create_wet_cloth_3d` | `physics_compile_wet_cloth_3d` |
+| `sp_create_wet_hair_3d` | `physics_compile_wet_hair_3d` |
+| `sp_create_acoustic_diffraction_25d` | `physics_compile_acoustic_diffraction_25d` |
+| `sp_create_neural_multigrid_2d` | `physics_compile_neural_multigrid_2d` |
+| `sp_create_qtt_diffusion_128` | `physics_compile_qtt_diffusion_128` |
+| `sp_create_koopman_phnn_coupler` | `physics_compile_koopman_phnn_coupler` |
+| `sp_create_parareal_fine_batch_2d` | `physics_compile_parareal_fine_batch_2d` |
+| `sp_create_parareal_coarse_2d` | `physics_compile_parareal_coarse_2d` |
+| `sp_create_radiative_gi_2d` | `physics_compile_radiative_gi_2d` |
+| `sp_create_gameplay_3d` | `physics_compile_gameplay_world_3d` |
+| `sp_create_rigid_bodies_3d` | `physics_compile_rigid_bodies_3d` |
+| `sp_create_particles_3d` | `physics_compile_particles_massive_3d` |
+| `sp_create_hair_3d` | `physics_compile_hair_strands` |
+| `sp_create_ragdolls_3d` | `physics_compile_ragdoll_swarm_3d` |
+| `sp_create_nbody_3d` | `physics_compile_nbody_gravity_3d` |
+| `sp_create_fluid_2d` | `physics_compile_fluid_navier_stokes` |
+| `sp_create_softbody_3d` | `physics_compile_softbody_3d` |
+| `sp_create_cloth_3d` | `physics_compile_cloth_mesh` |
+| `sp_create_wave_2d` | `physics_compile_wave_tank` |
+| `sp_create_blast_2d` | `physics_compile_destruction_blast` |
 
 ---
 
@@ -172,7 +129,8 @@ All private `AppleNeuralEngine.framework` interaction is localized inside `engin
 | `ane_destroy_kernel(k)` | Tears down requests, model, state surfaces, and owned/retained command surfaces. |
 | `ane_write_state_f32` / `ane_read_state_f32` | FP32↔FP16 state transfer into/out of current active `IOSurface` (checks non-NULL base pointer). |
 | `ane_write_cmd_f32` | Locks next command ring `IOSurface`, writes FP16 command payload, and advances `cmdRingIdx` / marks `syncReqDirty` only if lock & base succeed. |
-| `ane_create_cmd_surface` / `ane_release_cmd_surface` / `ane_write_cmd_surface_f32` / `ane_bind_shared_cmd_surface` | Standalone shared command `IOSurface` lifecycle so `SPWorldBus` can broadcast one command buffer across all command-enabled kernels. |
+| `ane_create_cmd_surface` / `ane_release_cmd_surface` / `ane_write_cmd_surface_f32` / `ane_bind_shared_cmd_surface` | Standalone shared command `IOSurface` lifecycle (`ane_write_cmd_surface_f32` returns `bool`) so `SPWorldBus` can broadcast one command buffer across all command-enabled kernels. |
+| `ane_validate_shared_event` | Pre-flight checks that a `void *` event handle can bridge to `IOSurfaceSharedEvent` (or exposes CPU fallback selectors when `hwFenceFallbackActive`) before any batch dispatch. |
 | `ane_lock_state_fp16` / `ane_unlock_state_fp16` / `ane_state_elem_count` / `ane_get_zero_copy_buffers` | Direct FP16 pointer access, element count query, and zero-copy Metal buffer exposure. |
 | `ane_step` / `ane_step_async_hw_sync` / `ane_step_async_hw_sync_ex` / `ane_step_async_chain_multi` / `ane_step_dual` / `ane_step_dual_multi` | Synchronous single/dual stepping and asynchronous hardware-fenced single/chained stepping. |
 | `ane_get_cache_stats` / `ane_get_cpu_state_lock_count` / `ane_reset_cpu_state_lock_count` / `ane_verify_fail_closed` | Cache counters, CPU-lock audit counters, and fail-closed compiler proof. |
@@ -320,7 +278,7 @@ All private `AppleNeuralEngine.framework` interaction is localized inside `engin
 
 | Make Target | Source File | What It Verifies on Live ANE Silicon |
 |---|---|---|
-| `make verify-code-tester` | `tests/verify_code_tester.mm` | 43 pass/fail regression & hardening gates + 1 informational lifecycle sanity check: runtime selector/generation probing, IORegistry power enumeration, N-lane bus aliasing/overflow, FP16 edge-case numerics (`obb_3d`, `raycast_trimesh_3d`, `continuum_25d` 512×512 `reduce_mean` + `dt`, `SPTiledWorld` parked slots, `nbody`, `ragdoll invm`, `euler3d` symmetry, `koopman`, `double-fp16` exact power-of-2 `carryQ`, `multigrid`, `dynamic trimesh`, `sliver tris`, `bounds`). |
+| `make verify-code-tester` | `tests/verify_code_tester.mm` | 53 pass/fail regression & Principal-Engine gates + 1 informational lifecycle sanity check: runtime selector/generation probing, IORegistry power enumeration, N-lane bus aliasing/overflow/pre-flight event validation, handle churn (240 cycles), seeded bus & scalar fuzzing + atomic rollback, domain symmetry, 60-step bitwise determinism + save/reload roundtrip, hot-path 0-lock latency + concurrent telemetry, and FP16 edge-case numerics across all solvers. |
 | `make verify-sdk` | `tests/verify_c_sdk.c` | Pure-C11 (`-std=c11`) link & execution proof against `build/libstarphysics.a` (`SPTiledWorld` migration, 2.1M streamed particles, XPBD, CCD, dynamic trimesh). |
 | `make verify` | `tests/verify_ane_only.mm` | Core 8-part fail-closed & Dual-ANE verification (wave, cloth, rigid, blast, power states). |
 | `make verify-full` | `tests/verify_full_suite.mm` | 1,024-body City, N-body, Navier-Stokes fluid, 3D soft-body, 32 ragdolls, 262k particles & 512-strand hair. |

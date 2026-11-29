@@ -93,7 +93,8 @@ void ane_write_cmd_f32(ANEKernel *k, const float *cmdF32, size_t count);
 bool ane_bind_shared_cmd_surface(ANEKernel *k, void *ioSurfaceRef);
 void *ane_create_cmd_surface(size_t cmdElemsFP16);
 void ane_release_cmd_surface(void *ioSurfaceRef);
-void ane_write_cmd_surface_f32(void *ioSurfaceRef, const float *cmdF32, size_t count);
+bool ane_write_cmd_surface_f32(void *ioSurfaceRef, const float *cmdF32, size_t count);
+bool ane_validate_shared_event(void *ev, bool needSignal, bool needWait, char *errBuf, size_t errBufSize);
 
 __fp16 *ane_lock_state_fp16(ANEKernel *k, bool readOnly);
 void ane_unlock_state_fp16(ANEKernel *k, bool readOnly);

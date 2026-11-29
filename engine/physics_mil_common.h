@@ -37,19 +37,24 @@ static inline uint8_t *pack_multi_fp16_chunks(const std::vector<std::vector<floa
         if (outBytes) *outBytes = 0;
         return NULL;
     }
-    *(uint32_t *)(buf + 0) = 1;
-    *(uint32_t *)(buf + 4) = 2;
+    uint32_t hdrVer = 1, hdrType = 2;
+    memcpy(buf + 0, &hdrVer, sizeof(hdrVer));
+    memcpy(buf + 4, &hdrType, sizeof(hdrType));
     for (size_t c = 0; c < chunks.size(); c++) {
         size_t off = (size_t)outOffsets[c];
         size_t dataBytes = chunks[c].size() * sizeof(uint16_t);
-        *(uint32_t *)(buf + off + 0) = 0xDEADBEEF;
-        *(uint32_t *)(buf + off + 4) = 2;
-        *(uint64_t *)(buf + off + 8) = (uint64_t)dataBytes;
-        *(uint64_t *)(buf + off + 16) = (uint64_t)(off + 64);
-        uint16_t *dst = (uint16_t *)(buf + off + 64);
+        uint32_t magic = 0xDEADBEEF;
+        uint32_t dtype = 2;
+        uint64_t uDataBytes = (uint64_t)dataBytes;
+        uint64_t uDataOff = (uint64_t)(off + 64);
+        memcpy(buf + off + 0, &magic, sizeof(magic));
+        memcpy(buf + off + 4, &dtype, sizeof(dtype));
+        memcpy(buf + off + 8, &uDataBytes, sizeof(uDataBytes));
+        memcpy(buf + off + 16, &uDataOff, sizeof(uDataOff));
+        uint8_t *dst = buf + off + 64;
         for (size_t i = 0; i < chunks[c].size(); i++) {
             __fp16 h = (__fp16)chunks[c][i];
-            memcpy(&dst[i], &h, 2);
+            memcpy(dst + i * 2, &h, 2);
         }
     }
     if (outBytes) *outBytes = cur;

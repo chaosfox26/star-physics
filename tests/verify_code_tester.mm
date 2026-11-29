@@ -6,6 +6,12 @@
 #import <stdio.h>
 #import <math.h>
 #import <string.h>
+#import <limits.h>
+#import <float.h>
+#import <mach/mach.h>
+#import <mach/mach_time.h>
+#import <thread>
+#import <vector>
 
 int main() {
     @autoreleasepool {
@@ -1201,6 +1207,451 @@ int main() {
                     fails++;
                 } else {
                     printf("PASS [QP2-D8-EXACT]: double_fp16_stack_3d exact carry at power-of-2 halfArena=8.0m (yEnd=%.4f)\n", yEnd);
+                }
+            }
+        }
+
+        {
+            SPKernel *k = sp_create_continuum_25d(64, 1, 1.0f / 120.0f, 0.6745f, err, sizeof(err));
+            if (!k) {
+                printf("FAIL [PA-FTZ-OOB]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                const size_t tot = (size_t)12 * 64 * 64;
+                std::vector<float> st(tot, 0.0f);
+                for (size_t i = 0; i < 64 * 64; i++) st[64 * 64 + i] = 1.0f;
+                sp_write_state_f32(k, st.data(), tot);
+                SPCommandPacket pkt = {};
+                pkt.blast_x = 10.0f; pkt.blast_z = 10.0f; pkt.blast_power = 2.0f; pkt.blast_radius = 0.25f;
+                sp_write_cmd(k, &pkt);
+                sp_step(k, err, sizeof(err));
+                sp_read_state_f32(k, st.data(), tot);
+                int bad = 0;
+                for (float v : st) if (!isfinite(v)) bad++;
+                if (bad > 0) {
+                    printf("FAIL [PA-FTZ-OOB]: off-grid continuum_25d produced %d NaN/Inf (FTZ 0/0)\n", bad);
+                    fails++;
+                } else {
+                    printf("PASS [PA-FTZ-OOB]: continuum_25d off-grid crater stayed 100%% finite (normal FP16 c_meps)\n");
+                }
+                sp_destroy_kernel(k);
+            }
+        }
+
+        {
+            SPKernel *k = sp_create_gameplay_3d(32, 1.0f / 60.0f, 12.0f, -2.5f, 9.81f, err, sizeof(err));
+            if (!k) {
+                printf("FAIL [PA-GAME-RV2]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                const int N = 32;
+                float st[10 * 32] = {0};
+                st[0 * N + 0] = -8.0f; st[1 * N + 0] = 0.0f; st[3 * N + 0] = +150.0f; st[6 * N + 0] = 0.25f; st[7 * N + 0] = 1.0f; st[8 * N + 0] = 100.0f;
+                st[0 * N + 1] = +8.0f; st[1 * N + 1] = 0.0f; st[3 * N + 1] = -150.0f; st[6 * N + 1] = 0.25f; st[7 * N + 1] = 1.0f; st[8 * N + 1] = 100.0f;
+                sp_write_state_f32(k, st, 10 * N);
+                sp_step(k, err, sizeof(err));
+                sp_read_state_f32(k, st, 10 * N);
+                bool ok = isfinite(st[8 * N + 0]) && isfinite(st[8 * N + 1]) && fabsf(st[8 * N + 0] - 100.0f) < 1.0f;
+                if (!ok) {
+                    printf("FAIL [PA-GAME-RV2]: non-touching high-speed HP corrupted (hp0=%.3f hp1=%.3f)\n", st[8 * N + 0], st[8 * N + 1]);
+                    fails++;
+                } else {
+                    printf("PASS [PA-GAME-RV2]: gameplay_3d non-touching high-speed rv2 stayed finite (hp0=%.1f)\n", st[8 * N + 0]);
+                }
+                sp_destroy_kernel(k);
+            }
+        }
+
+        {
+            SPKernel *kR = sp_create_raycast_spheres_3d(32, err, sizeof(err));
+            SPKernel *kS = sp_create_shape_sweeps_3d(32, err, sizeof(err));
+            SPTriangle3D farTri = {{-5.0f, -5.0f, -120.0f}, {5.0f, -5.0f, -120.0f}, {0.0f, 5.0f, -120.0f}};
+            SPKernel *kT = sp_create_raycast_trimesh_3d(32, &farTri, 1, err, sizeof(err));
+            if (!kR || !kS || !kT) {
+                printf("FAIL [PA-RAY-LONG]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                const int N = 32;
+                float rSt[10 * 32] = {0};
+                rSt[0 * N + 0] = 10.0f; rSt[3 * N + 0] = 1.0f;
+                rSt[7 * N + 0] = 300.0f;
+                sp_write_state_f32(kR, rSt, 10 * N);
+                sp_step(kR, err, sizeof(err));
+                sp_read_state_f32(kR, rSt, 10 * N);
+                bool rOk = isfinite(rSt[0 * N + 0]) && rSt[1 * N + 0] > 0.5f && fabsf(rSt[0 * N + 0] - 9.0f) < 0.25f;
+
+                float sSt[14 * 32] = {0};
+                sSt[3 * N + 0] = 300.0f; sSt[6 * N + 0] = 0.5f;
+                sSt[7 * N + 0] = 150.0f; sSt[10 * N + 0] = 0.5f;
+                sp_write_state_f32(kS, sSt, 14 * N);
+                sp_step(kS, err, sizeof(err));
+                sp_read_state_f32(kS, sSt, 14 * N);
+                bool sOk = isfinite(sSt[11 * N + 0]) && sSt[12 * N + 0] > 0.5f && fabsf(sSt[11 * N + 0] - 0.497f) < 0.05f;
+
+                float tSt[8 * 32] = {0};
+                tSt[5 * N + 0] = -1.0f;
+                sp_write_state_f32(kT, tSt, 8 * N);
+                sp_step(kT, err, sizeof(err));
+                sp_read_state_f32(kT, tSt, 8 * N);
+                bool tOk = isfinite(tSt[0 * N + 0]) && tSt[1 * N + 0] < 0.5f && fabsf(tSt[0 * N + 0] - 100.0f) < 0.5f;
+
+                if (!rOk || !sOk || !tOk) {
+                    printf("FAIL [PA-RAY-LONG]: rOk=%d(t=%.2f,h=%.2f) sOk=%d(t=%.3f,h=%.2f) tOk=%d(t=%.2f,h=%.2f)\n",
+                        rOk, rSt[0 * N + 0], rSt[1 * N + 0], sOk, sSt[11 * N + 0], sSt[12 * N + 0], tOk, tSt[0 * N + 0], tSt[1 * N + 0]);
+                    fails++;
+                } else {
+                    printf("PASS [PA-RAY-LONG]: scaled ray/sweep length (d=300) and >c_miss range gate verified\n");
+                }
+            }
+            if (kR) sp_destroy_kernel(kR);
+            if (kS) sp_destroy_kernel(kS);
+            if (kT) sp_destroy_kernel(kT);
+        }
+
+        {
+            char e1[64], e2[64], e3[64];
+            memset(e1, 'X', sizeof(e1)); memset(e2, 'X', sizeof(e2)); memset(e3, 'X', sizeof(e3));
+            bool f1 = (sp_step(NULL, e1, sizeof(e1)) < 0.0) && (memchr(e1, '\0', sizeof(e1)) != NULL) && (e1[0] != '\0');
+            bool f2 = (sp_tiled_step(NULL, NULL, e2, sizeof(e2)) < 0.0) && (memchr(e2, '\0', sizeof(e2)) != NULL) && (e2[0] != '\0');
+            bool f3 = (!sp_bus_load_module(NULL, SP_MOD_WAVE, e3, sizeof(e3))) && (memchr(e3, '\0', sizeof(e3)) != NULL) && (e3[0] != '\0');
+
+            uint32_t mask2 = (1u << SP_MOD_WET_BODY_FILM) | (1u << SP_MOD_WET_CLOTH);
+            SPSceneManifest man = sp_scene_manifest_default(mask2);
+            SPWorldBus *bus = sp_bus_create(&man, err, sizeof(err));
+            bool f4 = false;
+            if (bus) {
+                id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+                id<MTLSharedEvent> ev0 = [dev newSharedEvent];
+                NSObject *bogus = [NSObject new];
+                uint64_t s0 = 0, s1 = 0;
+                SPBusLaneDispatch badEvBatch[2] = {
+                    {SP_MOD_WET_BODY_FILM, 1, (__bridge void *)ev0, &s0},
+                    {SP_MOD_WET_CLOTH, 1, (__bridge void *)bogus, &s1},
+                };
+                f4 = !sp_bus_step_lanes_async_metal(bus, badEvBatch, 2, NULL, 0, err, sizeof(err)) && s0 == 0 && s1 == 0;
+                sp_bus_destroy(bus);
+            }
+            if (!(f1 && f2 && f3 && f4)) {
+                printf("FAIL [PA-ERRBUF]: errbuf/preflight checks failed (%d/%d/%d/%d)\n", f1, f2, f3, f4);
+                fails++;
+            } else {
+                printf("PASS [PA-ERRBUF]: NUL-terminated err_buf on NULL handles + atomic pre-flight invalid event rejection\n");
+            }
+        }
+
+        {
+            auto getRssMB = []() -> double {
+                mach_task_basic_info info;
+                mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+                if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0.0;
+                return (double)info.resident_size / (1024.0 * 1024.0);
+            };
+            double rssWarm = 0.0;
+            bool churnOk = true;
+            for (int c = 0; c < 120; c++) {
+                SPKernel *kw = sp_create_wave_2d(32, 1, err, sizeof(err));
+                SPKernel *kr = sp_create_rigid_bodies_cmd_3d(32, 1.0f / 60.0f, 8.0f, -2.5f, err, sizeof(err));
+                if (!kw || !kr || sp_step(kw, err, sizeof(err)) < 0.0 || sp_step(kr, err, sizeof(err)) < 0.0) {
+                    churnOk = false;
+                }
+                sp_destroy_kernel(kw);
+                sp_destroy_kernel(kr);
+                sp_destroy_kernel(NULL);
+                sp_tiled_destroy(NULL);
+                sp_particle_stream_destroy(NULL);
+                sp_bus_destroy(NULL);
+                if (!churnOk) break;
+                if (c == 39) rssWarm = getRssMB();
+            }
+            double rssEnd = getRssMB();
+            double deltaMB = rssEnd - rssWarm;
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+            const double maxDeltaMB = 512.0;
+#else
+            const double maxDeltaMB = 16.0;
+#endif
+#else
+            const double maxDeltaMB = 16.0;
+#endif
+            if (!churnOk || deltaMB > maxDeltaMB) {
+                printf("FAIL [PE-CHURN]: churnOk=%d rssWarm=%.1fMB rssEnd=%.1fMB delta=%.1fMB (limit=%.1fMB)\n", churnOk, rssWarm, rssEnd, deltaMB, maxDeltaMB);
+                fails++;
+            } else {
+                printf("PASS [PE-CHURN]: 240 kernel create/step/destroy cycles bounded (warm=%.1fMB end=%.1fMB delta=%+.1fMB)\n",
+                    rssWarm, rssEnd, deltaMB);
+            }
+        }
+
+        {
+            uint32_t mask2 = (1u << SP_MOD_WET_BODY_FILM) | (1u << SP_MOD_WET_CLOTH);
+            SPSceneManifest man = sp_scene_manifest_default(mask2);
+            SPWorldBus *bus = sp_bus_create(&man, err, sizeof(err));
+            if (!bus) {
+                printf("FAIL [PE-FUZZ-BUS]: bus create failed (%s)\n", err);
+                fails++;
+            } else {
+                id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+                id<MTLSharedEvent> ev[3] = {[dev newSharedEvent], [dev newSharedEvent], [dev newSharedEvent]};
+                NSObject *bogus = [NSObject new];
+                uint64_t seq[3] = {0, 0, 0};
+                uint32_t rng = 0x57A4F022u;
+                auto nextU32 = [&]() -> uint32_t { rng = rng * 1664525u + 1013904223u; return rng; };
+
+                int accepted = 0, rejected = 0;
+                bool rollbackOk = true;
+                sp_reset_cpu_state_lock_count();
+                for (int it = 0; it < 300; it++) {
+                    uint64_t pre[3] = {seq[0], seq[1], seq[2]};
+                    int mode = (int)(nextU32() % 6u);
+                    bool ok = false;
+                    if (mode == 0) {
+                        SPBusLaneDispatch d[2] = {
+                            {SP_MOD_WET_BODY_FILM, 1, (__bridge void *)ev[0], &seq[0]},
+                            {SP_MOD_WET_CLOTH, 1, (__bridge void *)ev[1], &seq[1]},
+                        };
+                        ok = sp_bus_step_lanes_async_metal(bus, d, 2, NULL, 0, err, sizeof(err));
+                    } else if (mode == 1) {
+                        SPBusLaneDispatch d[2] = {
+                            {SP_MOD_WET_BODY_FILM, 1, (__bridge void *)ev[0], &seq[0]},
+                            {SP_MOD_WAVE, 1, (__bridge void *)ev[1], &seq[1]},
+                        };
+                        ok = sp_bus_step_lanes_async_metal(bus, d, 2, NULL, 0, err, sizeof(err));
+                    } else if (mode == 2) {
+                        SPBusLaneDispatch d[2] = {
+                            {SP_MOD_WET_BODY_FILM, 1, (__bridge void *)ev[0], &seq[0]},
+                            {SP_MOD_WET_CLOTH, 1, (__bridge void *)ev[1], &seq[0]},
+                        };
+                        ok = sp_bus_step_lanes_async_metal(bus, d, 2, NULL, 0, err, sizeof(err));
+                    } else if (mode == 3) {
+                        SPBusLaneDispatch d[2] = {
+                            {SP_MOD_WET_BODY_FILM, 1, (__bridge void *)ev[0], &seq[0]},
+                            {SP_MOD_WET_CLOTH, 1, (__bridge void *)bogus, &seq[1]},
+                        };
+                        ok = sp_bus_step_lanes_async_metal(bus, d, 2, NULL, 0, err, sizeof(err));
+                    } else if (mode == 4) {
+                        uint64_t ovf = UINT64_MAX - 1;
+                        SPBusLaneDispatch d[2] = {
+                            {SP_MOD_WET_BODY_FILM, 1, (__bridge void *)ev[2], &ovf},
+                            {SP_MOD_WET_CLOTH, 1, (__bridge void *)ev[2], &ovf},
+                        };
+                        ok = sp_bus_step_lanes_async_metal(bus, d, 2, NULL, 0, err, sizeof(err));
+                        if (ok || ovf != UINT64_MAX - 1) rollbackOk = false;
+                    } else {
+                        SPBusLaneDispatch d[2] = {
+                            {SP_MOD_WET_BODY_FILM, -1, (__bridge void *)ev[0], &seq[0]},
+                            {SP_MOD_WET_CLOTH, 1, (__bridge void *)ev[1], &seq[1]},
+                        };
+                        ok = sp_bus_step_lanes_async_metal(bus, d, 2, NULL, 0, err, sizeof(err));
+                    }
+                    if (ok) {
+                        accepted++;
+                        if (mode != 0) rollbackOk = false;
+                    } else {
+                        rejected++;
+                        if (seq[0] != pre[0] || seq[1] != pre[1] || seq[2] != pre[2]) rollbackOk = false;
+                    }
+                }
+                uint64_t locks = sp_get_cpu_state_lock_count();
+                bool waited = true;
+                for (int i = 0; i < 2; i++) {
+                    if (seq[i] > 0 && ![ev[i] waitUntilSignaledValue:seq[i] timeoutMS:3000]) waited = false;
+                }
+                sp_bus_destroy(bus);
+                if (!rollbackOk || !waited || locks != 0 || accepted == 0 || rejected == 0) {
+                    printf("FAIL [PE-FUZZ-BUS]: rollback=%d waited=%d locks=%llu acc=%d rej=%d\n",
+                        rollbackOk, waited, (unsigned long long)locks, accepted, rejected);
+                    fails++;
+                } else {
+                    printf("PASS [PE-FUZZ-BUS]: 300 seeded bus fuzz iters (seed=0x57A4F022, acc=%d rej=%d, 100%% atomic rollback, 0 CPU locks)\n",
+                        accepted, rejected);
+                }
+            }
+        }
+
+        {
+            uint32_t rng = 0xC0DE7E57u;
+            auto nextU32 = [&]() -> uint32_t { rng = rng * 1664525u + 1013904223u; return rng; };
+            const float badFloats[8] = {0.0f, -0.0f, NAN, INFINITY, -INFINITY, 1e-40f, FLT_MAX, -FLT_MAX};
+            const int badInts[6] = {INT_MIN, -100, -1, 0, 1000000, INT_MAX};
+            bool fuzzOk = true;
+            for (int it = 0; it < 200; it++) {
+                float f = badFloats[nextU32() % 8u];
+                int n = badInts[nextU32() % 6u];
+                if (sp_create_rigid_bodies_3d(n, f, f, f, f, err, sizeof(err)) != NULL) fuzzOk = false;
+                if (sp_tiled_create(n, n, n, f, f, f, f, err, sizeof(err)) != NULL) fuzzOk = false;
+                if (sp_create_continuum_25d(n, n, f, f, err, sizeof(err)) != NULL) fuzzOk = false;
+                (void)ane_parse_architecture_generation((it & 1) ? "" : "h99999999999999");
+            }
+            if (!fuzzOk) {
+                printf("FAIL [PE-FUZZ-API]: seeded adversarial scalar fuzzing accepted an invalid input\n");
+                fails++;
+            } else {
+                printf("PASS [PE-FUZZ-API]: 200 seeded adversarial scalar fuzz iters (seed=0xC0DE7E57) cleanly rejected with 0 crashes\n");
+            }
+        }
+
+        {
+            SPKernel *kRB = sp_create_rigid_bodies_3d(32, 1.0f / 120.0f, 8.0f, -2.5f, 9.81f, err, sizeof(err));
+            SPKernel *kWv = sp_create_wave_2d(64, 2, err, sizeof(err));
+            SPKernel *kD8 = sp_create_double_fp16_stack_3d(32, 2, 1.0f / 120.0f, 8.0f, -2.5f, 0.0f, err, sizeof(err));
+            if (!kRB || !kWv || !kD8) {
+                printf("FAIL [PE-SYMMETRY]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                float rb[8 * 32] = {0};
+                rb[0 * 32 + 0] = -1.2f; rb[1 * 32 + 0] = 0.0f; rb[3 * 32 + 0] = +3.0f; rb[6 * 32 + 0] = 0.4f; rb[7 * 32 + 0] = 1.0f;
+                rb[0 * 32 + 1] = +1.2f; rb[1 * 32 + 1] = 0.0f; rb[3 * 32 + 1] = -3.0f; rb[6 * 32 + 1] = 0.4f; rb[7 * 32 + 1] = 1.0f;
+                for (int i = 2; i < 32; i++) rb[1 * 32 + i] = -50.0f;
+                sp_write_state_f32(kRB, rb, 8 * 32);
+                for (int s = 0; s < 30; s++) sp_step(kRB, err, sizeof(err));
+                sp_read_state_f32(kRB, rb, 8 * 32);
+                bool symRB = fabsf(rb[0 * 32 + 0] + rb[0 * 32 + 1]) < 0.02f &&
+                             fabsf(rb[3 * 32 + 0] + rb[3 * 32 + 1]) < 0.05f &&
+                             fabsf(rb[1 * 32 + 0] - rb[1 * 32 + 1]) < 0.02f;
+
+                std::vector<float> wv(3 * 64 * 64, 0.0f);
+                for (size_t i = 0; i < 64 * 64; i++) wv[2 * 64 * 64 + i] = 1.0f;
+                wv[0 * 64 * 64 + 32 * 64 + 32] = 4.0f;
+                sp_write_state_f32(kWv, wv.data(), wv.size());
+                for (int s = 0; s < 4; s++) sp_step(kWv, err, sizeof(err));
+                sp_read_state_f32(kWv, wv.data(), wv.size());
+                float uL = wv[32 * 64 + 28], uR = wv[32 * 64 + 36], uU = wv[28 * 64 + 32], uD = wv[36 * 64 + 32];
+                bool symWv = fabsf(uL - uR) < 1e-3f && fabsf(uL - uU) < 1e-3f && fabsf(uU - uD) < 1e-3f;
+
+                float d8[14 * 32] = {0};
+                for (int i = 2; i < 32; i++) d8[1 * 32 + i] = -40.0f;
+                d8[0 * 32 + 0] = 0.0f; d8[1 * 32 + 0] = 0.0f; d8[9 * 32 + 0] = 0.5f; d8[10 * 32 + 0] = 0.5f; d8[11 * 32 + 0] = 0.5f; d8[12 * 32 + 0] = 1.0f; d8[13 * 32 + 0] = 1.0f;
+                d8[0 * 32 + 1] = 0.0f; d8[1 * 32 + 1] = 0.2f; d8[9 * 32 + 1] = 0.5f; d8[10 * 32 + 1] = 0.5f; d8[11 * 32 + 1] = 0.5f; d8[12 * 32 + 1] = 1.0f; d8[13 * 32 + 1] = 1.0f;
+                sp_write_state_f32(kD8, d8, 14 * 32);
+                sp_step(kD8, err, sizeof(err));
+                sp_read_state_f32(kD8, d8, 14 * 32);
+                bool symD8 = fabsf(d8[0 * 32 + 0]) < 1e-3f && fabsf(d8[0 * 32 + 1]) < 1e-3f;
+
+                if (!symRB || !symWv || !symD8) {
+                    printf("FAIL [PE-SYMMETRY]: symRB=%d symWv=%d(%.4f/%.4f/%.4f/%.4f) symD8=%d(x0=%.4f x1=%.4f)\n",
+                        symRB, symWv, uL, uR, uU, uD, symD8, d8[0 * 32 + 0], d8[0 * 32 + 1]);
+                    fails++;
+                } else {
+                    printf("PASS [PE-SYMMETRY]: mirrored rigid3D, 4-way wave reflection, and dx==0 double-FP16 symmetry verified\n");
+                }
+            }
+            if (kRB) sp_destroy_kernel(kRB);
+            if (kWv) sp_destroy_kernel(kWv);
+            if (kD8) sp_destroy_kernel(kD8);
+        }
+
+        {
+            SPKernel *kA = sp_create_gameplay_3d(64, 1.0f / 60.0f, 8.0f, -2.5f, 9.81f, err, sizeof(err));
+            SPKernel *kB = sp_create_gameplay_3d(64, 1.0f / 60.0f, 8.0f, -2.5f, 9.81f, err, sizeof(err));
+            SPKernel *kC = sp_create_gameplay_3d(64, 1.0f / 60.0f, 8.0f, -2.5f, 9.81f, err, sizeof(err));
+            if (!kA || !kB || !kC) {
+                printf("FAIL [PE-DET-RT]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                const int N = 64;
+                std::vector<float> init(10 * N, 0.0f);
+                for (int i = 0; i < N; i++) {
+                    init[0 * N + i] = -3.0f + (float)(i % 8) * 0.85f;
+                    init[1 * N + i] = 0.5f + (float)(i / 8) * 0.75f;
+                    init[2 * N + i] = -1.5f + (float)(i % 4) * 1.0f;
+                    init[3 * N + i] = (i & 1) ? 1.5f : -1.5f;
+                    init[6 * N + i] = 0.25f;
+                    init[7 * N + i] = 1.0f;
+                    init[8 * N + i] = 100.0f;
+                }
+                sp_write_state_f32(kA, init.data(), init.size());
+                sp_write_state_f32(kB, init.data(), init.size());
+                for (int s = 0; s < 60; s++) sp_step(kA, err, sizeof(err));
+                for (int s = 0; s < 30; s++) sp_step(kB, err, sizeof(err));
+                std::vector<float> mid(10 * N, 0.0f);
+                sp_read_state_f32(kB, mid.data(), mid.size());
+                sp_write_state_f32(kC, mid.data(), mid.size());
+                for (int s = 0; s < 30; s++) sp_step(kC, err, sizeof(err));
+                for (int s = 0; s < 30; s++) sp_step(kB, err, sizeof(err));
+
+                const uint16_t *pA = (const uint16_t *)sp_lock_state_fp16(kA, true);
+                const uint16_t *pB = (const uint16_t *)sp_lock_state_fp16(kB, true);
+                const uint16_t *pC = (const uint16_t *)sp_lock_state_fp16(kC, true);
+                int diffAB = 0, diffAC = 0;
+                for (size_t i = 0; i < 10 * N; i++) {
+                    if (pA[i] != pB[i]) diffAB++;
+                    if (pA[i] != pC[i]) diffAC++;
+                }
+                sp_unlock_state_fp16(kA, true);
+                sp_unlock_state_fp16(kB, true);
+                sp_unlock_state_fp16(kC, true);
+                if (diffAB != 0 || diffAC != 0) {
+                    printf("FAIL [PE-DET-RT]: determinism/roundtrip mismatch (diffAB=%d diffAC=%d)\n", diffAB, diffAC);
+                    fails++;
+                } else {
+                    printf("PASS [PE-DET-RT]: 60-step bitwise determinism (0 diff bits) + mid-run save/reload roundtrip (0 diff bits)\n");
+                }
+            }
+            if (kA) sp_destroy_kernel(kA);
+            if (kB) sp_destroy_kernel(kB);
+            if (kC) sp_destroy_kernel(kC);
+        }
+
+        {
+            uint32_t mask2 = (1u << SP_MOD_WET_BODY_FILM) | (1u << SP_MOD_WET_CLOTH);
+            SPSceneManifest man = sp_scene_manifest_default(mask2);
+            SPWorldBus *bus = sp_bus_create(&man, err, sizeof(err));
+            if (!bus) {
+                printf("FAIL [PE-HOTPATH]: bus create failed (%s)\n", err);
+                fails++;
+            } else {
+                id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+                id<MTLSharedEvent> ev0 = [dev newSharedEvent];
+                id<MTLSharedEvent> ev1 = [dev newSharedEvent];
+                uint64_t s0 = 0, s1 = 0;
+                SPBusLaneDispatch d[2] = {
+                    {SP_MOD_WET_BODY_FILM, 1, (__bridge void *)ev0, &s0},
+                    {SP_MOD_WET_CLOTH, 1, (__bridge void *)ev1, &s1},
+                };
+                for (int w = 0; w < 5; w++) sp_bus_step_lanes_async_metal(bus, d, 2, NULL, 0, err, sizeof(err));
+                [ev0 waitUntilSignaledValue:s0 timeoutMS:2000];
+                [ev1 waitUntilSignaledValue:s1 timeoutMS:2000];
+
+                mach_timebase_info_data_t tb = {0, 0};
+                mach_timebase_info(&tb);
+                sp_reset_cpu_state_lock_count();
+                uint64_t t0 = mach_absolute_time();
+                bool ok = true;
+                for (int i = 0; i < 60; i++) {
+                    if (!sp_bus_step_lanes_async_metal(bus, d, 2, NULL, 0, err, sizeof(err))) { ok = false; break; }
+                }
+                uint64_t t1 = mach_absolute_time();
+                uint64_t locks = sp_get_cpu_state_lock_count();
+                bool waited = [ev0 waitUntilSignaledValue:s0 timeoutMS:3000] && [ev1 waitUntilSignaledValue:s1 timeoutMS:3000];
+                double avgSubmitUs = (double)(t1 - t0) * tb.numer / tb.denom / 1000.0 / 60.0;
+
+                std::thread th1([]() {
+                    for (int i = 0; i < 50; i++) {
+                        (void)sp_get_runtime_status();
+                        (void)sp_get_hardware_info();
+                        int p[4] = {0};
+                        (void)sp_poll_ane_power_n(p, 4);
+                    }
+                });
+                std::thread th2([]() {
+                    for (int i = 0; i < 50; i++) {
+                        uint64_t h = 0, m = 0;
+                        sp_get_cache_stats(&h, &m);
+                        (void)sp_get_cpu_state_lock_count();
+                    }
+                });
+                th1.join();
+                th2.join();
+                sp_bus_destroy(bus);
+
+                if (!ok || !waited || locks != 0 || avgSubmitUs > 2500.0) {
+                    printf("FAIL [PE-HOTPATH]: ok=%d waited=%d locks=%llu avgSubmit=%.1fus\n",
+                        ok, waited, (unsigned long long)locks, avgSubmitUs);
+                    fails++;
+                } else {
+                    printf("PASS [PE-HOTPATH]: 60 Dual-ANE bus dispatches (0 CPU locks, avg submit=%.1f us) + concurrent telemetry clean\n",
+                        avgSubmitUs);
                 }
             }
         }

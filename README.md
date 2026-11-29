@@ -79,7 +79,7 @@ make verify-sdk         # Compile & run pure-C11 SDK proof (cross-tile migration
 
 - **Private Framework Risk (Localized to One File):** All private `AppleNeuralEngine.framework` classes and selectors are probed upfront in `ane_init_runtime()` and dispatched through an internal `ANEBackendOps` vtable in `engine/ane_direct.mm`. A macOS major upgrade that renames a private selector fails cleanly with the exact missing class/selector in `SPRuntimeStatus.diagnostic` instead of raising an unhandled Objective-C exception.
 - **Hardware Fence Self-Probe & Fallback:** Startup executes a lightweight 1-op MIL 1.3 FW-to-FW `IOSurfaceSharedEvent` probe. If a future OS changes private fence keys (`kANEFDisableIOFencesUseSharedEventsKey` / `kANEFEnableFWToFWSignal`), Star Physics records the diagnostic in `SPRuntimeStatus.fence_diagnostic` and activates an explicit Direct-ANE synchronous-dispatch + shared-event signal fallback (still 100% Direct ANE, zero CPU/GPU physics).
-- **FP16 Precision & Range:** Most solvers operate in native ANE FP16 (`±65504`, `~3.9 mm` ULP at `4 m`). Use `sp_create_double_fp16_stack_3d` (`±64 m` adaptive Double-FP16 carry) or floating-origin tile shifting (`SPTiledWorld`) for high-precision stacking and large open worlds.
+- **FP16 Precision & Range:** Most solvers operate in native ANE FP16 (`±65504`, `~3.9 mm` ULP at `4 m`). Use `sp_create_double_fp16_stack_3d` (adaptive power-of-2 Double-FP16 carry covering up to `±1024 m`) or floating-origin tile shifting (`SPTiledWorld`) for high-precision stacking and large open worlds.
 - **New-OS / New-Chip Bring-Up Gate:** Run the full hardware verification suite (`make verify-code-tester` plus domain suites) after any macOS upgrade or chip transition to catch selector changes, fence regressions, or silent MIL compiler constant-folding changes.
 - **Verification Scope:** Single-ANE (`num_anes == 1`) scheduling and unsupported legacy-generation rejection are covered by static inspection and pure-logic unit tests (`ane_check_generation_floor`, `ane_probe_selectors`) on dual-ANE development hardware; interactive showcase app window/mouse events are verified by clean release compilation and static audit rather than GUI automation.
 
@@ -106,6 +106,7 @@ make install            # Build compressed lazy-loaded ANEPhysics.app (17 live t
 
 ## Documentation
 
-- [CODE_MAP.md](CODE_MAP.md) — Complete API & Code Map indexing every file, public C11 `sp_*` symbol, internal ANE runtime primitive, MIL 1.3 compiler (with tensor shapes and invariants), showcase mode/shader, and verification target.
-- [DEVELOPMENT.md](DEVELOPMENT.md) — Engineering notes, internal architecture, tensor layouts, MIL 1.3 solver math, and all relocated source code comments.
+- [API_MAP.md](API_MAP.md) — Caller-facing public C11 SDK manual (`include/star_physics.h` + `build/libstarphysics.a`): quick-start link flags, stability tiers (`Stable Core` vs. `Experimental / Lab`), all 13 public types/enums and 87 exported `sp_*` functions with ownership, error, and thread-safety contracts.
+- [CODE_MAP.md](CODE_MAP.md) — Internal contributor map indexing every repository file, `ANEBackendOps` runtime primitive, all 44 MIL 1.3 compilers (with verified tensor shapes and invariants), 17 showcase modes, 28 Metal display shaders, and all 16 verification targets.
+- [DEVELOPMENT.md](DEVELOPMENT.md) — Engineering notes, internal architecture, tensor layouts, MIL 1.3 solver math, invariant rationale, and all relocated source code comments.
 - [CREDITS.md](CREDITS.md) — Dedicated file for authorship, contributor credits, and acknowledgments (kept strictly out of source code).

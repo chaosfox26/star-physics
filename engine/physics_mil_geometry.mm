@@ -308,7 +308,7 @@ ANEKernel *physics_compile_raycast_trimesh_3d(int R, const PhysicsTri3D *tris, i
             [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> %s = const()[name = string(\"%s\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[%.6f]]]])];\n", nm, nm, v];
         };
         addC("c_zero", 0.0f); addC("c_half", 0.5f); addC("c_one", 1.0f); addC("c_one_e", 1.004f);
-        addC("c_miss", 100.0f); addC("c_eps", 0.0005f);
+        addC("c_miss", 100.0f); addC("c_maxt", 99.5f); addC("c_eps", 0.0005f);
         addC("c_500", 500.0f); addC("c_002", 0.002f); addC("c_01", 0.01f); addC("c_tol", 0.03f);
         [mil appendString:@"        fp16 z_lo = const()[name = string(\"z_lo\"), val = fp16(0.0)];\n"];
         [mil appendString:@"        fp16 o_hi = const()[name = string(\"o_hi\"), val = fp16(1.0)];\n"];
@@ -316,7 +316,7 @@ ANEKernel *physics_compile_raycast_trimesh_3d(int R, const PhysicsTri3D *tris, i
         [mil appendString:@"        fp16 uv_hi = const()[name = string(\"uv_hi\"), val = fp16(4.0)];\n"];
         [mil appendString:@"        fp16 p_lo = const()[name = string(\"p_lo\"), val = fp16(-4096.0)];\n"];
         [mil appendString:@"        fp16 p_hi = const()[name = string(\"p_hi\"), val = fp16(4096.0)];\n"];
-        [mil appendString:@"        fp16 t_hi = const()[name = string(\"t_hi\"), val = fp16(200.0)];\n"];
+        [mil appendString:@"        fp16 t_hi = const()[name = string(\"t_hi\"), val = fp16(100.0)];\n"];
 
         const char *rNames[6] = {"ox","oy","oz","dx","dy","dz"};
         for (int c = 0; c < 6; c++)
@@ -349,8 +349,9 @@ ANEKernel *physics_compile_raycast_trimesh_3d(int R, const PhysicsTri3D *tris, i
         NSString *gv  = B.clip(SRT, B.bin("mul", SRT, B.un("relu", SRT, B.bin("add", SRT, v, @"c_002")), @"c_500"), "z_lo", "o_hi");
         NSString *guv = B.clip(SRT, B.bin("mul", SRT, B.un("relu", SRT, B.bin("sub", SRT, @"c_one_e", B.bin("add", SRT, u, v))), @"c_500"), "z_lo", "o_hi");
         NSString *gt = B.clip(SRT, B.bin("mul", SRT, B.un("relu", SRT, B.bin("sub", SRT, t, @"c_01")), @"c_500"), "z_lo", "o_hi");
+        NSString *gtMax = B.clip(SRT, B.bin("mul", SRT, B.un("relu", SRT, B.bin("sub", SRT, @"c_maxt", t)), @"c_500"), "z_lo", "o_hi");
         NSString *ga = B.clip(SRT, B.bin("mul", SRT, B.un("relu", SRT, B.bin("sub", SRT, B.un("abs", SRT, a), @"c_002")), @"c_500"), "z_lo", "o_hi");
-        NSString *hit = B.bin("mul", SRT, B.bin("mul", SRT, B.bin("mul", SRT, gu, gv), B.bin("mul", SRT, guv, gt)), ga);
+        NSString *hit = B.bin("mul", SRT, B.bin("mul", SRT, B.bin("mul", SRT, gu, gv), B.bin("mul", SRT, guv, B.bin("mul", SRT, gt, gtMax))), ga);
 
         NSString *tcand = B.sel(SRT, t, @"c_miss", B.cmp("greater", SRT, hit, @"c_half"));
         NSString *tminC = B.rmin(SR1, tcand, "redT");
@@ -401,6 +402,7 @@ ANEKernel *physics_compile_trimesh_capsule_world_3d(int N, const PhysicsTri3D *t
         std::vector<float> tnx(T, 0), tny(T, 1), tnz(T, 0);
         std::vector<float> bux(T, 0), buy(T, 0), buz(T, 0);
         std::vector<float> bvx(T, 0), bvy(T, 0), bvz(T, 0);
+        std::vector<float> triAct(T, 0);
         for (int i = 0; i < numTris; i++) {
             float ax = tris[i].v0[0], ay = tris[i].v0[1], az = tris[i].v0[2];
             float bx = tris[i].v1[0], by = tris[i].v1[1], bz = tris[i].v1[2];
@@ -429,10 +431,11 @@ ANEKernel *physics_compile_trimesh_capsule_world_3d(int N, const PhysicsTri3D *t
             tnx[i] = nx / nl; tny[i] = ny / nl; tnz[i] = nz / nl;
             bux[i] = ux; buy[i] = uy; buz[i] = uz;
             bvx[i] = vx; bvy[i] = vy; bvz[i] = vz;
+            triAct[i] = 1.0f;
         }
         std::vector<uint64_t> offs;
         size_t blobBytes = 0;
-        uint8_t *blob = mil_pack_chunks_checked({v0x,v0y,v0z, e1x,e1y,e1z, e2x,e2y,e2z, tnx,tny,tnz, bux,buy,buz, bvx,bvy,bvz}, offs, &blobBytes, errBuf, errBufSize);
+        uint8_t *blob = mil_pack_chunks_checked({v0x,v0y,v0z, e1x,e1y,e1z, e2x,e2y,e2z, tnx,tny,tnz, bux,buy,buz, bvx,bvy,bvz, triAct}, offs, &blobBytes, errBuf, errBufSize);
         if (!blob) return NULL;
 
         char S1[32], SC[32], SNT[32], SNN[32], ST[32];
@@ -454,8 +457,8 @@ ANEKernel *physics_compile_trimesh_capsule_world_3d(int N, const PhysicsTri3D *t
         for (int c = 0; c < 9; c++)
             [mil appendFormat:@"        tensor<int32, [4]> b%d = const()[name = string(\"b%d\"), val = tensor<int32, [4]>([0, %d, 0, 0])];\n", c, c, c];
 
-        const char *tNames[18] = {"v0x","v0y","v0z","e1x","e1y","e1z","e2x","e2y","e2z","tnx","tny","tnz","bux","buy","buz","bvx","bvy","bvz"};
-        for (int i = 0; i < 18; i++)
+        const char *tNames[19] = {"v0x","v0y","v0z","e1x","e1y","e1z","e2x","e2y","e2z","tnx","tny","tnz","bux","buy","buz","bvx","bvy","bvz","triAct"};
+        for (int i = 0; i < 19; i++)
             [mil appendFormat:@"        tensor<fp16, %s> %s = const()[name = string(\"%s\"), val = tensor<fp16, %s>(BLOBFILE(path = string(\"@model_path/weights/weight.bin\"), offset = uint64(%llu)))];\n",
              ST, tNames[i], tNames[i], ST, offs[i]];
 
@@ -510,7 +513,7 @@ ANEKernel *physics_compile_trimesh_capsule_world_3d(int N, const PhysicsTri3D *t
         NSString *tx = B.bin("sub", SNT, pxC, cpx), *ty = B.bin("sub", SNT, segY, cpy), *tz = B.bin("sub", SNT, pzC, cpz);
         NSString *td2 = B.bin("add", SNT, B.bin("add", SNT, B.bin("mul", SNT, tx, tx), B.bin("mul", SNT, ty, ty)), B.bin("add", SNT, B.bin("mul", SNT, tz, tz), @"c_eps"));
         NSString *tdist = B.un("sqrt", SNT, td2);
-        NSString *tpen = B.un("relu", SNT, B.bin("sub", SNT, radC, tdist));
+        NSString *tpen = B.bin("mul", SNT, B.un("relu", SNT, B.bin("sub", SNT, radC, tdist)), @"triAct");
         NSString *thit = B.clip(SNT, B.bin("mul", SNT, tpen, @"c_40"), "z_lo", "o_hi");
 
         NSString *pnx = B.bin("real_div", SNT, tx, tdist), *pny = B.bin("real_div", SNT, ty, tdist), *pnz = B.bin("real_div", SNT, tz, tdist);
@@ -522,7 +525,7 @@ ANEKernel *physics_compile_trimesh_capsule_world_3d(int N, const PhysicsTri3D *t
         NSString *ftz = B.rsh(S1, B.rsum(SC, B.bin("mul", SNT, tfn, pnz), "red3"), "shW");
 
         NSString *radSkin = B.bin("add", SC, radC, @"c_skin");
-        NSString *tnear = B.clip(SNT, B.bin("mul", SNT, B.un("relu", SNT, B.bin("sub", SNT, radSkin, tdist)), @"c_40"), "z_lo", "o_hi");
+        NSString *tnear = B.bin("mul", SNT, B.clip(SNT, B.bin("mul", SNT, B.un("relu", SNT, B.bin("sub", SNT, radSkin, tdist)), @"c_40"), "z_lo", "o_hi"), @"triAct");
         NSString *walkable = B.clip(SNT, B.bin("mul", SNT, B.un("relu", SNT, B.bin("sub", SNT, pny, @"c_045")), @"c_40"), "z_lo", "o_hi");
         NSString *onTri = B.rsh(S1, B.rmax(SC, B.bin("mul", SNT, tnear, walkable), "red3"), "shW");
 
@@ -622,9 +625,13 @@ ANEKernel *physics_compile_spatial_tiled_3d(int K, int B_cnt, float dt, float ha
         NSString *dy = B.bin("sub", SBB, B.rsh(SC, @"y0", "shC"), @"y0");
         NSString *dz = B.bin("sub", SBB, B.rsh(SC, @"z0", "shC"), @"z0");
         NSString *d2 = B.bin("add", SBB, B.bin("add", SBB, B.bin("mul", SBB, dx, dx), B.bin("mul", SBB, dy, dy)), B.bin("mul", SBB, dz, dz));
-        NSString *rsum = B.bin("add", SBB, B.rsh(SC, @"rad", "shC"), @"rad");
-        NSString *ov = B.un("relu", SBB, B.bin("sub", SBB, B.bin("mul", SBB, rsum, rsum), d2));
-        NSString *touch = B.clip(SBB, B.bin("mul", SBB, ov, @"c_40"), "z_lo", "o_hi");
+        NSString *radC = B.rsh(SC, @"rad", "shC");
+        NSString *actW = B.clip(S1, B.bin("mul", S1, @"rad", @"c_100"), "z_lo", "o_hi");
+        NSString *actC = B.clip(SC, B.bin("mul", SC, radC, @"c_100"), "z_lo", "o_hi");
+        NSString *pairAct = B.bin("mul", SBB, actC, actW);
+        NSString *rsum = B.bin("add", SBB, radC, @"rad");
+        NSString *ov = B.bin("mul", SBB, B.un("relu", SBB, B.bin("sub", SBB, B.bin("mul", SBB, rsum, rsum), d2)), pairAct);
+        NSString *touch = B.bin("mul", SBB, B.clip(SBB, B.bin("mul", SBB, ov, @"c_40"), "z_lo", "o_hi"), pairAct);
 
         NSString *fx_el = B.bin("mul", S1, B.rsh(S1, B.rsum(SC, B.bin("mul", SBB, ov, dx), "redAx"), "shW"), @"c_kcd");
         NSString *fy_el = B.bin("mul", S1, B.rsh(S1, B.rsum(SC, B.bin("mul", SBB, ov, dy), "redAx"), "shW"), @"c_kcd");
@@ -1194,8 +1201,11 @@ ANEKernel *physics_compile_shape_sweeps_3d(int numSlots, char *errBuf, size_t er
         NSString *ovValid = B.bin("mul", SNN, B.clip(SNN, B.bin("mul", SNN, B.un("relu", SNN, B.bin("sub", SNN, @"c_zero", cVal)), @"c_big"), "z_lo", "o_hi"), cAct);
         NSString *ovCount = B.rsh(S1, B.rsum(SC, ovValid, "redAx"), "shW");
 
-        NSString *dLen = B.un("sqrt", SC, B.bin("add", SC, B.bin("add", SC, B.bin("add", SC, B.bin("mul", SC, dxC, dxC), B.bin("mul", SC, dyC, dyC)), B.bin("mul", SC, dzC, dzC)), @"c_eps"));
-        NSString *uxC = B.bin("real_div", SC, dxC, dLen), *uyC = B.bin("real_div", SC, dyC, dLen), *uzC = B.bin("real_div", SC, dzC, dLen);
+        NSString *dMax = B.bin("add", SC, B.bin("maximum", SC, B.un("abs", SC, dxC), B.bin("maximum", SC, B.un("abs", SC, dyC), B.un("abs", SC, dzC))), @"c_eps");
+        NSString *qxC = B.bin("real_div", SC, dxC, dMax), *qyC = B.bin("real_div", SC, dyC, dMax), *qzC = B.bin("real_div", SC, dzC, dMax);
+        NSString *qLen = B.un("sqrt", SC, B.bin("add", SC, B.bin("add", SC, B.bin("add", SC, B.bin("mul", SC, qxC, qxC), B.bin("mul", SC, qyC, qyC)), B.bin("mul", SC, qzC, qzC)), @"c_eps"));
+        NSString *dLen = B.bin("mul", SC, dMax, qLen);
+        NSString *uxC = B.bin("real_div", SC, qxC, qLen), *uyC = B.bin("real_div", SC, qyC, qLen), *uzC = B.bin("real_div", SC, qzC, qLen);
         NSString *proj = B.bin("add", SNN, B.bin("add", SNN, B.bin("mul", SNN, mx, uxC), B.bin("mul", SNN, my, uyC)), B.bin("mul", SNN, mz, uzC));
         NSString *ppx = B.bin("sub", SNN, mx, B.bin("mul", SNN, proj, uxC));
         NSString *ppy = B.bin("sub", SNN, my, B.bin("mul", SNN, proj, uyC));

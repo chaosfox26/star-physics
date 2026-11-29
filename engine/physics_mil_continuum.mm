@@ -138,9 +138,9 @@ ANEKernel *physics_compile_double_fp16_stack_3d(int numBodies, int xpbdIters, fl
             NSString *mX    = B.bin("mul", SNN, notY, mXraw);
             NSString *mZ    = B.bin("mul", SNN, notY, B.bin("sub", SNN, @"c_one", mXraw));
 
-            NSString *sDx     = B.sel(SNN, @"c_one", @"c_neg1", B.cmp("greater_equal", SNN, dx, @"c_zero"));
+            NSString *sDx     = B.sel(SNN, @"c_one", B.sel(SNN, @"c_neg1", @"c_zero", B.cmp("less", SNN, dx, @"c_zero")), B.cmp("greater", SNN, dx, @"c_zero"));
             NSString *isAbove = B.sel(SNN, @"c_sup", @"c_zero", B.cmp("greater_equal", SNN, dy, @"c_zero"));
-            NSString *sDz     = B.sel(SNN, @"c_one", @"c_neg1", B.cmp("greater_equal", SNN, dz, @"c_zero"));
+            NSString *sDz     = B.sel(SNN, @"c_one", B.sel(SNN, @"c_neg1", @"c_zero", B.cmp("less", SNN, dz, @"c_zero")), B.cmp("greater", SNN, dz, @"c_zero"));
 
             NSString *corX = B.rsum(SC, B.bin("mul", SNN, B.bin("mul", SNN, B.bin("mul", SNN, B.bin("mul", SNN, ovAll, mX), sDx), B.bin("mul", SNN, ox, wFrac)), @"c_latr"), "redAx");
             NSString *corYMat = B.bin("mul", SNN, B.bin("mul", SNN, B.bin("mul", SNN, ovAll, mY), oy), isAbove);
@@ -484,7 +484,7 @@ ANEKernel *physics_compile_continuum_25d(int gridSize, int substeps, float dt, f
         addC("c_one", 1.0f);
         addC("c_zero", 0.0f);
         addC("c_eps", 0.001f);
-        addC("c_meps", 0.00006f);
+        addC("c_meps", 0.00025f);
         addC("c_vdec", 0.92f);
         addC("c_vjam", 0.94f);
         addC("c_rimr", 1.35f);
