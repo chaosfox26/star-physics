@@ -101,6 +101,7 @@ void ane_unlock_state_fp16(ANEKernel *k, bool readOnly);
 size_t ane_state_elem_count(ANEKernel *k);
 
 void ane_get_zero_copy_buffers(ANEKernel *k, void **ptrA, void **ptrB, size_t *alignedBytes, int *currentIdx);
+void ane_get_zero_copy_iosurfaces(ANEKernel *k, void **surfA, void **surfB, int *currentIdx);
 
 double ane_step(ANEKernel *k, char *errBuf, size_t errBufSize);
 

@@ -1332,6 +1332,18 @@ void ane_get_zero_copy_buffers(ANEKernel *k, void **ptrA, void **ptrB, size_t *a
     if (currentIdx) *currentIdx = k->currentIdx;
 }
 
+void ane_get_zero_copy_iosurfaces(ANEKernel *k, void **surfA, void **surfB, int *currentIdx) {
+    if (!k) {
+        if (surfA) *surfA = NULL;
+        if (surfB) *surfB = NULL;
+        if (currentIdx) *currentIdx = 0;
+        return;
+    }
+    if (surfA) *surfA = (void *)k->surfA;
+    if (surfB) *surfB = (void *)k->surfB;
+    if (currentIdx) *currentIdx = k->currentIdx;
+}
+
 double ane_step(ANEKernel *k, char *errBuf, size_t errBufSize) {
     if (!k || !g_backend) {
         if (errBuf && errBufSize) snprintf(errBuf, errBufSize, !k ? "Null ANE kernel handle" : "ANE runtime unavailable");

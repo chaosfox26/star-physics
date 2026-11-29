@@ -175,6 +175,33 @@ void sp_get_zero_copy_buffers(SPKernel *k, void **ptr_a, void **ptr_b, size_t *a
     ane_get_zero_copy_buffers(as_ane(k), ptr_a, ptr_b, aligned_bytes, current_idx);
 }
 
+void sp_get_zero_copy_iosurfaces(SPKernel *k, void **surf_a, void **surf_b, int *current_idx) {
+    ane_get_zero_copy_iosurfaces(as_ane(k), surf_a, surf_b, current_idx);
+}
+
+bool sp_get_plane_layout(SPKernel *k, int channels, int height, int width, SPPlaneLayout *out) {
+    if (out) memset(out, 0, sizeof(*out));
+    if (!k || !out || channels <= 0 || height <= 0 || width <= 0) return false;
+    size_t c = (size_t)channels;
+    size_t h = (size_t)height;
+    size_t w = (size_t)width;
+    if (w > SIZE_MAX / 2) return false;
+    size_t row_bytes = w * 2;
+    if (h > SIZE_MAX / row_bytes) return false;
+    size_t plane_bytes = row_bytes * h;
+    if (c > SIZE_MAX / plane_bytes) return false;
+    size_t total_bytes = plane_bytes * c;
+    size_t needed_elems = total_bytes / 2;
+    if (needed_elems > sp_state_elem_count(k)) return false;
+    out->width = w;
+    out->height = h;
+    out->channels = c;
+    out->row_bytes = row_bytes;
+    out->plane_bytes = plane_bytes;
+    out->total_bytes = total_bytes;
+    return true;
+}
+
 SPKernel *sp_create_obb_3d(int num_boxes, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size) {
     return as_sp(physics_compile_obb_3d(num_boxes, dt, half_arena, floor_y, gravity, 900.0f, 32.0f, 16.0f, 900.0f, 28.0f, 14.0f, 0.996f, 0.985f, err_buf, err_size));
 }
@@ -358,6 +385,14 @@ SPKernel *sp_create_cloth_3d(int grid_n, int substeps, float dt, float gravity, 
 
 SPKernel *sp_create_wave_2d(int size, int substeps, char *err_buf, size_t err_size) {
     return as_sp(physics_compile_wave_tank(size, substeps, 0.996f, 0.22f, err_buf, err_size));
+}
+
+SPKernel *sp_create_wave_cmd_2d(int size, int substeps, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_wave_cmd_2d(size, substeps, 0.996f, 0.22f, err_buf, err_size));
+}
+
+SPKernel *sp_create_sky_clouds_2d(int size, int substeps, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_sky_clouds_2d(size, substeps, err_buf, err_size));
 }
 
 SPKernel *sp_create_blast_2d(int size, int substeps, char *err_buf, size_t err_size) {

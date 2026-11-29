@@ -1732,6 +1732,233 @@ int main() {
             }
         }
 
+        {
+            SPKernel *k = sp_create_wave_cmd_2d(64, 4, err, sizeof(err));
+            if (!k) {
+                printf("FAIL [M6-PLANE-LAYOUT]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                SPPlaneLayout lay;
+                bool okValid = sp_get_plane_layout(k, 5, 64, 64, &lay) &&
+                    lay.width == 64 && lay.height == 64 && lay.channels == 5 &&
+                    lay.row_bytes == 128 && lay.plane_bytes == 8192 && lay.total_bytes == 40960;
+                SPPlaneLayout badLay;
+                bool okReject = !sp_get_plane_layout(NULL, 5, 64, 64, &badLay) &&
+                    !sp_get_plane_layout(k, 5, 64, 64, NULL) &&
+                    !sp_get_plane_layout(k, 0, 64, 64, &badLay) &&
+                    !sp_get_plane_layout(k, 6, 64, 64, &badLay) &&
+                    !sp_get_plane_layout(k, INT_MAX, INT_MAX, INT_MAX, &badLay);
+                void *sa = NULL, *sb = NULL;
+                int cidx = -1;
+                sp_get_zero_copy_iosurfaces(k, &sa, &sb, &cidx);
+                void *na = (void *)0x1, *nb = (void *)0x1;
+                int nidx = 9;
+                sp_get_zero_copy_iosurfaces(NULL, &na, &nb, &nidx);
+                bool okSurf = (sa != NULL && sb != NULL && sa != sb && (cidx == 0 || cidx == 1) &&
+                               na == NULL && nb == NULL && nidx == 0);
+                void *pa = NULL, *pb = NULL;
+                size_t aligned = 0;
+                sp_get_zero_copy_buffers(k, &pa, &pb, &aligned, &cidx);
+                id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+                id<MTLBuffer> bufA = [dev newBufferWithBytesNoCopy:pa length:aligned options:MTLResourceStorageModeShared deallocator:nil];
+                MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Float width:lay.width height:lay.height mipmapped:NO];
+                td.usage = MTLTextureUsageShaderRead;
+                td.storageMode = MTLStorageModeShared;
+                id<MTLTexture> tex0 = [bufA newTextureWithDescriptor:td offset:0 bytesPerRow:lay.row_bytes];
+                id<MTLTexture> tex3 = [bufA newTextureWithDescriptor:td offset:3 * lay.plane_bytes bytesPerRow:lay.row_bytes];
+                bool okTex = (bufA != nil && tex0 != nil && tex3 != nil);
+                if (!okValid || !okReject || !okSurf || !okTex) {
+                    printf("FAIL [M6-PLANE-LAYOUT]: valid=%d reject=%d surf=%d tex=%d\n", okValid, okReject, okSurf, okTex);
+                    fails++;
+                } else {
+                    printf("PASS [M6-PLANE-LAYOUT]: SPPlaneLayout + IOSurface accessors + zero-copy MTLTexture views verified\n");
+                }
+                sp_destroy_kernel(k);
+            }
+        }
+
+        {
+            const int S = 64;
+            const size_t plane = (size_t)S * S;
+            SPKernel *k = sp_create_wave_cmd_2d(S, 4, err, sizeof(err));
+            if (!k) {
+                printf("FAIL [M6-WAVE-CMD]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                std::vector<float> st(5 * plane, 0.0f);
+                for (int y = 2; y < S - 2; y++) {
+                    for (int x = 2; x < S - 2; x++) st[2 * plane + (size_t)y * S + x] = 1.0f;
+                }
+                sp_write_state_f32(k, st.data(), st.size());
+                sp_reset_cpu_state_lock_count();
+                bool stepOk = true;
+                for (int i = 0; i < 10; i++) {
+                    SPCommandPacket cmd;
+                    memset(&cmd, 0, sizeof(cmd));
+                    cmd.blast_x = (i == 0) ? 0.0f : 0.25f;
+                    cmd.blast_y = 0.0f;
+                    cmd.blast_power = (i < 3) ? 0.45f : 0.0f;
+                    cmd.blast_radius = 0.14f;
+                    cmd.wind_x = -0.30f;
+                    cmd.wind_y = 0.20f;
+                    cmd.wind_z = (i == 1) ? -0.35f : 0.0f;
+                    sp_write_cmd(k, &cmd);
+                    if (sp_step(k, err, sizeof(err)) < 0.0) { stepOk = false; break; }
+                }
+                uint64_t locks = sp_get_cpu_state_lock_count();
+                sp_read_state_f32(k, st.data(), st.size());
+                int bad = 0;
+                float maxU = 0.0f, maxGrad = 0.0f, maxBorder = 0.0f;
+                for (size_t i = 0; i < st.size(); i++) if (!isfinite(st[i])) bad++;
+                for (int y = 0; y < S; y++) {
+                    for (int x = 0; x < S; x++) {
+                        size_t idx = (size_t)y * S + x;
+                        float u = fabsf(st[idx]);
+                        float g = fabsf(st[3 * plane + idx]) + fabsf(st[4 * plane + idx]);
+                        if (u > maxU) maxU = u;
+                        if (g > maxGrad) maxGrad = g;
+                        if (x < 2 || y < 2 || x >= S - 2 || y >= S - 2) {
+                            if (u > maxBorder) maxBorder = u;
+                        }
+                    }
+                }
+                if (!stepOk || locks != 0 || bad != 0 || maxU < 0.05f || maxGrad < 0.01f || maxBorder > 1e-4f) {
+                    printf("FAIL [M6-WAVE-CMD]: stepOk=%d locks=%llu bad=%d maxU=%.4f maxGrad=%.4f border=%.5f err='%s'\n",
+                        stepOk, (unsigned long long)locks, bad, maxU, maxGrad, maxBorder, err);
+                    fails++;
+                } else {
+                    printf("PASS [M6-WAVE-CMD]: 10 command-driven wave steps (0 CPU locks, maxU=%.3f, maxGrad=%.3f, border=0)\n",
+                        maxU, maxGrad);
+                }
+                sp_destroy_kernel(k);
+            }
+        }
+
+        {
+            const int S = 64;
+            const size_t plane = (size_t)S * S;
+            SPKernel *k = sp_create_sky_clouds_2d(S, 1, err, sizeof(err));
+            if (!k) {
+                printf("FAIL [M6-SKY-CLOUDS]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                std::vector<float> st(4 * plane, 0.0f);
+                for (int y = 0; y < S; y++) {
+                    for (int x = 0; x < S; x++) {
+                        float dx = (float)x - 24.0f;
+                        float dy = (float)y - 32.0f;
+                        float r2 = dx * dx + dy * dy;
+                        float d = expf(-r2 / 36.0f) * 0.95f;
+                        st[(size_t)y * S + x] = d;
+                        st[plane + (size_t)y * S + x] = 0.5f + 0.35f * sinf((float)x * 0.3f) * cosf((float)y * 0.3f);
+                    }
+                }
+                sp_write_state_f32(k, st.data(), st.size());
+                sp_reset_cpu_state_lock_count();
+                bool stepOk = true;
+                SPCommandPacket cmd;
+                memset(&cmd, 0, sizeof(cmd));
+                cmd.dt_scale = 1.0f;
+                cmd.blast_x = 0.8f;
+                cmd.blast_y = 0.6f;
+                cmd.blast_power = 1.2f;
+                cmd.wind_x = 0.25f;
+                cmd.wind_y = 0.0f;
+                sp_write_cmd(k, &cmd);
+                for (int i = 0; i < 12; i++) {
+                    if (sp_step(k, err, sizeof(err)) < 0.0) { stepOk = false; break; }
+                }
+                uint64_t locks = sp_get_cpu_state_lock_count();
+                sp_read_state_f32(k, st.data(), st.size());
+                int bad = 0;
+                double sumX = 0.0, sumD = 0.0;
+                float minTrans = 2.0f, maxTrans = -1.0f, maxLit = 0.0f;
+                for (size_t i = 0; i < st.size(); i++) if (!isfinite(st[i])) bad++;
+                for (int y = 0; y < S; y++) {
+                    for (int x = 0; x < S; x++) {
+                        size_t idx = (size_t)y * S + x;
+                        float d = st[idx];
+                        float lit = st[2 * plane + idx];
+                        float tr = st[3 * plane + idx];
+                        sumX += (double)x * (double)d;
+                        sumD += (double)d;
+                        if (lit > maxLit) maxLit = lit;
+                        if (tr < minTrans) minTrans = tr;
+                        if (tr > maxTrans) maxTrans = tr;
+                    }
+                }
+                double cx = (sumD > 1e-4) ? (sumX / sumD) : 0.0;
+                if (!stepOk || locks != 0 || bad != 0 || cx < 25.5 || maxLit < 0.15f || minTrans >= 0.85f || maxTrans > 1.01f) {
+                    printf("FAIL [M6-SKY-CLOUDS]: stepOk=%d locks=%llu bad=%d cx=%.2f maxLit=%.3f trans=[%.3f,%.3f] err='%s'\n",
+                        stepOk, (unsigned long long)locks, bad, cx, maxLit, minTrans, maxTrans, err);
+                    fails++;
+                } else {
+                    printf("PASS [M6-SKY-CLOUDS]: 12 cloud steps (0 CPU locks, centroid 24.0->%.2f, maxLit=%.3f, trans=[%.3f,%.3f])\n",
+                        cx, maxLit, minTrans, maxTrans);
+                }
+                sp_destroy_kernel(k);
+            }
+        }
+
+        {
+            const int S = 32, Z = 4;
+            const size_t plane = (size_t)S * S;
+            const int totalC = 18 * Z + 4;
+            SPKernel *k = sp_create_volumetric_fog_3d(S, Z, 0.70f, 0.08f, err, sizeof(err));
+            if (!k) {
+                printf("FAIL [M6-FOG-EMIT]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                std::vector<float> st((size_t)totalC * plane, 0.0f);
+                const float w0 = 2.0f / 9.0f, w1 = 1.0f / 9.0f, w2 = 1.0f / 72.0f;
+                for (int q = 0; q < 15; q++) {
+                    float wq = (q == 0) ? w0 : ((q <= 6) ? w1 : w2);
+                    for (int z = 0; z < Z; z++) {
+                        for (size_t i = 0; i < plane; i++) st[(size_t)(q * Z + z) * plane + i] = wq;
+                    }
+                }
+                for (int y = 13; y <= 18; y++) {
+                    for (int x = 13; x <= 18; x++) {
+                        size_t cell = (size_t)y * S + x;
+                        st[(size_t)(16 * Z + 0) * plane + cell] = 0.85f;
+                    }
+                }
+                sp_write_state_f32(k, st.data(), st.size());
+                sp_reset_cpu_state_lock_count();
+                SPCommandPacket cmd;
+                memset(&cmd, 0, sizeof(cmd));
+                cmd.blast_radius = 0.2f;
+                cmd.quake_amp = 1.0f;
+                sp_write_cmd(k, &cmd);
+                bool stepOk = true;
+                for (int i = 0; i < 20; i++) {
+                    if (sp_step(k, err, sizeof(err)) < 0.0) { stepOk = false; break; }
+                }
+                uint64_t locks = sp_get_cpu_state_lock_count();
+                sp_read_state_f32(k, st.data(), st.size());
+                size_t mid = (size_t)15 * S + 15;
+                float fogZ0 = st[(size_t)(15 * Z + 0) * plane + mid];
+                float fogZ1 = st[(size_t)(15 * Z + 1) * plane + mid];
+                float tmpZ0 = st[(size_t)(16 * Z + 0) * plane + mid];
+                cmd.quake_amp = 0.0f;
+                sp_write_cmd(k, &cmd);
+                for (int i = 0; i < 20; i++) {
+                    if (sp_step(k, err, sizeof(err)) < 0.0) { stepOk = false; break; }
+                }
+                sp_read_state_f32(k, st.data(), st.size());
+                float tmpZ0Off = st[(size_t)(16 * Z + 0) * plane + mid];
+                if (!stepOk || locks != 0 || fogZ0 < 0.70f || fogZ1 < 0.02f || tmpZ0 < 0.75f || tmpZ0Off >= tmpZ0) {
+                    printf("FAIL [M6-FOG-EMIT]: stepOk=%d locks=%llu fogZ0=%.3f fogZ1=%.3f tmpZ0=%.3f tmpOff=%.3f err='%s'\n",
+                        stepOk, (unsigned long long)locks, fogZ0, fogZ1, tmpZ0, tmpZ0Off, err);
+                    fails++;
+                } else {
+                    printf("PASS [M6-FOG-EMIT]: autonomous floor emitter sustains mist (0 CPU locks, z0=%.2f z1=%.2f) and disables cleanly at quake_amp=0 (%.2f->%.2f)\n",
+                        fogZ0, fogZ1, tmpZ0, tmpZ0Off);
+                }
+                sp_destroy_kernel(k);
+            }
+        }
+
         printf("=== REPRODUCTION SUMMARY: %d FAILED CHECKS ===\n", fails);
         return fails > 0 ? 1 : 0;
     }

@@ -1,6 +1,6 @@
 CC = clang
 CXX = clang++
-CXXFLAGS = -Os -flto=thin -std=c++17 -fobjc-arc -Wall -Wno-unused-parameter
+CXXFLAGS = -Os -flto=thin -std=c++17 -fobjc-arc -mmacosx-version-min=27.0 -Wall -Wno-unused-parameter
 LDFLAGS = -Wl,-dead_strip -Wl,-dead_strip_dylibs -Wl,-x
 FRAMEWORKS_CORE = -framework Foundation -framework IOSurface -framework IOKit
 FRAMEWORKS_APP = $(FRAMEWORKS_CORE) -framework Cocoa -framework QuartzCore -framework Metal
@@ -28,7 +28,7 @@ build/libstarphysics.a: $(SDK_SRCS) $(ENGINE_HDRS) include/star_physics.h
 	rm -f build/*.o
 
 verify-sdk: build/libstarphysics.a tests/verify_c_sdk.c
-	$(CC) -Os -flto=thin -std=c11 -Wall -Wno-unused-parameter $(LDFLAGS) tests/verify_c_sdk.c build/libstarphysics.a -lc++ -lobjc $(FRAMEWORKS_CORE) -o tests/verify_c_sdk
+	$(CC) -Os -flto=thin -std=c11 -mmacosx-version-min=27.0 -Wall -Wno-unused-parameter $(LDFLAGS) tests/verify_c_sdk.c build/libstarphysics.a -lc++ -lobjc $(FRAMEWORKS_CORE) -o tests/verify_c_sdk
 	./tests/verify_c_sdk
 
 verify: tests/verify_ane_only

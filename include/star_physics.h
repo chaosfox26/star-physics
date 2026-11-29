@@ -132,6 +132,15 @@ typedef struct {
     float damping;
 } SPJoint3D;
 
+typedef struct {
+    size_t width;
+    size_t height;
+    size_t channels;
+    size_t row_bytes;
+    size_t plane_bytes;
+    size_t total_bytes;
+} SPPlaneLayout;
+
 bool sp_init(void);
 SPRuntimeStatus sp_get_runtime_status(void);
 SPHardwareInfo sp_get_hardware_info(void);
@@ -156,6 +165,8 @@ void sp_unlock_state_fp16(SPKernel *k, bool read_only);
 void sp_write_state_f32(SPKernel *k, const float *src, size_t count);
 void sp_read_state_f32(SPKernel *k, float *dst, size_t count);
 void sp_get_zero_copy_buffers(SPKernel *k, void **ptr_a, void **ptr_b, size_t *aligned_bytes, int *current_idx);
+void sp_get_zero_copy_iosurfaces(SPKernel *k, void **surf_a, void **surf_b, int *current_idx);
+bool sp_get_plane_layout(SPKernel *k, int channels, int height, int width, SPPlaneLayout *out);
 
 SPKernel *sp_create_obb_3d(int num_boxes, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
 SPKernel *sp_create_trimesh_capsule_3d(int num_bodies, const SPTriangle3D *tris, int num_tris, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
@@ -197,6 +208,8 @@ SPKernel *sp_create_fluid_2d(int size, int substeps, float dt, char *err_buf, si
 SPKernel *sp_create_softbody_3d(int substeps, float dt, float gravity, float floor_y, char *err_buf, size_t err_size);
 SPKernel *sp_create_cloth_3d(int grid_n, int substeps, float dt, float gravity, char *err_buf, size_t err_size);
 SPKernel *sp_create_wave_2d(int size, int substeps, char *err_buf, size_t err_size);
+SPKernel *sp_create_wave_cmd_2d(int size, int substeps, char *err_buf, size_t err_size);
+SPKernel *sp_create_sky_clouds_2d(int size, int substeps, char *err_buf, size_t err_size);
 SPKernel *sp_create_blast_2d(int size, int substeps, char *err_buf, size_t err_size);
 
 SPTiledWorld *sp_tiled_create(int grid_x, int grid_z, int bodies_per_tile, float tile_span, float dt, float floor_y, float gravity, char *err_buf, size_t err_size);
