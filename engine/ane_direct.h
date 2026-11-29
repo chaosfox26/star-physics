@@ -3,6 +3,14 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#ifndef ANE_MIN_GENERATION
+#define ANE_MIN_GENERATION 16
+#endif
+
+#ifndef MIL_OPSET
+#define MIL_OPSET "ios18"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -16,10 +24,37 @@ typedef struct {
     int ane1PowerState;
 } ANEHardwareInfo;
 
+typedef struct {
+    bool frameworkLoaded;
+    bool coreSelectorsReady;
+    bool generationSupported;
+    bool sharedEventSelectorsReady;
+    bool hwFencesSupported;
+    bool hwFenceFallbackActive;
+    bool hasUnmapSelector;
+    bool hasPurgeSelector;
+    int detectedGeneration;
+    int minGeneration;
+    char architecture[64];
+    char diagnostic[256];
+    char fenceDiagnostic[256];
+} ANERuntimeCaps;
+
+typedef struct {
+    const char *className;
+    const char *selectorName;
+    bool isClassMethod;
+} ANESelectorRequirement;
+
 typedef struct ANEKernel ANEKernel;
 
 bool ane_init_runtime(void);
+ANERuntimeCaps ane_get_runtime_caps(void);
+int ane_parse_architecture_generation(const char *arch);
+bool ane_check_generation_floor(const char *arch, int minGeneration, char *errBuf, size_t errBufSize);
+bool ane_probe_selectors(const ANESelectorRequirement *reqs, size_t count, char *errBuf, size_t errBufSize);
 ANEHardwareInfo ane_query_hardware_info(void);
+int ane_poll_power_states_n(int *outStates, int maxStates);
 void ane_poll_power_states(int *ane0State, int *ane1State);
 
 uint8_t *ane_make_fp16_blob(const float *vals, size_t count, size_t *outBytes);

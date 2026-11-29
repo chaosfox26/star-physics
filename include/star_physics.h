@@ -97,6 +97,24 @@ typedef struct {
 } SPHardwareInfo;
 
 typedef struct {
+    bool runtime_ready;
+    bool hw_fences_supported;
+    bool hw_fence_fallback_active;
+    int detected_generation;
+    int min_supported_generation;
+    char architecture[64];
+    char diagnostic[256];
+    char fence_diagnostic[256];
+} SPRuntimeStatus;
+
+typedef struct {
+    SPModuleKind module;
+    int steps;
+    void *signal_event;
+    uint64_t *io_seq;
+} SPBusLaneDispatch;
+
+typedef struct {
     float v0[3];
     float v1[3];
     float v2[3];
@@ -115,7 +133,9 @@ typedef struct {
 } SPJoint3D;
 
 bool sp_init(void);
+SPRuntimeStatus sp_get_runtime_status(void);
 SPHardwareInfo sp_get_hardware_info(void);
+int sp_poll_ane_power_n(int *out_states, int max_states);
 void sp_poll_ane_power(int *ane0, int *ane1);
 bool sp_verify_fail_closed(char *msg_buf, size_t msg_size);
 
@@ -201,7 +221,17 @@ void sp_bus_unload_module(SPWorldBus *bus, SPModuleKind mod);
 bool sp_bus_is_loaded(const SPWorldBus *bus, SPModuleKind mod);
 SPKernel *sp_bus_get_kernel(const SPWorldBus *bus, SPModuleKind mod);
 int sp_bus_active_module_count(const SPWorldBus *bus);
+int sp_bus_lane_capacity(const SPWorldBus *bus);
 void sp_bus_set_command(SPWorldBus *bus, const SPCommandPacket *cmd);
+bool sp_bus_step_lanes_async_metal(
+    SPWorldBus *bus,
+    const SPBusLaneDispatch *lanes,
+    int num_lanes,
+    void *gpu_done_ev,
+    uint64_t gpu_wait_val,
+    char *err_buf,
+    size_t err_size
+);
 bool sp_bus_step_async_metal(
     SPWorldBus *bus,
     SPModuleKind mod_ane0, int steps0, void *ev0, uint64_t *seq0,

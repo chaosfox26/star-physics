@@ -587,6 +587,210 @@ int main() {
             }
         }
 
+        {
+            SPRuntimeStatus st = sp_get_runtime_status();
+            ANERuntimeCaps caps = ane_get_runtime_caps();
+            bool okCaps = st.runtime_ready &&
+                caps.frameworkLoaded && caps.coreSelectorsReady && caps.generationSupported &&
+                st.min_supported_generation == ANE_MIN_GENERATION &&
+                st.detected_generation >= st.min_supported_generation &&
+                st.architecture[0] != '\0' && st.diagnostic[0] != '\0' && st.fence_diagnostic[0] != '\0' &&
+                (st.hw_fences_supported != st.hw_fence_fallback_active);
+            if (!okCaps) {
+                printf("FAIL [FC-CAPS]: runtime status inconsistent (ready=%d gen=%d/%d fences=%d fb=%d diag='%s')\n",
+                    st.runtime_ready, st.detected_generation, st.min_supported_generation,
+                    st.hw_fences_supported, st.hw_fence_fallback_active, st.diagnostic);
+                fails++;
+            } else {
+                printf("PASS [FC-CAPS]: runtime status ready (%s, gen h%d >= h%d, hw_fences=%d)\n",
+                    st.architecture, st.detected_generation, st.min_supported_generation, st.hw_fences_supported ? 1 : 0);
+            }
+        }
+
+        {
+            const ANESelectorRequirement goodReqs[] = {
+                {"_ANEDeviceInfo", "hasANE", true},
+                {"NSObject", "description", false},
+            };
+            const ANESelectorRequirement badClass[] = {
+                {"_ANENonExistentClass_ForwardCompatTest", "hasANE", true},
+            };
+            const ANESelectorRequirement badSel[] = {
+                {"_ANEDeviceInfo", "nonExistentSelector_ForwardCompatTest:", true},
+            };
+            const ANESelectorRequirement badKind[] = {
+                {"_ANEDeviceInfo", "hasANE", false},
+            };
+            const ANESelectorRequirement badNull[] = {
+                {NULL, "hasANE", true},
+            };
+            char e1[128] = {0}, e2[128] = {0}, e3[128] = {0}, e4[128] = {0}, e5[128] = {0};
+            bool pGood = ane_probe_selectors(goodReqs, 2, e1, sizeof(e1));
+            bool pEmpty = ane_probe_selectors(NULL, 0, e1, sizeof(e1));
+            bool pBadCls = ane_probe_selectors(badClass, 1, e1, sizeof(e1));
+            bool pBadSel = ane_probe_selectors(badSel, 1, e2, sizeof(e2));
+            bool pBadKind = ane_probe_selectors(badKind, 1, e3, sizeof(e3));
+            bool pBadTbl = ane_probe_selectors(NULL, 1, e4, sizeof(e4));
+            bool pBadNull = ane_probe_selectors(badNull, 1, e5, sizeof(e5));
+            if (!pGood || !pEmpty || pBadCls || pBadSel || pBadKind || pBadTbl || pBadNull ||
+                !e1[0] || !e2[0] || !e3[0] || !e4[0] || !e5[0]) {
+                printf("FAIL [FC-SEL]: selector probing mismatch (good=%d empty=%d bad=%d/%d/%d/%d/%d)\n",
+                    pGood, pEmpty, pBadCls, pBadSel, pBadKind, pBadTbl, pBadNull);
+                fails++;
+            } else {
+                printf("PASS [FC-SEL]: selector/class probing verified (missing class/sel/kind cleanly diagnosed)\n");
+            }
+        }
+
+        {
+            char ge[192] = {0};
+            bool parseOk =
+                ane_parse_architecture_generation("h16g") == 16 &&
+                ane_parse_architecture_generation("h18g") == 18 &&
+                ane_parse_architecture_generation("H20s") == 20 &&
+                ane_parse_architecture_generation("  h16  ") == 16 &&
+                ane_parse_architecture_generation("h15g") == 15 &&
+                ane_parse_architecture_generation("h0") == -1 &&
+                ane_parse_architecture_generation(NULL) == -1 &&
+                ane_parse_architecture_generation("") == -1 &&
+                ane_parse_architecture_generation("   ") == -1 &&
+                ane_parse_architecture_generation("m4") == -1 &&
+                ane_parse_architecture_generation("h") == -1 &&
+                ane_parse_architecture_generation("h-16") == -1 &&
+                ane_parse_architecture_generation("h16!!!") == -1 &&
+                ane_parse_architecture_generation("h18 bogus") == -1 &&
+                ane_parse_architecture_generation("h16.5") == -1 &&
+                ane_parse_architecture_generation("h99999") == -1;
+            bool floorOk =
+                ane_check_generation_floor("h16", ANE_MIN_GENERATION, ge, sizeof(ge)) &&
+                ane_check_generation_floor("h16g", ANE_MIN_GENERATION, ge, sizeof(ge)) &&
+                ane_check_generation_floor("h18g", ANE_MIN_GENERATION, ge, sizeof(ge)) &&
+                ane_check_generation_floor("H24d", ANE_MIN_GENERATION, ge, sizeof(ge)) &&
+                !ane_check_generation_floor("h13g", ANE_MIN_GENERATION, ge, sizeof(ge)) && ge[0] != '\0' &&
+                !ane_check_generation_floor("h14g", ANE_MIN_GENERATION, ge, sizeof(ge)) &&
+                !ane_check_generation_floor("h15g", ANE_MIN_GENERATION, ge, sizeof(ge)) &&
+                !ane_check_generation_floor("h16!!!", ANE_MIN_GENERATION, ge, sizeof(ge)) &&
+                !ane_check_generation_floor("", ANE_MIN_GENERATION, ge, sizeof(ge)) &&
+                !ane_check_generation_floor(NULL, ANE_MIN_GENERATION, ge, sizeof(ge));
+            if (!parseOk || !floorOk) {
+                printf("FAIL [FC-GEN]: generation floor parser/gate failed (parseOk=%d floorOk=%d)\n", parseOk, floorOk);
+                fails++;
+            } else {
+                printf("PASS [FC-GEN]: minimum ANE generation floor (h%d+) accepts modern/future and rejects legacy/malformed\n", ANE_MIN_GENERATION);
+            }
+        }
+
+        {
+            int nNodes = sp_poll_ane_power_n(NULL, 0);
+            int sentinel[2] = {77, 88};
+            sp_poll_ane_power_n(sentinel, 0);
+            sp_poll_ane_power_n(sentinel, -1);
+            int one[2] = {99, 99};
+            int nOne = sp_poll_ane_power_n(one, 1);
+            int many[8];
+            int nMany = sp_poll_ane_power_n(many, 8);
+            int p0 = -2, p1 = -2;
+            sp_poll_ane_power(&p0, &p1);
+            bool padOk = true;
+            for (int i = nMany; i < 8; i++) if (many[i] != -1) padOk = false;
+            bool pwrOk = (nNodes >= 1) && (nOne == nNodes) && (nMany == nNodes) &&
+                (sentinel[0] == 77 && sentinel[1] == 88) && (one[1] == 99) &&
+                (many[0] >= 0) && padOk && (p0 >= 0) && (nNodes < 2 || (many[1] >= 0 && p1 >= 0));
+            if (!pwrOk) {
+                printf("FAIL [FC-PWR]: dynamic IORegistry power enumeration failed (n=%d many[0]=%d p0=%d p1=%d)\n",
+                    nNodes, many[0], p0, p1);
+                fails++;
+            } else {
+                printf("PASS [FC-PWR]: dynamic IORegistry ANE power enumeration discovered %d node(s)\n", nNodes);
+            }
+        }
+
+        {
+            SPHardwareInfo hw = sp_get_hardware_info();
+            uint32_t mask4 = (1u << SP_MOD_WET_BODY_FILM) | (1u << SP_MOD_WET_CLOTH) |
+                             (1u << SP_MOD_ACOUSTIC_DIFFRACTION) | (1u << SP_MOD_RADIATIVE_GI);
+            SPSceneManifest man = sp_scene_manifest_default(mask4);
+            SPWorldBus *bus = sp_bus_create(&man, err, sizeof(err));
+            if (!bus) {
+                printf("FAIL [FC-NLANE]: sp_bus_create failed (%s)\n", err);
+                fails++;
+            } else {
+                id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+                id<MTLSharedEvent> ev[4] = { [dev newSharedEvent], [dev newSharedEvent], [dev newSharedEvent], [dev newSharedEvent] };
+                id<MTLSharedEvent> gpuEv = [dev newSharedEvent];
+                gpuEv.signaledValue = 1;
+                uint64_t seq[4] = {0, 0, 0, 0};
+
+                bool capOk = (sp_bus_lane_capacity(NULL) == 0) && (sp_bus_lane_capacity(bus) == hw.num_anes);
+                bool noopOk = sp_bus_step_lanes_async_metal(bus, NULL, 0, NULL, 0, err, sizeof(err));
+                SPBusLaneDispatch zeroLane = {SP_MOD_COUNT, 0, NULL, NULL};
+                noopOk = noopOk && sp_bus_step_lanes_async_metal(bus, &zeroLane, 1, NULL, 0, err, sizeof(err));
+
+                bool rejNeg = !sp_bus_step_lanes_async_metal(bus, NULL, -1, NULL, 0, err, sizeof(err));
+                bool rejNull = !sp_bus_step_lanes_async_metal(bus, NULL, 1, NULL, 0, err, sizeof(err));
+
+                uint64_t seqA = 0, seqB = 0;
+                SPBusLaneDispatch dupEvBad[2] = {
+                    {SP_MOD_WET_BODY_FILM, 1, (__bridge void *)ev[0], &seqA},
+                    {SP_MOD_WET_CLOTH, 1, (__bridge void *)ev[0], &seqB},
+                };
+                bool rejDupEv = !sp_bus_step_lanes_async_metal(bus, dupEvBad, 2, NULL, 0, err, sizeof(err)) && seqA == 0 && seqB == 0;
+
+                SPBusLaneDispatch partialBad[2] = {
+                    {SP_MOD_WET_BODY_FILM, 1, (__bridge void *)ev[0], &seq[0]},
+                    {SP_MOD_WAVE, 1, (__bridge void *)ev[1], &seq[1]},
+                };
+                bool rejAtomic = !sp_bus_step_lanes_async_metal(bus, partialBad, 2, NULL, 0, err, sizeof(err)) && seq[0] == 0;
+
+                uint64_t maxSeq = UINT64_MAX;
+                SPBusLaneDispatch ovfLane = {SP_MOD_WET_BODY_FILM, 1, (__bridge void *)ev[0], &maxSeq};
+                bool rejOvf = !sp_bus_step_lanes_async_metal(bus, &ovfLane, 1, NULL, 0, err, sizeof(err));
+
+                sp_reset_cpu_state_lock_count();
+                SPBusLaneDispatch fourLanes[4] = {
+                    {SP_MOD_WET_BODY_FILM, 1, (__bridge void *)ev[0], &seq[0]},
+                    {SP_MOD_WET_CLOTH, 1, (__bridge void *)ev[1], &seq[1]},
+                    {SP_MOD_ACOUSTIC_DIFFRACTION, 1, (__bridge void *)ev[2], &seq[2]},
+                    {SP_MOD_RADIATIVE_GI, 1, (__bridge void *)ev[3], &seq[3]},
+                };
+                bool run4 = sp_bus_step_lanes_async_metal(bus, fourLanes, 4, (__bridge void *)gpuEv, 1, err, sizeof(err));
+
+                SPBusLaneDispatch sameKern[3] = {
+                    {SP_MOD_WET_BODY_FILM, 1, (__bridge void *)ev[0], &seq[0]},
+                    {SP_MOD_WET_CLOTH, 1, (__bridge void *)ev[1], &seq[1]},
+                    {SP_MOD_WET_BODY_FILM, 2, (__bridge void *)ev[2], &seq[2]},
+                };
+                bool runSameKern = run4 && sp_bus_step_lanes_async_metal(bus, sameKern, 3, (__bridge void *)gpuEv, 1, err, sizeof(err));
+
+                SPBusLaneDispatch sharedEvBatch[4] = {
+                    {SP_MOD_WET_BODY_FILM, 1, (__bridge void *)ev[0], &seq[0]},
+                    {SP_MOD_WET_CLOTH, 1, (__bridge void *)ev[0], &seq[0]},
+                    {SP_MOD_ACOUSTIC_DIFFRACTION, 1, (__bridge void *)ev[1], &seq[1]},
+                    {SP_MOD_RADIATIVE_GI, 1, (__bridge void *)ev[1], &seq[1]},
+                };
+                bool runShared = runSameKern && sp_bus_step_lanes_async_metal(bus, sharedEvBatch, 4, (__bridge void *)gpuEv, 1, err, sizeof(err));
+
+                uint64_t locksDuringDispatch = sp_get_cpu_state_lock_count();
+                bool waitedAll = true;
+                for (int i = 0; i < 4; i++) {
+                    if (seq[i] > 0 && ![ev[i] waitUntilSignaledValue:seq[i] timeoutMS:2000]) waitedAll = false;
+                }
+                bool seqMatch = (seq[0] == 4 && seq[1] == 4 && seq[2] == 3 && seq[3] == 1);
+                sp_bus_destroy(bus);
+
+                if (!capOk || !noopOk || !rejNeg || !rejNull || !rejDupEv || !rejAtomic || !rejOvf ||
+                    !run4 || !runSameKern || !runShared || !waitedAll || !seqMatch || locksDuringDispatch != 0) {
+                    printf("FAIL [FC-NLANE]: multi-lane bus failed (cap=%d noop=%d rej=%d/%d/%d/%d/%d run=%d/%d/%d wait=%d seq=%d locks=%llu err='%s')\n",
+                        capOk, noopOk, rejNeg, rejNull, rejDupEv, rejAtomic, rejOvf,
+                        run4, runSameKern, runShared, waitedAll, seqMatch, (unsigned long long)locksDuringDispatch, err);
+                    fails++;
+                } else {
+                    printf("PASS [FC-NLANE]: N-lane SPWorldBus (capacity=%d, 4-lane folding, same-kernel pin, shared-event affinity, 0 CPU locks)\n",
+                        hw.num_anes);
+                }
+            }
+        }
+
         printf("=== REPRODUCTION SUMMARY: %d FAILED CHECKS ===\n", fails);
         return fails > 0 ? 1 : 0;
     }

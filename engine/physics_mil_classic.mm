@@ -25,7 +25,7 @@ ANEKernel *physics_compile_wave_tank(int S, int substeps, float damping, float c
         uint8_t *blob = ane_make_fp16_blob(w, 36, &blobSize);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 3, %d, %d]> x) {\n", S, S];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 3, %d, %d]> x) {\n", S, S];
         [mil appendString:@"        string pt = const()[name = string(\"pt\"), val = string(\"same\")];\n"];
         [mil appendString:@"        tensor<int32, [2]> st = const()[name = string(\"st\"), val = tensor<int32, [2]>([1, 1])];\n"];
         [mil appendString:@"        tensor<int32, [4]> pd = const()[name = string(\"pd\"), val = tensor<int32, [4]>([0, 0, 0, 0])];\n"];
@@ -86,7 +86,7 @@ ANEKernel *physics_compile_cloth_mesh(int N, int substeps, float dt, float kSpri
         uint8_t *wBlob = ane_make_fp16_blob(w, 81, &wSize);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 7, %d, %d]> x) {\n", N, N];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 7, %d, %d]> x) {\n", N, N];
         [mil appendString:@"        string pt = const()[name = string(\"pt\"), val = string(\"same\")];\n"];
         [mil appendString:@"        tensor<int32, [2]> st = const()[name = string(\"st\"), val = tensor<int32, [2]>([1, 1])];\n"];
         [mil appendString:@"        tensor<int32, [4]> pd = const()[name = string(\"pd\"), val = tensor<int32, [4]>([0, 0, 0, 0])];\n"];
@@ -150,7 +150,7 @@ ANEKernel *physics_compile_rigid_bodies(int N, int substeps, float dt, float rad
         float negGravDt = -gravity * dt;
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 4, 1, %d]> s_in) {\n", N];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 4, 1, %d]> s_in) {\n", N];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
         [mil appendString:@"        bool tru = const()[name = string(\"tru\"), val = bool(true)];\n"];
@@ -299,7 +299,7 @@ ANEKernel *physics_compile_destruction_blast(int S, int substeps, float fracture
         }
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 6, %d, %d]> s_in) {\n", S, S];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 6, %d, %d]> s_in) {\n", S, S];
         [mil appendString:@"        string pt = const()[name = string(\"pt\"), val = string(\"same\")];\n"];
         [mil appendString:@"        tensor<int32, [2]> st = const()[name = string(\"st\"), val = tensor<int32, [2]>([1, 1])];\n"];
         [mil appendString:@"        tensor<int32, [4]> pd = const()[name = string(\"pd\"), val = tensor<int32, [4]>([0, 0, 0, 0])];\n"];
@@ -407,7 +407,7 @@ ANEKernel *physics_compile_rigid_bodies_3d(int N, float dt, float halfArena, flo
         float cDampDt = colDamp * dt;
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 8, 1, %d]> s_in) {\n", N];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 8, 1, %d]> s_in) {\n", N];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
         [mil appendString:@"        bool tru = const()[name = string(\"tru\"), val = bool(true)];\n"];
@@ -587,7 +587,7 @@ ANEKernel *physics_compile_particles_65k(int S, int substeps, float dt, float ha
     halfArena = fmaxf(halfArena, 0.25f);
     @autoreleasepool {
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 6, %d, %d]> s_in) {\n", S, S];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 6, %d, %d]> s_in) {\n", S, S];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
         [mil appendFormat:@"        tensor<int32, [4]> sz1 = const()[name = string(\"sz1\"), val = tensor<int32, [4]>([1, 1, %d, %d])];\n", S, S];
@@ -723,7 +723,7 @@ ANEKernel *physics_compile_hair_strands(int L, int S, int substeps, float dt, fl
         uint8_t *wBlob = ane_make_fp16_blob(w, 45, &wSize);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 7, %d, %d]> s_in) {\n", L, S];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 7, %d, %d]> s_in) {\n", L, S];
         [mil appendString:@"        string pt = const()[name = string(\"pt\"), val = string(\"same\")];\n"];
         [mil appendString:@"        tensor<int32, [2]> st = const()[name = string(\"st\"), val = tensor<int32, [2]>([1, 1])];\n"];
         [mil appendString:@"        tensor<int32, [4]> pd = const()[name = string(\"pd\"), val = tensor<int32, [4]>([0, 0, 0, 0])];\n"];
@@ -780,7 +780,7 @@ ANEKernel *physics_compile_nbody_gravity_3d(int N, float dt, float G, float eps2
     }
     @autoreleasepool {
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 7, 1, %d]> s_in) {\n", N];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 7, 1, %d]> s_in) {\n", N];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
         [mil appendString:@"        bool tru = const()[name = string(\"tru\"), val = bool(true)];\n"];
@@ -906,7 +906,7 @@ ANEKernel *physics_compile_fluid_navier_stokes(int S, int substeps, float dt, fl
         uint8_t *blob = pack_multi_fp16_chunks({wGrad, wDiff, wPres}, offs, &blobBytes);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 6, %d, %d]> s_in) {\n", S, S];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 6, %d, %d]> s_in) {\n", S, S];
         [mil appendString:@"        string pt = const()[name = string(\"pt\"), val = string(\"same\")];\n"];
         [mil appendString:@"        tensor<int32, [2]> st = const()[name = string(\"st\"), val = tensor<int32, [2]>([1, 1])];\n"];
         [mil appendString:@"        tensor<int32, [4]> pd = const()[name = string(\"pd\"), val = tensor<int32, [4]>([0, 0, 0, 0])];\n"];
@@ -1025,7 +1025,7 @@ ANEKernel *physics_compile_softbody_3d(int substeps, float dt, float kSpring, fl
         uint8_t *blob = pack_multi_fp16_chunks({w3d, restY, zeros2k}, offs, &blobBytes);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendString:@"    func main<ios18>(tensor<fp16, [1, 48, 8, 32]> s_in) {\n"];
+        [mil appendString:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 48, 8, 32]> s_in) {\n"];
         [mil appendString:@"        string pt = const()[name = string(\"pt\"), val = string(\"same\")];\n"];
         [mil appendString:@"        tensor<int32, [2]> st = const()[name = string(\"st\"), val = tensor<int32, [2]>([1, 1])];\n"];
         [mil appendString:@"        tensor<int32, [4]> pd = const()[name = string(\"pd\"), val = tensor<int32, [4]>([0, 0, 0, 0])];\n"];
@@ -1115,7 +1115,7 @@ ANEKernel *physics_compile_ragdoll_swarm_3d(int numRagdolls, float dt, float hal
         uint8_t *blob = pack_multi_fp16_chunks({boneK, boneR2}, offs, &blobBytes);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 8, 1, %d]> s_in) {\n", N];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 8, 1, %d]> s_in) {\n", N];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
         [mil appendString:@"        bool tru = const()[name = string(\"tru\"), val = bool(true)];\n"];
@@ -1279,7 +1279,7 @@ ANEKernel *physics_compile_gameplay_world_3d(int N, float dt, float halfArena, f
     }
     @autoreleasepool {
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 10, 1, %d]> s_in) {\n", N];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 10, 1, %d]> s_in) {\n", N];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
         [mil appendString:@"        bool tru = const()[name = string(\"tru\"), val = bool(true)];\n"];
@@ -1489,7 +1489,7 @@ ANEKernel *physics_compile_raycast_batch_3d(int N, char *errBuf, size_t errBufSi
     }
     @autoreleasepool {
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 10, 1, %d]> s_in) {\n", N];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 10, 1, %d]> s_in) {\n", N];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
         [mil appendString:@"        bool tru = const()[name = string(\"tru\"), val = bool(true)];\n"];

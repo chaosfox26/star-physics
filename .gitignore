@@ -15,5 +15,11 @@ tests/verify_trimesh_capsule
 tests/verify_massive_particles
 tests/verify_star_sdk_solvers
 tests/verify_battlefield_scale
+tests/verify_zero_cpu
+tests/verify_precision_broadphase
+tests/verify_real_world_cores
+tests/verify_wet_hair_audio
+tests/verify_moonshots
+tests/verify_code_tester
 tests/verify_c_sdk
 tests/bench_gpu_offload

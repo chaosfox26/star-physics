@@ -17,7 +17,7 @@ ANEKernel *physics_compile_double_fp16_stack_3d(int numBodies, int xpbdIters, fl
         snprintf(SNN, sizeof(SNN), "[1, %d, 1, %d]", N, N);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 14, 1, %d]> s_in) {\n", N];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 14, 1, %d]> s_in) {\n", N];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
         [mil appendString:@"        bool tru = const()[name = string(\"tru\"), val = bool(true)];\n"];
@@ -218,7 +218,7 @@ ANEKernel *physics_compile_bitonic_broadphase_3d(int numBodies, int windowRadius
         snprintf(SPAD, sizeof(SPAD), "[1, 1, 1, %d]", N + 2 * W);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, %d, 1, %d]> s_in) {\n", C, N];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, %d, 1, %d]> s_in) {\n", C, N];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        int32 ax3 = const()[name = string(\"ax3\"), val = int32(3)];\n"];
         [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
@@ -420,7 +420,7 @@ ANEKernel *physics_compile_continuum_25d(int gridSize, int substeps, float dt, f
         snprintf(SROW, sizeof(SROW), "[1, 1, 1, %d]", S);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 12, %d, %d]> a_state, tensor<fp16, [1, 1, 1, 32]> b_cmd) {\n", S, S];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 12, %d, %d]> a_state, tensor<fp16, [1, 1, 1, 32]> b_cmd) {\n", S, S];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        int32 ax2 = const()[name = string(\"ax2\"), val = int32(2)];\n"];
         [mil appendString:@"        int32 ax3 = const()[name = string(\"ax3\"), val = int32(3)];\n"];
@@ -610,7 +610,7 @@ ANEKernel *physics_compile_material_fracture_3d(int numBodies, int xpbdIters, fl
         snprintf(SNN, sizeof(SNN), "[1, %d, 1, %d]", N, N);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, %d, 1, %d]> s_in) {\n", totalC, N];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, %d, 1, %d]> s_in) {\n", totalC, N];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
         [mil appendString:@"        bool tru = const()[name = string(\"tru\"), val = bool(true)];\n"];
@@ -767,7 +767,7 @@ ANEKernel *physics_compile_peridynamic_shell_25d(int gridSize, int substeps, flo
         snprintf(SROW, sizeof(SROW), "[1, 1, 1, %d]", S);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 10, %d, %d]> s_in) {\n", S, S];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 10, %d, %d]> s_in) {\n", S, S];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        int32 ax2 = const()[name = string(\"ax2\"), val = int32(2)];\n"];
         [mil appendString:@"        int32 ax3 = const()[name = string(\"ax3\"), val = int32(3)];\n"];
@@ -909,7 +909,7 @@ ANEKernel *physics_compile_volumetric_fog_3d(int gridXY, int gridZ, float tau, f
         snprintf(S21, sizeof(S21), "[1, 2, %d, %d]", S, S);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, %d, %d, %d]> a_state, tensor<fp16, [1, 1, 1, 32]> b_cmd) {\n", totalC, S, S];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, %d, %d, %d]> a_state, tensor<fp16, [1, 1, 1, 32]> b_cmd) {\n", totalC, S, S];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        int32 ax2 = const()[name = string(\"ax2\"), val = int32(2)];\n"];
         [mil appendString:@"        int32 ax3 = const()[name = string(\"ax3\"), val = int32(3)];\n"];
@@ -1147,7 +1147,7 @@ ANEKernel *physics_compile_shockwave_euler_3d(int gridXY, int gridZ, int substep
         snprintf(S21, sizeof(S21), "[1, 2, %d, %d]", S, S);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, %d, %d, %d]> s_in) {\n", totalC, S, S];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, %d, %d, %d]> s_in) {\n", totalC, S, S];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        int32 ax2 = const()[name = string(\"ax2\"), val = int32(2)];\n"];
         [mil appendString:@"        int32 ax3 = const()[name = string(\"ax3\"), val = int32(3)];\n"];

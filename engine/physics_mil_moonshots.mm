@@ -38,7 +38,7 @@ ANEKernel *physics_compile_neural_multigrid_2d(int gridSize, int mode, int postP
         snprintf(SH3, sizeof(SH3), "[1, 1, %d, %d]", S3, S3);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 4, %d, %d]> s_in) {\n", S, S];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 4, %d, %d]> s_in) {\n", S, S];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
         [mil appendString:@"        string padSame = const()[name = string(\"padSame\"), val = string(\"same\")];\n"];
@@ -172,7 +172,7 @@ ANEKernel *physics_compile_qtt_diffusion_128(int rank, int substeps, float alpha
         snprintf(SR, sizeof(SR), "[1, 1, %d, %d]", R, R);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 5, %d, %d]> s_in) {\n", R, N];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 5, %d, %d]> s_in) {\n", R, N];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
         [mil appendString:@"        bool tru = const()[name = string(\"tru\"), val = bool(true)];\n"];
@@ -285,7 +285,7 @@ ANEKernel *physics_compile_koopman_phnn_coupler(int numPorts, int substeps, floa
         snprintf(S8, sizeof(S8), "[1, 8, 1, %d]", N);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 16, 1, %d]> a_state, tensor<fp16, [1, 1, 1, 32]> b_cmd) {\n", N];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 16, 1, %d]> a_state, tensor<fp16, [1, 1, 1, 32]> b_cmd) {\n", N];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
         [mil appendString:@"        string padValid = const()[name = string(\"padValid\"), val = string(\"valid\")];\n"];
@@ -427,7 +427,7 @@ ANEKernel *physics_compile_parareal_fine_batch_2d(int gridSize, int numSlices, i
         snprintf(SK, sizeof(SK), "[1, %d, %d, %d]", K, S, S);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, %s> s_in) {\n", SK];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, %s> s_in) {\n", SK];
         [mil appendString:@"        string padSame = const()[name = string(\"padSame\"), val = string(\"same\")];\n"];
         [mil appendString:@"        tensor<int32, [2]> st1 = const()[name = string(\"st1\"), val = tensor<int32, [2]>([1, 1])];\n"];
         [mil appendString:@"        tensor<int32, [4]> pd0 = const()[name = string(\"pd0\"), val = tensor<int32, [4]>([0, 0, 0, 0])];\n"];
@@ -472,7 +472,7 @@ ANEKernel *physics_compile_parareal_coarse_2d(int gridSize, float alphaCoarse, c
         snprintf(SS, sizeof(SS), "[1, 1, %d, %d]", S, S);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, %s> s_in) {\n", SS];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, %s> s_in) {\n", SS];
         [mil appendString:@"        string padSame = const()[name = string(\"padSame\"), val = string(\"same\")];\n"];
         [mil appendString:@"        tensor<int32, [2]> st1 = const()[name = string(\"st1\"), val = tensor<int32, [2]>([1, 1])];\n"];
         [mil appendString:@"        tensor<int32, [4]> pd0 = const()[name = string(\"pd0\"), val = tensor<int32, [4]>([0, 0, 0, 0])];\n"];
@@ -515,7 +515,7 @@ ANEKernel *physics_compile_radiative_gi_2d(int gridSize, int bounces, float deca
         snprintf(S3, sizeof(S3), "[1, 3, %d, %d]", S, S);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 8, %d, %d]> s_in) {\n", S, S];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 8, %d, %d]> s_in) {\n", S, S];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
         [mil appendString:@"        string padSame = const()[name = string(\"padSame\"), val = string(\"same\")];\n"];

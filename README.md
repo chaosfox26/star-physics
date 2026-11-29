@@ -12,16 +12,16 @@
 | 2 | **QTT Compressed `128³` 3D PDE + Newton-Schulz (`T4`)** | **`128×128×128` (`2,097,152` voxels) in `20.0 KB` (`204.8×` compression!)** — 8 fused 3D diffusion substeps + 6 pure-`matmul` Newton-Schulz polar orthogonalization passes (`||QQ^T-I|| = 0.0008`, **`1.717%`** 3D L2 error, `0` SVD) | **`127–155 µs/dispatch`** |
 | 3 | **`1×1` Deep Koopman Turbulence + Port-Hamiltonian Coupler (`T5`)** | **128 coupled solid↔fluid↔turbulence ports** — strictly passive `J=-J^T` Strang-Verlet + kinetic-norm guard (`+0.10%` max gain) & `||K||_2 = 0.992` Koopman turbulence (`0` blow-ups over **`10,000`** violent blast frames) | **`88.4 µs/dispatch`** (`44.2 µs/step`) |
 | 4 | **Dual-ANE Parareal Time-Parallel Integrator (`T6a`)** | **Coarse `G` (ANE #0) ‖ Batched `K=4` Fine `F` (ANE #1)** — evaluates 4 time intervals simultaneously in 1 ANE dispatch (`0.699%` L2 error vs 32 sequential fine steps) | **`140.5 µs/batch`** |
-| 5 | **Direct-ANE Multi-Bounce Radiative GI (`T6b`)** | **`64×64×8` × 8 zero-self-trap photon bounces** — colored light wraps around opaque walls (`0.0000` wall leak) inside an autonomous 3-frame Dual-ANE `MTLSharedEvent` ring | **`143.8 µs/dispatch`** · 4 M5 Cores Dual-ANE = **`0.50 ms` (`1,996 FPS`, `0` CPU locks)** |
+| 5 | **Direct-ANE Multi-Bounce Radiative GI (`T6b`)** | **`64×64×8` × 8 zero-self-trap photon bounces** — colored light wraps around opaque walls (`0.0000` wall leak) inside an autonomous 3-frame Dual-ANE `MTLSharedEvent` ring | **`143.8 µs/dispatch`** · 4 Milestone-5 Cores Dual-ANE = **`0.50 ms` (`1,996 FPS`, `0` CPU locks)** |
 | 6 | **Wet-Body Surface Film, Runoff, Dripping & Slippery Friction** | **`64×64×8` × 4 fused UV-atlas substeps** — gravity sheet runoff along body normals, surface-tension overhang dripping, thermal skin evaporation (`cold 119.1` vs `hot 75.7`), live slippery friction drop (`mu: 0.85 → 0.14`) | **`124–187 µs/dispatch`** |
 | 7 | **Capillary Wet Cloth (Upward Wicking, Weight Sag & Body-Cling)** | **`64×64×10` × 6 fused substeps** — upward capillary wicking against gravity (`y=54→44`), `3.14×` soaked wet weight sag, wet body-cling adhesion (`0.321` vs `2.963`), and saturation drip flux | **`103–154 µs/dispatch`** |
 | 8 | **100%-NPU Self-Colliding & Wet-Clumping 3D Hair** | **`16×256 = 4,096` nodes (`±6` systolic conv neighbor window × 4 substeps, `0` GPU compute shaders)** — dry self-collision repulsion (`0.020 m → 0.337 m`), wet capillary clumping (`0.132 m` vs `0.180 m`), centrifugal whip water shake-off (`shed=0.841`) | **`255.2 µs/dispatch`** |
-| 9 | **Zero-Recompile 2.5D Acoustic Wave Diffraction + Live Wall Breach** | **`128×128×6` × 8 fused isotropic wave substeps** — true sound bending around corners (`0.0000` solid-wall leak) and live `<1 µs` wall-breach sound flooding (**`60.75×` louder**) | **`158.6 µs/dispatch`** · All 4 M4 Cores Dual-ANE = **`0.48 ms` (`2,078 FPS`, `0` CPU locks)** |
+| 9 | **Zero-Recompile 2.5D Acoustic Wave Diffraction + Live Wall Breach** | **`128×128×6` × 8 fused isotropic wave substeps** — true sound bending around corners (`0.0000` solid-wall leak) and live `<1 µs` wall-breach sound flooding (**`60.75×` louder**) | **`158.6 µs/dispatch`** · All 4 Milestone-4 Cores Dual-ANE = **`0.48 ms` (`2,078 FPS`, `0` CPU locks)** |
 | 10 | **Mass-Conserving 2.5D Sand, Mud & Oobleck Continuum** | **`128×128×12` × 4 fused antisymmetric edge-flux substeps** — `34°` wet/dry avalanching, conservative footprint craters + raised berms, non-Newtonian shear-thickening Oobleck (`3.9×` jamming), **`0.0006%` mass drift** over `1,000` FP16 steps | **`219–251 µs/dispatch`** |
 | 11 | **Unified `L_mat+` Material Constitutive Fracture** | **Glass, Concrete, Wood & Heated Steel in ONE zero-recompile kernel** — brittle glass shatter, `8×` concrete compression/tension asymmetry, thermal fire softening, and permanent plastic steel bending (`L_mat` mutation) | **`80.0 µs/step`** (`12,500` steps/s) |
 | 12 | **Auto-Sleeping 2.5D Peridynamic Shatter Shell** | **`64×64×10` × 6 fused 8-neighbor bond-severing wave substeps** — branching spiderweb glass fracture & concrete spalling with intact far-field margins | **`140.5 µs/dispatch`** |
 | 13 | **3D Volumetric D3Q15 Parting Fog + Thermal Buoyancy + Schlieren** | **`64×64×8` (`32,768` 3D voxels)** perturbation LBM — moving actors physically part 3D fog (`0.000` wake vs `0.900` ambient), real 3D thermal buoyancy across Z-slices, live zero-copy Sobel `|∇T|` Schlieren heat-haze tail | **`321.0 µs/step`** (`3,115` steps/s) |
-| 14 | **3D Compressible Euler Shockwave + Wall Reflection + Schlieren** | **`64×64×8` (`32,768` voxels) × 4 nonlinear compressible substeps** — supersonic shock fronts, rigid wall reflection (`0.0000` leak behind walls), live zero-copy Sobel `|∇p|` Schlieren optical refraction tail | **`295.7 µs/dispatch`** · All 4 M3 Cores Dual-ANE = **`1.03 ms` (`970 FPS`, `0` CPU locks)** |
+| 14 | **3D Compressible Euler Shockwave + Wall Reflection + Schlieren** | **`64×64×8` (`32,768` voxels) × 4 nonlinear compressible substeps** — supersonic shock fronts, rigid wall reflection (`0.0000` leak behind walls), live zero-copy Sobel `|∇p|` Schlieren optical refraction tail | **`295.7 µs/dispatch`** · All 4 Milestone-3 Cores Dual-ANE = **`1.03 ms` (`970 FPS`, `0` CPU locks)** |
 | 15 | **Double-FP16 Scaled-Residual Hard XPBD Stacker** | **21-bit effective precision (`p_hi + p_lo × 2^-8` with exact `floor` carry)** — `10`-story `100:1` mass-ratio stack (`100 kg` on `9 × 1 kg`) holds to **`0.183 mm`** (`0.0000 m/s` jitter) over `2,000` steps where raw FP16 freezes | **`159.7 µs/step`** (`6,260` steps/s) |
 | 16 | **100%-NPU 36-Stage Morton Bitonic Broadphase + `O(N·32)` Narrowphase** | **256 3D bodies** sorted branchlessly in 3D Z-order Morton curve (`0/256` inversions) + windowed `±16` narrowphase collisions across `32 m` open world with **`0` CPU migrations & `0` CPU locks** | **`143.5 µs/step`** (`6,968` full sorts + collisions/s) · Dual-ANE w/ Double-FP16 = **`190.6 µs` (`5,246 FPS`)** |
 | 17 | **Hard Iterative XPBD + Live Breakable Joints** | **6 fused XPBD iterations** + live runtime breakable `L_mat` `[1, N, 1, N]` in `IOSurface` (`0 µs` recompile) — intact multi-story steel skyscrapers that snap girders and collapse dynamically | **`98.2–178 µs/step`** (`8,400+` steps/s) · Dual-ANE w/ 1M Debris = **`1.38 ms` (`726 FPS`)** |
@@ -50,14 +50,38 @@
 | 40 | **2D Shrapnel Rigid Bodies** | **256 2D colliding debris chunks** (`65,536` pairs/step) | **`108–131 µs/step`** |
 | 41 | **65k–262k Compact Particle Vortex** | **65k–262k particles** (`512×512×6`, 4 fused substeps, 100% ANE SRAM-resident) | **`240–501 µs`** (`2.09B` updates/s) |
 
-## C11 Static Library (`libstarphysics.a`)
+## C11 Public SDK (`include/star_physics.h` + `libstarphysics.a`)
 
-Drop `include/star_physics.h` and `build/libstarphysics.a` into any C, C++, Swift, or Rust macOS project — no Objective-C or private Apple headers required by callers:
+Drop `include/star_physics.h` and `build/libstarphysics.a` into any C, C++, Swift, or Rust macOS project — no Objective-C or private Apple headers are required by callers:
 
 ```bash
 make lib                # Build compact build/libstarphysics.a
 make verify-sdk         # Compile & run pure-C11 SDK proof (cross-tile migration, 2.1M particles, v10 solvers)
 ```
+
+## Public vs. Internal Interface Boundaries
+
+| Layer | Files | Stability & Intended Audience |
+|---|---|---|
+| **Public C11 SDK (Supported Entry Point)** | `include/star_physics.h`, `build/libstarphysics.a` | Pure C11 opaque handles (`SPKernel`, `SPTiledWorld`, `SPParticleStream`, `SPWorldBus`), `SPRuntimeStatus` diagnostics (`sp_get_runtime_status`), and dynamic N-lane async scheduling (`sp_bus_step_lanes_async_metal`). |
+| **Internal ANE Transport Bridge** | `engine/ane_direct.h`, `engine/ane_direct.mm` | Internal only. Isolates all private `AppleNeuralEngine.framework` selectors, upfront capability probing, `ANEBackendOps` vtable dispatch, FW-to-FW fence self-probing, and dynamic IORegistry power-state enumeration into one file. |
+| **Internal MIL 1.3 IR Compilers** | `engine/physics_mil_compiler.h`, `engine/physics_mil_common.h`, `engine/physics_mil_*.mm` | Internal only. Emits flat-SSA MIL 1.3 graphs parameterized by `MIL_OPSET` (`ios18`) over FP16 `IOSurface` tensors. |
+| **Showcase App** | `app/ANEPhysicsApp.mm`, `app/ANEPhysicsShaders.h` | Reference Retina Metal display client (`0` Metal compute shaders). |
+
+## Hardware, OS & Support Policy
+
+- **Supported Hardware (Forward-Only):** Modern and future Apple Silicon Macs with an active Apple Neural Engine of generation **`h16+`** (`ANE_MIN_GENERATION = 16`), scaling dynamically across `1`, `2`, `4+` concurrent ANE engines via `SPWorldBus` (`sp_bus_lane_capacity` / `sp_bus_step_lanes_async_metal`).
+- **Supported OS & Toolchain:** macOS with `AppleNeuralEngine.framework` supporting MIL 1.3 (`ios18` opset), `IOSurface.framework`, `IOKit.framework`, `Foundation.framework`, and Apple Clang (`-std=c++17` / `-std=c11`). Metal (`Metal.framework`) is optional for headless C11 callers and required only for GPU display / `MTLSharedEvent` integration.
+- **Unsupported Legacy Hardware Policy:** Legacy Apple Silicon generations (`< h16`), Intel Macs, and non-Apple platforms are intentionally out of scope and have **no official backport support**. `sp_init()` fails closed with an explicit diagnostic readable via `sp_get_runtime_status()` rather than failing partway through graph compilation. Downstream forks that wish to experiment on older silicon can override the single `ANE_MIN_GENERATION` macro in `engine/ane_direct.h` (or via `-DANE_MIN_GENERATION=...`) at their own risk.
+- **Distribution Channel:** Direct `AppleNeuralEngine.framework` loading requires no disabled macOS security settings or special entitlements locally, but is **not permitted on the Mac App Store**; distribution is direct/notarized native macOS builds, research, and local prototyping only.
+
+## Stability, Forward Compatibility & Known Limitations
+
+- **Private Framework Risk (Localized to One File):** All private `AppleNeuralEngine.framework` classes and selectors are probed upfront in `ane_init_runtime()` and dispatched through an internal `ANEBackendOps` vtable in `engine/ane_direct.mm`. A macOS major upgrade that renames a private selector fails cleanly with the exact missing class/selector in `SPRuntimeStatus.diagnostic` instead of raising an unhandled Objective-C exception.
+- **Hardware Fence Self-Probe & Fallback:** Startup executes a lightweight 1-op MIL 1.3 FW-to-FW `IOSurfaceSharedEvent` probe. If a future OS changes private fence keys (`kANEFDisableIOFencesUseSharedEventsKey` / `kANEFEnableFWToFWSignal`), Star Physics records the diagnostic in `SPRuntimeStatus.fence_diagnostic` and activates an explicit Direct-ANE synchronous-dispatch + shared-event signal fallback (still 100% Direct ANE, zero CPU/GPU physics).
+- **FP16 Precision & Range:** Most solvers operate in native ANE FP16 (`±65504`, `~3.9 mm` ULP at `4 m`). Use `sp_create_double_fp16_stack_3d` (`±64 m` adaptive Double-FP16 carry) or floating-origin tile shifting (`SPTiledWorld`) for high-precision stacking and large open worlds.
+- **New-OS / New-Chip Bring-Up Gate:** Run the full hardware verification suite (`make verify-code-tester` plus domain suites) after any macOS upgrade or chip transition to catch selector changes, fence regressions, or silent MIL compiler constant-folding changes.
+- **Verification Scope:** Single-ANE (`num_anes == 1`) scheduling and unsupported legacy-generation rejection are covered by static inspection and pure-logic unit tests (`ane_check_generation_floor`, `ane_probe_selectors`) on dual-ANE development hardware; interactive showcase app window/mouse events are verified by clean release compilation and static audit rather than GUI automation.
 
 ## Build, Verify & Run
 
@@ -75,14 +99,12 @@ make verify-precision-broadphase # Double-FP16 10-story 100:1 stack (<0.2mm drif
 make verify-real-world-cores     # Conserved sand/Oobleck, L_mat+ fracture, 2.5D Peridynamics, 3D fog/shockwave + Schlieren
 make verify-wet-hair-audio       # Wet-body film, capillary wet cloth, 100%-NPU wet-clumping 3D hair & 2.5D acoustic diffraction
 make verify-moonshots            # T3 Neural Multigrid (15x), T4 QTT 128^3 (20KB), T5 Koopman/pHNN (10k frames), T6 Parareal & GI
-make verify-code-tester          # Code Tester regression suite (runtime, SDK, SPWorldBus, MIL numerical & NULL-safety guards)
+make verify-code-tester          # Code Tester regression suite (runtime, selectors, gen floor, N-lane bus, MIL & NULL guards)
 make bench-offload      # Zero-copy, MTLSharedEvent HW sync, GPU-offload & gameplay-latency benchmarks
 make install            # Build compressed lazy-loaded ANEPhysics.app (17 live tabs) -> /Applications/
 ```
 
 ## Documentation
 
-- [DEVELOPMENT.md](DEVELOPMENT.md) — Engineering notes, tensor layouts, MIL 1.3 solver math, and all relocated source code comments.
+- [DEVELOPMENT.md](DEVELOPMENT.md) — Engineering notes, internal architecture, tensor layouts, MIL 1.3 solver math, and all relocated source code comments.
 - [CREDITS.md](CREDITS.md) — Dedicated file for authorship, contributor credits, and acknowledgments (kept strictly out of source code).
-
-> **Note:** Direct `_ANEInMemoryModel` access uses Apple's private `AppleNeuralEngine.framework`. It requires no disabled macOS security settings or special entitlements locally, but is strictly for local research, custom builds, and prototyping—not Mac App Store distribution.

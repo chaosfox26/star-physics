@@ -18,7 +18,7 @@ ANEKernel *physics_compile_wet_body_film_3d(int gridSize, int substeps, float gr
         snprintf(SROW, sizeof(SROW), "[1, 1, 1, %d]", S);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 8, %d, %d]> s_in) {\n", S, S];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 8, %d, %d]> s_in) {\n", S, S];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        int32 ax2 = const()[name = string(\"ax2\"), val = int32(2)];\n"];
         [mil appendString:@"        int32 ax3 = const()[name = string(\"ax3\"), val = int32(3)];\n"];
@@ -159,7 +159,7 @@ ANEKernel *physics_compile_wet_cloth_3d(int gridN, int substeps, float dt, float
         snprintf(S3, sizeof(S3), "[1, 3, %d, %d]", S, S);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 10, %d, %d]> s_in) {\n", S, S];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 10, %d, %d]> s_in) {\n", S, S];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
         [mil appendString:@"        string padSame = const()[name = string(\"padSame\"), val = string(\"same\")];\n"];
@@ -278,7 +278,7 @@ ANEKernel *physics_compile_wet_hair_3d(int segments, int numStrands, int neighbo
         snprintf(SWLS, sizeof(SWLS), "[1, %d, %d, %d]", KWin, L, S);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 12, %d, %d]> a_state, tensor<fp16, [1, 1, 1, 32]> b_cmd) {\n", L, S];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 12, %d, %d]> a_state, tensor<fp16, [1, 1, 1, 32]> b_cmd) {\n", L, S];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
         [mil appendString:@"        string padSame = const()[name = string(\"padSame\"), val = string(\"same\")];\n"];
@@ -435,7 +435,7 @@ ANEKernel *physics_compile_acoustic_diffraction_25d(int gridSize, int substeps, 
         snprintf(SS, sizeof(SS), "[1, 1, %d, %d]", S, S);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
-        [mil appendFormat:@"    func main<ios18>(tensor<fp16, [1, 6, %d, %d]> s_in) {\n", S, S];
+        [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 6, %d, %d]> s_in) {\n", S, S];
         [mil appendString:@"        int32 ax1 = const()[name = string(\"ax1\"), val = int32(1)];\n"];
         [mil appendString:@"        bool fls = const()[name = string(\"fls\"), val = bool(false)];\n"];
         [mil appendString:@"        string padSame = const()[name = string(\"padSame\"), val = string(\"same\")];\n"];

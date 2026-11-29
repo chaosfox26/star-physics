@@ -29,6 +29,22 @@ static inline SPKernel *as_sp(ANEKernel *k) { return (SPKernel *)k; }
 
 bool sp_init(void) { return ane_init_runtime(); }
 
+SPRuntimeStatus sp_get_runtime_status(void) {
+    bool ready = ane_init_runtime();
+    ANERuntimeCaps c = ane_get_runtime_caps();
+    SPRuntimeStatus out;
+    memset(&out, 0, sizeof(out));
+    out.runtime_ready = ready;
+    out.hw_fences_supported = c.hwFencesSupported;
+    out.hw_fence_fallback_active = c.hwFenceFallbackActive;
+    out.detected_generation = c.detectedGeneration;
+    out.min_supported_generation = c.minGeneration;
+    strncpy(out.architecture, c.architecture, sizeof(out.architecture) - 1);
+    strncpy(out.diagnostic, c.diagnostic, sizeof(out.diagnostic) - 1);
+    strncpy(out.fence_diagnostic, c.fenceDiagnostic, sizeof(out.fence_diagnostic) - 1);
+    return out;
+}
+
 SPHardwareInfo sp_get_hardware_info(void) {
     ANEHardwareInfo h = ane_query_hardware_info();
     SPHardwareInfo out;
@@ -40,6 +56,10 @@ SPHardwareInfo sp_get_hardware_info(void) {
     out.ane0_power = h.ane0PowerState;
     out.ane1_power = h.ane1PowerState;
     return out;
+}
+
+int sp_poll_ane_power_n(int *out_states, int max_states) {
+    return ane_poll_power_states_n(out_states, max_states);
 }
 
 void sp_poll_ane_power(int *ane0, int *ane1) { ane_poll_power_states(ane0, ane1); }
@@ -591,7 +611,11 @@ static ANEKernel *compile_bus_module(const SPSceneManifest &m, SPModuleKind mod,
 
 SPWorldBus *sp_bus_create(const SPSceneManifest *manifest, char *err_buf, size_t err_size) {
     if (!ane_init_runtime()) {
-        if (err_buf && err_size) snprintf(err_buf, err_size, "AppleNeuralEngine.framework unavailable");
+        ANERuntimeCaps caps = ane_get_runtime_caps();
+        if (err_buf && err_size) {
+            snprintf(err_buf, err_size, "%s",
+                caps.diagnostic[0] ? caps.diagnostic : "AppleNeuralEngine.framework unavailable");
+        }
         return NULL;
     }
     SPWorldBus *bus = new SPWorldBus();
@@ -689,6 +713,10 @@ int sp_bus_active_module_count(const SPWorldBus *bus) {
     return c;
 }
 
+int sp_bus_lane_capacity(const SPWorldBus *bus) {
+    return (bus && bus->numANEs > 0) ? bus->numANEs : 0;
+}
+
 void sp_bus_set_command(SPWorldBus *bus, const SPCommandPacket *cmd) {
     if (!bus || !cmd) return;
     bus->cmdRingIdx = (bus->cmdRingIdx + 1) & 7;
@@ -699,6 +727,113 @@ void sp_bus_set_command(SPWorldBus *bus, const SPCommandPacket *cmd) {
     }
 }
 
+static bool validate_bus_lane_batch(
+    const SPWorldBus *bus,
+    const SPBusLaneDispatch *lanes,
+    int num_lanes,
+    char *err_buf,
+    size_t err_size
+) {
+    if (!bus || num_lanes < 0 || (num_lanes > 0 && !lanes)) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid SPWorldBus or lane dispatch array");
+        return false;
+    }
+    for (int i = 0; i < num_lanes; i++) {
+        if (lanes[i].steps < 0) {
+            if (err_buf && err_size) snprintf(err_buf, err_size, "Lane %d has negative step count", i);
+            return false;
+        }
+        if (lanes[i].steps == 0) continue;
+        if (lanes[i].module < 0 || lanes[i].module >= SP_MOD_COUNT || !bus->kernels[lanes[i].module]) {
+            if (err_buf && err_size) snprintf(err_buf, err_size, "Lane %d module unloaded or invalid", i);
+            return false;
+        }
+        if (!lanes[i].signal_event || !lanes[i].io_seq) {
+            if (err_buf && err_size) snprintf(err_buf, err_size, "Lane %d missing event or sequence", i);
+            return false;
+        }
+        if (*lanes[i].io_seq > UINT64_MAX - (uint64_t)lanes[i].steps) {
+            if (err_buf && err_size) snprintf(err_buf, err_size, "Lane %d sequence counter overflow", i);
+            return false;
+        }
+        for (int j = 0; j < i; j++) {
+            if (lanes[j].steps == 0) continue;
+            if (lanes[i].signal_event == lanes[j].signal_event && lanes[i].io_seq != lanes[j].io_seq) {
+                if (err_buf && err_size) {
+                    snprintf(err_buf, err_size,
+                        "Lanes %d and %d share signal_event with distinct sequence counters", j, i);
+                }
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool sp_bus_step_lanes_async_metal(
+    SPWorldBus *bus,
+    const SPBusLaneDispatch *lanes,
+    int num_lanes,
+    void *gpu_done_ev,
+    uint64_t gpu_wait_val,
+    char *err_buf,
+    size_t err_size
+) {
+    if (!validate_bus_lane_batch(bus, lanes, num_lanes, err_buf, err_size)) return false;
+
+    int hwLanes = bus->numANEs > 0 ? bus->numANEs : 1;
+    struct SlotDep {
+        void *ev;
+        uint64_t seq;
+    };
+    struct EventSlot {
+        void *ev;
+        int slot;
+    };
+    std::vector<SlotDep> slotLast((size_t)hwLanes, {NULL, 0});
+    std::vector<EventSlot> eventSlots;
+    int modSlot[SP_MOD_COUNT];
+    for (int m = 0; m < SP_MOD_COUNT; m++) modSlot[m] = -1;
+    int nextSlot = 0;
+
+    for (int i = 0; i < num_lanes; i++) {
+        if (lanes[i].steps == 0) continue;
+        SPModuleKind mod = lanes[i].module;
+        ANEKernel *k = bus->kernels[mod];
+        int slot = modSlot[mod];
+        if (slot < 0) {
+            for (const auto &es : eventSlots) {
+                if (es.ev == lanes[i].signal_event) {
+                    slot = es.slot;
+                    break;
+                }
+            }
+        }
+        if (slot < 0) {
+            slot = nextSlot++ % hwLanes;
+            eventSlots.push_back({lanes[i].signal_event, slot});
+        }
+        modSlot[mod] = slot;
+
+        void *depEv = gpu_done_ev;
+        uint64_t depVal = gpu_wait_val;
+        if (slotLast[(size_t)slot].ev != NULL) {
+            bool subsumed = (slotLast[(size_t)slot].ev == lanes[i].signal_event &&
+                             slotLast[(size_t)slot].seq <= *lanes[i].io_seq);
+            if (!subsumed) {
+                depEv = slotLast[(size_t)slot].ev;
+                depVal = slotLast[(size_t)slot].seq;
+            }
+        }
+        if (!ane_step_async_chain_multi(k, lanes[i].steps, lanes[i].signal_event, lanes[i].io_seq,
+                depEv, depVal, err_buf, err_size)) {
+            return false;
+        }
+        slotLast[(size_t)slot] = {lanes[i].signal_event, *lanes[i].io_seq};
+    }
+    return true;
+}
+
 bool sp_bus_step_async_metal(
     SPWorldBus *bus,
     SPModuleKind mod_ane0, int steps0, void *ev0, uint64_t *seq0,
@@ -706,31 +841,9 @@ bool sp_bus_step_async_metal(
     void *gpu_done_ev, uint64_t gpu_wait_val,
     char *err_buf, size_t err_size
 ) {
-    if (!bus || steps0 < 0 || steps1 < 0) {
-        if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid SPWorldBus or negative step count");
-        return false;
-    }
-    ANEKernel *k0 = (mod_ane0 >= 0 && mod_ane0 < SP_MOD_COUNT) ? bus->kernels[mod_ane0] : NULL;
-    ANEKernel *k1 = (mod_ane1 >= 0 && mod_ane1 < SP_MOD_COUNT) ? bus->kernels[mod_ane1] : NULL;
-    if (steps0 > 0 && (!k0 || !ev0 || !seq0)) {
-        if (err_buf && err_size) snprintf(err_buf, err_size, "Lane 0 module unloaded or missing event/sequence");
-        return false;
-    }
-    if (steps1 > 0 && (!k1 || !ev1 || !seq1)) {
-        if (err_buf && err_size) snprintf(err_buf, err_size, "Lane 1 module unloaded or missing event/sequence");
-        return false;
-    }
-    bool ran0 = false;
-    if (steps0 > 0) {
-        if (!ane_step_async_chain_multi(k0, steps0, ev0, seq0, gpu_done_ev, gpu_wait_val, err_buf, err_size)) return false;
-        ran0 = true;
-    }
-    if (steps1 > 0) {
-        bool chainAfter0 = ran0 && (bus->numANEs < 2 || k0 == k1);
-        bool sameEv = (ev0 == ev1 && seq0 == seq1);
-        void *depEv = (chainAfter0 && !sameEv) ? ev0 : gpu_done_ev;
-        uint64_t depVal = (chainAfter0 && !sameEv) ? *seq0 : gpu_wait_val;
-        if (!ane_step_async_chain_multi(k1, steps1, ev1, seq1, depEv, depVal, err_buf, err_size)) return false;
-    }
-    return true;
+    SPBusLaneDispatch lanes[2] = {
+        {mod_ane0, steps0, ev0, seq0},
+        {mod_ane1, steps1, ev1, seq1},
+    };
+    return sp_bus_step_lanes_async_metal(bus, lanes, 2, gpu_done_ev, gpu_wait_val, err_buf, err_size);
 }

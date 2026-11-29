@@ -13,7 +13,7 @@ All explanatory code comments from the `ANEPhysics` codebase have been relocated
 - [`engine/ane_direct.h`](#engineane-directh)
 - [`engine/ane_direct.mm`](#engineane-directmm)
 - [`engine/physics_mil_compiler.h`](#enginephysics-mil-compilerh)
-- [`engine/physics_mil_compiler.mm`](#enginephysics-mil-compilermm)
+- [`engine/physics_mil_compiler.mm`](#enginephysics-mil-compilermm) *(historical pre-split comments; current implementation split across `engine/physics_mil_{classic,geometry,continuum,wet_audio,moonshots}.mm` + `engine/physics_mil_common.h`)*
 - [`app/ANEPhysicsApp.mm`](#appanephysicsappmm)
 - [`tests/verify_ane_only.mm`](#testsverify-ane-onlymm)
 - [`tests/verify_full_suite.mm`](#testsverify-full-suitemm)
@@ -86,7 +86,7 @@ All explanatory code comments from the `ANEPhysics` codebase have been relocated
 ### `ANEKernel`
 
 - **`void *modelPtr;`** — retained _ANEInMemoryModel
-- **`void *tmpDirPtr;`** — retained NSString*
+- **`void *tmpDirPtr;`** — *(removed in Milestone M1; temp staging directory is now cleaned up immediately inside `ane_priv_stage_and_compile`)*
 - **`void *objAPtr;`** — retained _ANEIOSurfaceObject(surfA)
 - **`void *objBPtr;`** — retained _ANEIOSurfaceObject(surfB)
 - **`void *reqABPtr;`** — retained _ANERequest (surfA -> surfB)
@@ -1019,3 +1019,26 @@ Two additional full Code Tester + Clean Code passes hardened the engine, all 44 
   - Fixed `_gpuWaitedSeq0/_gpuWaitedSeq1` wait-gating, moved `_blastK` permanently onto Lane 1, stopped unneeded `_blastK` steps in OBB/Vehicles/Joints, fixed `refreshXPBDBondCounts` (`L_mat` channel `10 + i`), added `ZeroCopyPair::valid()` + kernel/lock `NULL` guards, matched `_depthTex` & `aspect` to `drawable.texture.width/height`, made `clampf` & `safeNormalize3` NaN-safe, and hardened `body3DVS`, `body3DFS`, `obb3DVS`, `capsule3DVS`, `tiled4096VS`, `clothVS`, and `clothFS` against uninitialized outputs, `pow(negative, 3.0)`, and `normalize(0)`.
   - Added `$(ENGINE_HDRS)` to all 9 direct-compile test targets in `Makefile`.
 - **Full 16-Suite Verification & Known Limits:** All 16 test & benchmark suites (`verify`, `verify-full`, `verify-gameplay`, `verify-obb`, `verify-trimesh`, `verify-particles`, `verify-flagship`, `verify-battlefield`, `verify-zero-cpu`, `verify-precision-broadphase`, `verify-real-world-cores`, `verify-wet-hair-audio`, `verify-moonshots`, `verify-code-tester` [25/25 checks], `verify-sdk`, `bench-offload`) plus `libstarphysics.a` and staged `ANEPhysics.app` passed 100% from a clean build with zero compiler warnings. Remaining honest limits: interactive GUI pointer/resize paths in `ANEPhysicsApp.mm` were verified by compile/static audit (no automated macOS UI click harness), single-ANE hardware (`numANEs == 1`) was verified by static audit on this 2-ANE host, and `/Applications/ANEPhysics.app` remains at its prior installed binary until explicitly promoted via `make install`.
+
+
+## Forward-Compatibility & Resilience Hardening (Pre-M6)
+
+### `engine/ane_direct.h` & `engine/ane_direct.mm`
+- **Public vs. Internal Contract:** `include/star_physics.h` is the sole public C11 interface (`SPKernel`, `SPTiledWorld`, `SPParticleStream`, `SPWorldBus`, `SPRuntimeStatus`, `SPBusLaneDispatch`). `engine/ane_direct.h`, `engine/physics_mil_compiler.h`, and `engine/physics_mil_common.h` are strictly internal engine interfaces.
+- **Upfront Private Selector & Class Probing (`ane_probe_selectors`, `ane_priv_init_backend`):** Probes every required private `AppleNeuralEngine.framework` class and class/instance selector (`_ANEDeviceInfo`, `_ANEInMemoryModelDescriptor`, `_ANEInMemoryModel`, `_ANERequest`, `_ANEIOSurfaceObject`, `_ANESharedSignalEvent`, `_ANESharedWaitEvent`, `_ANESharedEvents`, `IOSurfaceSharedEvent`) upfront in `ane_init_runtime()`. Missing classes or selectors fail closed with the exact missing symbol recorded in `ANERuntimeCaps.diagnostic` / `SPRuntimeStatus.diagnostic` instead of triggering an unhandled Objective-C selector exception. Optional selectors (`unmapIOSurfacesWithRequest:`, `purgeCompiledModel`) are probed as capability flags.
+- **Internal Backend Dispatch Table (`ANEBackendOps`):** All `_ANEInMemoryModel` / private framework touchpoints are isolated behind the static `ANEBackendOps` vtable inside `engine/ane_direct.mm` (`g_privateANEBackend`). Future macOS private selector updates or a future public Apple ANE compute API only require swapping or adding a backend implementation in this single file without modifying any of the 44 MIL compilers or `engine/star_physics.mm`.
+- **Configurable Minimum ANE Generation Floor (`ANE_MIN_GENERATION = 16`):** `ane_parse_architecture_generation` and `ane_check_generation_floor` enforce a forward-only policy targeting modern and future Apple Silicon (`h16+`). Older generations (`< h16`) and unrecognized/missing ANE hardware fail closed during `ane_init_runtime()` / `sp_init()` with a clear diagnostic. Downstream forks can override `ANE_MIN_GENERATION` in `engine/ane_direct.h` or via `-DANE_MIN_GENERATION=...`; legacy silicon carries no official support.
+- **Startup FW-to-FW Shared-Event Fence Self-Probe (`ane_priv_probe_hw_fences`):** Runs a tiny 1-op `[1, 1, 1, 32]` FP16 MIL 1.3 probe (`y = add(x, 0)`, excluded from user cache hit/miss counters) using `IOSurfaceSharedEvent` + `_ANESharedSignalEvent` + `_ANESharedWaitEvent` + `kANEFDisableIOFencesUseSharedEventsKey` + `kANEFEnableFWToFWSignal` (`waitUntilSignaledValue:1 timeoutMS:500`). If private fence keys ever change on a future macOS, `hwFencesSupported` clears, `hwFenceFallbackActive` activates, the failure reason is recorded in `fenceDiagnostic`, and `eval_async_hw_sync` falls back to explicit Direct-ANE `ane_step()` + `IOSurfaceSharedEvent` wait/signal (still 100% Direct ANE, zero CPU/GPU physics).
+- **Dynamic IORegistry Power-State Enumeration (`ane_poll_power_states_n`, `ane_poll_power_states`):** Replaced hardcoded `"H11ANE"` / `"H11ANE1"` name comparisons with indexed IORegistry enumeration (`H11ANEIn` primary match, generic `IOService` ANE-node fallback) sorted naturally by prefix + numeric suffix, scaling automatically to `N` ANE engines.
+
+### `engine/ane_direct.h`, `engine/physics_mil_common.h` & `engine/physics_mil_*.mm`
+- **Centralized MIL Opset Tag (`MIL_OPSET`):** Defined once in `engine/ane_direct.h` (`#ifndef MIL_OPSET` / `#define MIL_OPSET "ios18"`) and inherited via `engine/physics_mil_common.h` across all 44 MIL compilers and the runtime probe/fail-closed programs (single source of truth; overridable via `-DMIL_OPSET='"..."'`).
+
+### `include/star_physics.h` & `engine/star_physics.mm`
+- **Runtime Diagnostics & Multi-ANE Telemetry:** Added `SPRuntimeStatus`, `sp_get_runtime_status()`, and `sp_poll_ane_power_n()`.
+- **Dynamic N-Lane `SPWorldBus` Scheduling:** Added `SPBusLaneDispatch`, `sp_bus_lane_capacity()`, and `sp_bus_step_lanes_async_metal()`. Upfront validation checks all lane descriptors (including rejecting two active lanes sharing one `signal_event` with distinct `io_seq` counters and guarding `uint64_t` sequence overflow) before dispatching any hardware work; active dispatches are scheduled across `W = bus->numANEs` concurrent hardware lanes (`1`, `2`, `4+`), co-locating modules that share a `(signal_event, io_seq)` onto the same slot, folding excess lanes round-robin with `MTLSharedEvent` chaining (subsuming redundant waits on the same event), and pinning repeat dispatches of the same kernel onto its original slot to prevent ping-pong surface hazards. `sp_bus_step_async_metal()` delegates directly to `sp_bus_step_lanes_async_metal()`.
+
+### Known Limitations & Compatibility Expectations
+- Private `AppleNeuralEngine.framework` bindings are not eligible for Mac App Store distribution and can require updating `g_privateANEBackend` in `engine/ane_direct.mm` on future major macOS versions.
+- Note on explicit Direct-ANE sync fallback (`hwFencesSupported == false`): unlike non-blocking FW-to-FW fences, the fallback blocks the calling thread in `wait_shared_event_cpu(..., 2000)` before stepping on ANE, so callers relying on `gpu_done_ev` must commit prior-frame GPU work before invoking `sp_bus_step_lanes_async_metal` / `sp_step_async_*` (matching all Star Physics callers).
+- Live hardware verification executes on `h18g` (2 ANEs, 32 cores); single-ANE (`num_anes == 1`), 4+-ANE (`num_anes >= 4`), legacy-chip (`< h16`), `dlopen`-failure, and failed-fence-fallback hardware paths are verified via deterministic unit checks (`ane_check_generation_floor`, `ane_probe_selectors`, N-lane bus folding) and static inspection rather than physical legacy/1-ANE/4-ANE machines.
