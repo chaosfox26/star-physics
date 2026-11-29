@@ -221,9 +221,11 @@ ANEKernel *physics_compile_qtt_diffusion_128(int rank, int substeps, float alpha
         }
 
         if (nsN > 0) {
-            NSString *nrm2 = B.rsum("[1, 1, 1, 1]", B.bin("mul", SM, uX, uX), "redHW");
+            NSString *maxAbs = B.rmax("[1, 1, 1, 1]", B.un("abs", SM, uX), "redHW");
+            NSString *uSc = B.bin("real_div", SM, uX, B.bin("add", "[1, 1, 1, 1]", maxAbs, @"c_eps"));
+            NSString *nrm2 = B.rsum("[1, 1, 1, 1]", B.bin("mul", SM, uSc, uSc), "redHW");
             NSString *invN = B.bin("real_div", "[1, 1, 1, 1]", @"c_one", B.un("sqrt", "[1, 1, 1, 1]", B.bin("add", "[1, 1, 1, 1]", nrm2, @"c_eps")));
-            NSString *Q = B.bin("mul", SM, uX, invN);
+            NSString *Q = B.bin("mul", SM, uSc, invN);
             for (int it = 0; it < nsN; it++) {
                 NSString *gram = mm(SR, Q, Q, false, true);
                 NSString *d3 = B.bin("sub", SR, @"c_3I", gram);
@@ -313,8 +315,10 @@ ANEKernel *physics_compile_koopman_phnn_coupler(int numPorts, int substeps, floa
         [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> u_ext = slice_by_size(begin = cb4, size = szc, x = b_cmd)[name = string(\"s_uext\")];\n"];
 
         MilSSA B(mil);
-        NSString *sqMs = B.un("sqrt", SN, B.bin("add", SN, @"ims", @"c_eps"));
-        NSString *sqMf = B.un("sqrt", SN, B.bin("add", SN, @"imf", @"c_eps"));
+        NSString *imsP = B.un("relu", SN, @"ims");
+        NSString *imfP = B.un("relu", SN, @"imf");
+        NSString *sqMs = B.un("sqrt", SN, B.bin("add", SN, imsP, @"c_eps"));
+        NSString *sqMf = B.un("sqrt", SN, B.bin("add", SN, imfP, @"c_eps"));
         NSString *invSqMs = B.bin("real_div", SN, @"c_one", sqMs);
         NSString *invSqMf = B.bin("real_div", SN, @"c_one", sqMf);
         NSString *theta = B.bin("mul", SN, B.bin("mul", SN, @"gc", B.bin("mul", SN, sqMs, sqMf)), @"c_dt");
@@ -331,21 +335,24 @@ ANEKernel *physics_compile_koopman_phnn_coupler(int numPorts, int substeps, floa
             ps = B.bin("sub", SN, ps, B.bin("mul", SN, B.bin("mul", SN, @"ks", qs), @"c_hdt"));
             pf = B.bin("add", SN, B.bin("sub", SN, pf, B.bin("mul", SN, B.bin("mul", SN, @"kf", qf), @"c_hdt")), uHdt);
 
-            qs = B.clip(SN, B.bin("add", SN, qs, B.bin("mul", SN, B.bin("mul", SN, ps, @"ims"), @"c_dt")), "s_lo", "s_hi");
-            qf = B.clip(SN, B.bin("add", SN, qf, B.bin("mul", SN, B.bin("mul", SN, pf, @"imf"), @"c_dt")), "s_lo", "s_hi");
+            qs = B.clip(SN, B.bin("add", SN, qs, B.bin("mul", SN, B.bin("mul", SN, ps, imsP), @"c_dt")), "s_lo", "s_hi");
+            qf = B.clip(SN, B.bin("add", SN, qf, B.bin("mul", SN, B.bin("mul", SN, pf, imfP), @"c_dt")), "s_lo", "s_hi");
 
             ps = B.clip(SN, B.bin("sub", SN, ps, B.bin("mul", SN, B.bin("mul", SN, @"ks", qs), @"c_hdt")), "s_lo", "s_hi");
             pf = B.clip(SN, B.bin("add", SN, B.bin("sub", SN, pf, B.bin("mul", SN, B.bin("mul", SN, @"kf", qf), @"c_hdt")), uHdt), "s_lo", "s_hi");
 
             NSString *ws = B.bin("mul", SN, ps, sqMs);
             NSString *wf = B.bin("mul", SN, pf, sqMf);
-            NSString *ek0 = B.bin("add", SN, B.bin("mul", SN, ws, ws), B.bin("mul", SN, wf, wf));
-            NSString *wsR = B.bin("add", SN, B.bin("mul", SN, cTh, ws), B.bin("mul", SN, sTh, wf));
-            NSString *wfR = B.bin("sub", SN, B.bin("mul", SN, cTh, wf), B.bin("mul", SN, sTh, ws));
+            NSString *wScale = B.bin("add", SN, B.bin("maximum", SN, B.un("abs", SN, ws), B.un("abs", SN, wf)), @"c_eps");
+            NSString *wsS = B.bin("real_div", SN, ws, wScale);
+            NSString *wfS = B.bin("real_div", SN, wf, wScale);
+            NSString *ek0 = B.bin("add", SN, B.bin("mul", SN, wsS, wsS), B.bin("mul", SN, wfS, wfS));
+            NSString *wsR = B.bin("add", SN, B.bin("mul", SN, cTh, wsS), B.bin("mul", SN, sTh, wfS));
+            NSString *wfR = B.bin("sub", SN, B.bin("mul", SN, cTh, wfS), B.bin("mul", SN, sTh, wsS));
             NSString *ek1 = B.bin("add", SN, B.bin("mul", SN, wsR, wsR), B.bin("mul", SN, wfR, wfR));
             NSString *pScale = B.clip(SN, B.un("sqrt", SN, B.bin("real_div", SN, B.bin("add", SN, ek0, @"c_eps"), B.bin("add", SN, ek1, @"c_eps"))), "d_lo", "d_hi");
-            NSString *wsN = B.bin("mul", SN, wsR, pScale);
-            NSString *wfN = B.bin("mul", SN, wfR, pScale);
+            NSString *wsN = B.bin("mul", SN, B.bin("mul", SN, wsR, pScale), wScale);
+            NSString *wfN = B.bin("mul", SN, B.bin("mul", SN, wfR, pScale), wScale);
             ps = B.bin("mul", SN, B.bin("mul", SN, wsN, invSqMs), dmpF);
             pf = B.bin("mul", SN, B.bin("mul", SN, wfN, invSqMf), dmpF);
 
@@ -526,7 +533,8 @@ ANEKernel *physics_compile_radiative_gi_2d(int gridSize, int bounces, float deca
         auto addC = [&](const char *nm, float v) {
             [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> %s = const()[name = string(\"%s\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[%.6f]]]])];\n", nm, nm, v];
         };
-        addC("c_one", 1.0f); addC("c_dec", decay);
+        float safeDecay = fmaxf(0.0f, fminf(0.999f, decay));
+        addC("c_one", 1.0f); addC("c_dec", safeDecay);
         [mil appendString:@"        fp16 l_lo = const()[name = string(\"l_lo\"), val = fp16(0.0)];\n"];
         [mil appendString:@"        fp16 l_hi = const()[name = string(\"l_hi\"), val = fp16(16.0)];\n"];
 

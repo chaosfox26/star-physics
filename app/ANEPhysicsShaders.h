@@ -156,11 +156,14 @@ vertex Body3DVSOut obb3DVS(uint vid [[vertex_id]], uint iid [[instance_id]],
     int N = u.numBodies;
     float hx = float(aneOBB[13*N + iid]), hy = float(aneOBB[14*N + iid]), hz = float(aneOBB[15*N + iid]);
     if (hx < 0.005 || hy < 0.005) {
-        Body3DVSOut empty; empty.pos = float4(0, 0, -2.0, 1.0); return empty;
+        Body3DVSOut empty = {}; empty.pos = float4(0, 0, -2.0, 1.0); return empty;
     }
     float3 center = float3(float(aneOBB[0*N+iid]), float(aneOBB[1*N+iid]), float(aneOBB[2*N+iid]));
     float3 vel    = float3(float(aneOBB[3*N+iid]), float(aneOBB[4*N+iid]), float(aneOBB[5*N+iid]));
-    float qx = float(aneOBB[6*N+iid]), qy = float(aneOBB[7*N+iid]), qz = float(aneOBB[8*N+iid]), qw = float(aneOBB[9*N+iid]);
+    float4 q = float4(float(aneOBB[6*N+iid]), float(aneOBB[7*N+iid]), float(aneOBB[8*N+iid]), float(aneOBB[9*N+iid]));
+    float qLen = length(q);
+    q = (qLen > 1e-4) ? (q / qLen) : float4(0.0, 0.0, 0.0, 1.0);
+    float qx = q.x, qy = q.y, qz = q.z, qw = q.w;
     float invm    = float(aneOBB[16*N+iid]);
 
     float3 uAx = float3(1.0 - 2.0*(qy*qy + qz*qz), 2.0*(qx*qy + qw*qz), 2.0*(qx*qz - qw*qy));
@@ -198,7 +201,7 @@ vertex Body3DVSOut capsule3DVS(uint vid [[vertex_id]], uint iid [[instance_id]],
                                constant Scene3DUniforms &u [[buffer(2)]]) {
     int N = u.numBodies;
     float rad = float(aneCap[6*N + iid]);
-    if (rad < 0.01) { Body3DVSOut e; e.pos = float4(0,0,-2.0,1.0); return e; }
+    if (rad < 0.01) { Body3DVSOut e = {}; e.pos = float4(0,0,-2.0,1.0); return e; }
     float3 ctr = float3(float(aneCap[0*N+iid]), float(aneCap[1*N+iid]), float(aneCap[2*N+iid]));
     float hh   = float(aneCap[7*N+iid]);
     float gnd  = float(aneCap[9*N+iid]);
@@ -221,7 +224,7 @@ vertex Body3DVSOut tiled4096VS(uint vid [[vertex_id]], uint iid [[instance_id]],
     uint loc  = iid % 256;
     uint base = tile * 8 * 256;
     float rad = float(aneTiled[base + 6*256 + loc]);
-    if (rad < 0.01) { Body3DVSOut e; e.pos = float4(0,0,-2.0,1.0); return e; }
+    if (rad < 0.01) { Body3DVSOut e = {}; e.pos = float4(0,0,-2.0,1.0); return e; }
     float3 ctr = float3(float(aneTiled[base + 0*256 + loc]), float(aneTiled[base + 1*256 + loc]), float(aneTiled[base + 2*256 + loc]));
     float3 vel = float3(float(aneTiled[base + 3*256 + loc]), float(aneTiled[base + 4*256 + loc]), float(aneTiled[base + 5*256 + loc]));
     Vertex3D v = verts[vid];
@@ -344,7 +347,7 @@ vertex Body3DVSOut nsdfBodyVS(uint vid [[vertex_id]], uint iid [[instance_id]],
                               constant Scene3DUniforms &u [[buffer(2)]]) {
     int N = u.numBodies;
     float rad = float(aneBodies[6*N + iid]);
-    if (rad < 0.01) { Body3DVSOut e; e.pos = float4(0,0,-2.0,1.0); return e; }
+    if (rad < 0.01) { Body3DVSOut e = {}; e.pos = float4(0,0,-2.0,1.0); return e; }
     float3 ctr = float3(float(aneBodies[0*N+iid]), float(aneBodies[1*N+iid]), float(aneBodies[2*N+iid]));
     float3 vel = float3(float(aneBodies[3*N+iid]), float(aneBodies[4*N+iid]), float(aneBodies[5*N+iid]));
     Vertex3D v = verts[vid];

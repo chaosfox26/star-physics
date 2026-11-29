@@ -91,7 +91,7 @@ ANEKernel *physics_compile_wet_body_film_3d(int gridSize, int substeps, float gr
 
         NSString *hf = @"hf", *vx = @"vxf", *vy = @"vyf", *dripAcc = @"c_zero";
         NSString *pinMap = B.bin("mul", SS, @"rough", @"c_pin");
-        NSString *evMap = B.bin("mul", SS, @"c_evap", B.bin("add", SS, @"c_evbase", @"temps"));
+        NSString *evMap = B.bin("mul", SS, @"c_evap", B.un("relu", SS, B.bin("add", SS, @"c_evbase", @"temps")));
 
         for (int st = 0; st < steps; st++) {
             NSString *mob = B.un("relu", SS, B.bin("sub", SS, hf, pinMap));

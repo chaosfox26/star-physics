@@ -58,6 +58,7 @@ static constexpr int XPBD_N     = 64;
 struct ZeroCopyPair {
     id<MTLBuffer> bufA;
     id<MTLBuffer> bufB;
+    BOOL valid() const { return bufA != nil && bufB != nil; }
     id<MTLBuffer> current(ANEKernel *k) const {
         int idx = 0;
         ane_get_zero_copy_buffers(k, NULL, NULL, NULL, &idx);
@@ -66,9 +67,11 @@ struct ZeroCopyPair {
 };
 
 static ZeroCopyPair wrapZeroCopy(id<MTLDevice> dev, ANEKernel *k) {
+    ZeroCopyPair z = {nil, nil};
+    if (!dev || !k) return z;
     void *pA = NULL, *pB = NULL; size_t bytes = 0;
     ane_get_zero_copy_buffers(k, &pA, &pB, &bytes, NULL);
-    ZeroCopyPair z;
+    if (!pA || !pB || bytes == 0) return z;
     z.bufA = [dev newBufferWithBytesNoCopy:pA length:bytes options:MTLResourceStorageModeShared deallocator:nil];
     z.bufB = [dev newBufferWithBytesNoCopy:pB length:bytes options:MTLResourceStorageModeShared deallocator:nil];
     return z;
@@ -184,7 +187,6 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 - (void)resetPlayableGame;
 - (void)triggerCityAirstrike;
 - (void)triggerCityMegaNuke;
-- (void)triggerCityEarthquake;
 - (void)toggleGravityMode;
 - (void)resetVFX262kAndHair;
 - (void)resetRagdolls3D;
@@ -234,7 +236,8 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 
     id<MTLSharedEvent> _evLane0, _evLane1, _evGpuDone;
     uint64_t _evSeq0, _evSeq1, _gpuDoneSeq;
-    BOOL _frameWaitsLane0, _frameWaitsLane1;
+    uint64_t _gpuWaitedSeq0, _gpuWaitedSeq1;
+    int _xpbdInitialBonds;
     float _cityCmd[16];
     float _vehCmd[16];
     int _cityPulseFrames;
@@ -346,11 +349,15 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     addQuadT(+2.8f,-2.5f,+0.8f, +4.2f,-2.5f,-1.0f, +4.2f,-0.4f,-1.0f, +2.8f,-0.4f,+0.8f);
 
     _dev = MTLCreateSystemDefaultDevice();
+    if (!_dev) { snprintf(errBuf, errSize, "Metal device unavailable"); return NO; }
     _cmdQ = [_dev newCommandQueue];
+    if (!_cmdQ) { snprintf(errBuf, errSize, "Metal command queue creation failed"); return NO; }
     _metalLayer.device = _dev; _metalLayer.pixelFormat = MTLPixelFormatBGRA8Unorm; _metalLayer.framebufferOnly = YES;
 
     _evLane0 = [_dev newSharedEvent]; _evLane1 = [_dev newSharedEvent]; _evGpuDone = [_dev newSharedEvent];
+    if (!_evLane0 || !_evLane1 || !_evGpuDone) { snprintf(errBuf, errSize, "MTLSharedEvent creation failed"); return NO; }
     _evSeq0 = _evSeq1 = _gpuDoneSeq = 0;
+    _gpuWaitedSeq0 = _gpuWaitedSeq1 = 0;
     memset(_cityCmd, 0, sizeof(_cityCmd));
     _cityCmd[0] = -9.8f; _cityCmd[1] = 1.0f;
     memset(_vehCmd, 0, sizeof(_vehCmd));
@@ -457,6 +464,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 
     if (!(_blastK = physics_compile_destruction_blast(WS, 6, 0.72f, 0.85f, errBuf, errSize))) return NO;
     _zcBlast = wrapZeroCopy(_dev, _blastK);
+    if (!_zcBlast.valid()) { snprintf(errBuf, errSize, "Zero-copy buffer wrap failed for blast solver"); return NO; }
     [self clearBlastFloor];
 
     if (![self ensureModeLoaded:MODE_OBB_TORQUE]) {
@@ -652,7 +660,11 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 
 - (void)switchToMode:(SimMode)m then:(void (^)(void))postAction {
     [self flushAsyncLanesForEdit];
+    BOOL leavingBlast2D = (_mode == MODE_BLAST_2D && m != MODE_BLAST_2D);
     _mode = m;
+    if (leavingBlast2D && (m == MODE_TILED_4096 || m == MODE_CITY_1024 || m == MODE_RAGDOLLS_3D || m == MODE_XPBD_DESTR)) {
+        [self clearBlastFloor];
+    }
     [self loadModeAsync:m then:postAction];
 }
 
@@ -841,6 +853,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 }
 
 - (void)resetPlayableGame {
+    [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_gameK, false);
     memset(p, 0, ane_state_elem_count(_gameK) * sizeof(__fp16));
     BodyMeta3D *meta = (BodyMeta3D *)_gameMetaBuf.contents;
@@ -968,7 +981,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 
 - (void)load3DCityScene:(int)sceneId {
     [self flushAsyncLanesForEdit];
-    [self clearBlastFloor];
+    if (_mode == MODE_CITY_1024) [self clearBlastFloor];
     ANEKernel *rk = _cityK;
     __fp16 *p = ane_lock_state_fp16(rk, false);
     memset(p, 0, ane_state_elem_count(rk) * sizeof(__fp16));
@@ -1036,7 +1049,6 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
         }
         addB(-4.8f, +0.4f, -0.2f, +10.5f, 1.0f, 0.2f, 0.58f, 0.14f, 1.0f, boulder);
         addB(+4.8f, +0.9f, -2.6f, -10.0f, 0.8f, 0.1f, 0.55f, 0.14f, 3.0f, meteor);
-        [self injectFloorBlastAtX:0.0f z:-0.2f halfArena:5.5f power:7.0f radius:14];
     } else {
         for (int s = 0; s < 6; s++) {
             float z = -4.2f + s * 0.78f;
@@ -1057,6 +1069,9 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 
     _nextCityProjectileSlot = std::min(idx, CITY_N - 96);
     ane_unlock_state_fp16(rk, false);
+    if (sceneId == 0 && _mode == MODE_CITY_1024) {
+        [self injectFloorBlastAtX:0.0f z:-0.2f halfArena:5.5f power:7.0f radius:14];
+    }
 }
 
 - (void)triggerCityAirstrike {
@@ -1065,18 +1080,22 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     __fp16 *p = ane_lock_state_fp16(rk, false);
     BodyMeta3D *meta = (BodyMeta3D *)_cityMetaBuf.contents;
     int avail = std::max(1, CITY_N - _nextCityProjectileSlot);
+    float blastX[16], blastZ[16];
     for (int k = 0; k < 16; k++) {
         int i = _nextCityProjectileSlot + ((_frameCounter * 7 + k) % avail);
         float x = -3.8f + (float)((k * 43 + _frameCounter * 11) % 76) * 0.10f;
         float z = -3.6f + (float)((k * 61 + _frameCounter * 17) % 72) * 0.10f;
+        blastX[k] = x; blastZ[k] = z;
         p[0*CITY_N+i] = (__fp16)x; p[1*CITY_N+i] = (__fp16)(4.2f + (k % 4) * 0.45f); p[2*CITY_N+i] = (__fp16)z;
         p[3*CITY_N+i] = (__fp16)((k & 1) ? 1.8f : -1.8f); p[4*CITY_N+i] = (__fp16)-11.5f; p[5*CITY_N+i] = (__fp16)0.5f;
         p[6*CITY_N+i] = (__fp16)(0.48f + (k % 3) * 0.06f);
         p[7*CITY_N+i] = (__fp16)0.12f;
         meta[i].shapeType = 3.0f; meta[i].color = {1.0f, 0.42f, 0.10f, 1.0f}; meta[i].glow = 1.4f;
-        [self injectFloorBlastAtX:x z:z halfArena:5.5f power:6.5f radius:10];
     }
     ane_unlock_state_fp16(rk, false);
+    for (int k = 0; k < 16; k++) {
+        [self injectFloorBlastAtX:blastX[k] z:blastZ[k] halfArena:5.5f power:6.5f radius:10];
+    }
     _screenShake = 0.015f;
 }
 
@@ -1114,15 +1133,6 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     ane_unlock_state_fp16(rk, false);
     [self injectFloorBlastAtX:0.0f z:0.0f halfArena:5.5f power:10.0f radius:28];
     _screenShake = 0.022f;
-}
-
-- (void)triggerCityEarthquake {
-    if (!_cityK) return;
-    _cityCmd[7] = 4.5f;
-    _cityCmd[8] = (float)_frameCounter * 0.5f;
-    _cityPulseFrames = 2;
-    ane_write_cmd_f32(_cityK, _cityCmd, 16);
-    _screenShake = 0.020f;
 }
 
 - (void)fireCityCannonballAt:(NSPoint)pt {
@@ -1473,9 +1483,25 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     addBeam(nodeIdx(0, 3, 1), nodeIdx(1, 4, 0));
     addBeam(nodeIdx(0, 4, 1), nodeIdx(1, 3, 0));
     ane_unlock_state_fp16(_xpbdK, false);
+    _xpbdInitialBonds = beamCount;
     _xpbdIntactBonds = beamCount;
     _xpbdSnappedBonds = 0;
     if (_mode == MODE_XPBD_DESTR) [self clearBlastFloor];
+}
+
+- (void)refreshXPBDBondCounts {
+    if (!_xpbdK) return;
+    [self flushAsyncLanesForEdit];
+    const __fp16 *p = ane_lock_state_fp16(_xpbdK, true);
+    int intact = 0;
+    for (int i = 0; i < 48; i++) {
+        for (int j = i + 1; j < 48; j++) {
+            if ((float)p[(8 + i) * XPBD_N + j] > 0.01f) intact++;
+        }
+    }
+    ane_unlock_state_fp16(_xpbdK, true);
+    _xpbdIntactBonds = intact;
+    _xpbdSnappedBonds = std::max(0, _xpbdInitialBonds - intact);
 }
 
 - (void)detonateXPBDTower:(float)bx z:(float)bz {
@@ -1550,8 +1576,6 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
         ane_unlock_state_fp16(_fluidK, false);
     }
 
-    _frameWaitsLane0 = NO;
-    _frameWaitsLane1 = NO;
     if (!_paused) {
         char err[128] = {0};
         double u0 = 0, u1 = 0;
@@ -1560,12 +1584,10 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
             void *gpuEv = (_gpuDoneSeq > 0) ? (__bridge void *)_evGpuDone : NULL;
             uint64_t gpuVal = _gpuDoneSeq;
             if (k0 && s0 > 0) {
-                if (ane_step_async_chain_multi(k0, s0, (__bridge void *)_evLane0, &_evSeq0, gpuEv, gpuVal, err, sizeof(err)))
-                    _frameWaitsLane0 = YES;
+                ane_step_async_chain_multi(k0, s0, (__bridge void *)_evLane0, &_evSeq0, gpuEv, gpuVal, err, sizeof(err));
             }
             if (k1 && s1 > 0) {
-                if (ane_step_async_chain_multi(k1, s1, (__bridge void *)_evLane1, &_evSeq1, gpuEv, gpuVal, err, sizeof(err)))
-                    _frameWaitsLane1 = YES;
+                ane_step_async_chain_multi(k1, s1, (__bridge void *)_evLane1, &_evSeq1, gpuEv, gpuVal, err, sizeof(err));
             }
             uint64_t a1 = mach_absolute_time();
             _lastAneUs = (double)(a1 - a0) * _tb.numer / _tb.denom / 1000.0;
@@ -1573,7 +1595,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
         };
 
         if (_mode == MODE_OBB_TORQUE) {
-            dispatchAsyncDual(_obbK, 3, _blastK, 1);
+            dispatchAsyncDual(_obbK, 3, NULL, 0);
         } else if (_mode == MODE_TRIMESH_CAP) {
             [self flushAsyncLanesForEdit];
             __fp16 *cp = ane_lock_state_fp16(_triCapK, false);
@@ -1650,7 +1672,6 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
                     if (hp <= 0.05f) {
                         gp[1*GAME_N + e] = (__fp16)-50.0f; gp[6*GAME_N + e] = (__fp16)0.0f; gp[7*GAME_N + e] = (__fp16)0.0f;
                         _gameScore += 100;
-                        [self injectFloorBlastAtX:(float)gp[0*GAME_N+e] z:(float)gp[2*GAME_N+e] halfArena:5.5f power:6.5f radius:10];
                     } else {
                         alive++;
                         float patrol = sinf(timeSec * 1.4f + e * 0.9f) * 1.2f;
@@ -1752,15 +1773,16 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
                 _vehCmd[9] = thr; _vehCmd[10] = str; _vehCmd[11] = brk; _vehCmd[15] = ovr;
                 ane_write_cmd_f32(_vehK, _vehCmd, 16);
             }
-            dispatchAsyncDual(_vehK, 2, _blastK, 1);
+            dispatchAsyncDual(_vehK, 2, NULL, 0);
         } else if (_mode == MODE_JOINTS_3D) {
-            dispatchAsyncDual(_jointK, 2, _blastK, 1);
+            dispatchAsyncDual(_jointK, 2, NULL, 0);
         } else if (_mode == MODE_NEURAL_SDF) {
             dispatchAsyncDual(_nsdfK, 2, NULL, 0);
         } else if (_mode == MODE_XPBD_DESTR) {
             dispatchAsyncDual(_xpbdK, 3, _blastK, 1);
+            if ((_frameCounter % 60) == 0) [self refreshXPBDBondCounts];
         } else {
-            dispatchAsyncDual(_blastK, 1, _shrap2DK, 2);
+            dispatchAsyncDual(_shrap2DK, 2, _blastK, 1);
         }
     }
 
@@ -1786,8 +1808,8 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
         }
 
         id<MTLCommandBuffer> cb = [_cmdQ commandBuffer];
-        if (_frameWaitsLane0 && _evSeq0 > 0) [cb encodeWaitForEvent:_evLane0 value:_evSeq0];
-        if (_frameWaitsLane1 && _evSeq1 > 0) [cb encodeWaitForEvent:_evLane1 value:_evSeq1];
+        if (_evSeq0 > _gpuWaitedSeq0) { [cb encodeWaitForEvent:_evLane0 value:_evSeq0]; _gpuWaitedSeq0 = _evSeq0; }
+        if (_evSeq1 > _gpuWaitedSeq1) { [cb encodeWaitForEvent:_evLane1 value:_evSeq1]; _gpuWaitedSeq1 = _evSeq1; }
         id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
 
         if (is3D) {
@@ -2275,6 +2297,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     } else if (_mode == MODE_NEURAL_SDF) {
         [self resetNeuralSDFScene];
     } else if (_mode == MODE_XPBD_DESTR) {
+        [self refreshXPBDBondCounts];
         if (_xpbdIntactBonds < 30) {
             [self resetXPBDSkyscraper];
         } else {
@@ -2377,7 +2400,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 @implementation AppController {
     NSWindow *_window; FullSuiteView *_canvas;
     NSTextField *_hwLabel, *_ane0Badge, *_ane1Badge, *_telemetryLabel, *_statusLabel;
-    NSSegmentedControl *_modeSeg; NSButton *_gravBtn;
+    NSSegmentedControl *_modeSeg; NSButton *_gravBtn, *_pauseBtn;
     NSTimer *_timer; int _hudTick;
 }
 
@@ -2449,11 +2472,13 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     [root addSubview:[self makeBtn:@"Ragdolls"       frame:NSMakeRect(bx, 46, 78, 28)  action:@selector(actRagdolls)]]; bx += 84;
     [root addSubview:[self makeBtn:@"Galaxies"       frame:NSMakeRect(bx, 46, 78, 28)  action:@selector(actGalaxies)]]; bx += 84;
     [root addSubview:[self makeBtn:@"Fail-Closed"    frame:NSMakeRect(bx, 46, 96, 28)  action:@selector(actFailClosed)]]; bx += 102;
-    [root addSubview:[self makeBtn:@"Pause"          frame:NSMakeRect(bx, 46, 60, 28)  action:@selector(actPause)]];
+    _pauseBtn = [self makeBtn:@"Pause" frame:NSMakeRect(bx, 46, 68, 28) action:@selector(actPause)];
+    [root addSubview:_pauseBtn];
 
-    _statusLabel = [self makeLabel:@"STAR PHYSICS v10 (25 DIRECT-ANE SOLVERS · PURE-C11 SDK): Hard Breakable XPBD Demolition · Mach-2 Swept CCD · Zero-Recompile Dynamic TriMesh · 1M–8.4M Particles · 8,192 Tiled · Vehicles · Neural SDF!"
+    _statusLabel = [self makeLabel:@"STAR PHYSICS v10 (41 DIRECT-ANE DOMAINS · PURE-C11 SDK): Hard Breakable XPBD Demolition · Mach-2 Swept CCD · Zero-Recompile Dynamic TriMesh · 1M–8.4M Particles · 8,192 Tiled · Vehicles · Neural SDF!"
                              frame:NSMakeRect(16, 14, 1408, 20) size:11.5 bold:NO
                              color:[NSColor colorWithRed:1.0 green:0.80 blue:0.46 alpha:1.0]];
+    _statusLabel.autoresizingMask = NSViewWidthSizable;
     [root addSubview:_statusLabel];
 
     _window.acceptsMouseMovedEvents = YES;
@@ -2511,7 +2536,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 - (void)actGrav      { [_canvas toggleGravityMode]; _gravBtn.title = _canvas.zeroGravity ? @"Gravity: ZERO-G" : @"Gravity: ON"; }
 - (void)actRagdolls  { _modeSeg.selectedSegment = 6; [_canvas switchToMode:MODE_RAGDOLLS_3D then:^{ [self->_canvas resetRagdolls3D]; }]; }
 - (void)actGalaxies  { _modeSeg.selectedSegment = 7; [_canvas switchToMode:MODE_NBODY_512   then:^{ [self->_canvas resetNBodyGalaxies]; }]; }
-- (void)actPause     { _canvas.paused = !_canvas.paused; }
+- (void)actPause     { _canvas.paused = !_canvas.paused; _pauseBtn.title = _canvas.paused ? @"Resume" : @"Pause"; }
 - (void)actFailClosed {
     _statusLabel.stringValue = @"Running async fail-closed ANE compiler probe...";
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{

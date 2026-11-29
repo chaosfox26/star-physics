@@ -79,6 +79,7 @@ struct ANEKernel {
     size_t numBytes;
     size_t cmdElems;
     int currentIdx;
+    bool syncReqDirty;
 };
 
 static inline void *active_cmd_obj(const ANEKernel *k) {
@@ -86,12 +87,29 @@ static inline void *active_cmd_obj(const ANEKernel *k) {
     return k->objCmdRing[k->cmdRingIdx];
 }
 
-static void rebuild_sync_requests(ANEKernel *k) {
+static void unmap_sync_requests(ANEKernel *k) {
+    if (!k || !k->modelPtr) return;
+    id model = (__bridge id)k->modelPtr;
+    SEL unmapSel = @selector(unmapIOSurfacesWithRequest:);
+    BOOL canUnmap = [model respondsToSelector:unmapSel];
+    if (k->reqABPtr) {
+        id oldAB = (__bridge_transfer id)k->reqABPtr;
+        k->reqABPtr = NULL;
+        if (canUnmap && oldAB) ((void(*)(id, SEL, id))objc_msgSend)(model, unmapSel, oldAB);
+    }
+    if (k->reqBAPtr) {
+        id oldBA = (__bridge_transfer id)k->reqBAPtr;
+        k->reqBAPtr = NULL;
+        if (canUnmap && oldBA) ((void(*)(id, SEL, id))objc_msgSend)(model, unmapSel, oldBA);
+    }
+}
+
+static bool rebuild_sync_requests(ANEKernel *k) {
+    if (!k || !k->modelPtr || !k->objAPtr || !k->objBPtr) return false;
     id model = (__bridge id)k->modelPtr;
     id objA = (__bridge id)k->objAPtr;
     id objB = (__bridge id)k->objBPtr;
-    if (k->reqABPtr) { (void)(__bridge_transfer id)k->reqABPtr; k->reqABPtr = NULL; }
-    if (k->reqBAPtr) { (void)(__bridge_transfer id)k->reqBAPtr; k->reqBAPtr = NULL; }
+    unmap_sync_requests(k);
 
     id reqAB = nil, reqBA = nil;
     void *cmdObjPtr = active_cmd_obj(k);
@@ -111,11 +129,21 @@ static void rebuild_sync_requests(ANEKernel *k) {
             g_ReqCls, @selector(requestWithInputs:inputIndices:outputs:outputIndices:perfStats:procedureIndex:),
             @[objB], @[@0], @[objA], @[@0], nil, @0);
     }
+    if (!reqAB || !reqBA) return false;
     NSError *err = nil;
-    ((BOOL(*)(id, SEL, id, BOOL, NSError **))objc_msgSend)(model, @selector(mapIOSurfacesWithRequest:cacheInference:error:), reqAB, YES, &err);
-    ((BOOL(*)(id, SEL, id, BOOL, NSError **))objc_msgSend)(model, @selector(mapIOSurfacesWithRequest:cacheInference:error:), reqBA, YES, &err);
+    BOOL ok1 = ((BOOL(*)(id, SEL, id, BOOL, NSError **))objc_msgSend)(model, @selector(mapIOSurfacesWithRequest:cacheInference:error:), reqAB, YES, &err);
+    if (!ok1) return false;
+    BOOL ok2 = ((BOOL(*)(id, SEL, id, BOOL, NSError **))objc_msgSend)(model, @selector(mapIOSurfacesWithRequest:cacheInference:error:), reqBA, YES, &err);
+    if (!ok2) {
+        if ([model respondsToSelector:@selector(unmapIOSurfacesWithRequest:)]) {
+            ((void(*)(id, SEL, id))objc_msgSend)(model, @selector(unmapIOSurfacesWithRequest:), reqAB);
+        }
+        return false;
+    }
     k->reqABPtr = (void *)CFBridgingRetain(reqAB);
     k->reqBAPtr = (void *)CFBridgingRetain(reqBA);
+    k->syncReqDirty = false;
+    return true;
 }
 
 bool ane_init_runtime(void) {
@@ -367,7 +395,7 @@ ANEKernel *ane_compile_mil_with_cmd(
         k->numBytes = nBytes;
         k->cmdElems = cmdElemsFP16;
         k->currentIdx = 0;
-        rebuild_sync_requests(k);
+        k->syncReqDirty = true;
         return k;
     }
 }
@@ -386,13 +414,12 @@ ANEKernel *ane_compile_mil(
 void ane_destroy_kernel(ANEKernel *k) {
     if (!k) return;
     @autoreleasepool {
+        unmap_sync_requests(k);
         id model = k->modelPtr ? (__bridge_transfer id)k->modelPtr : nil;
         NSError *err = nil;
         if (model) {
             ((BOOL(*)(id, SEL, unsigned int, NSError **))objc_msgSend)(model, @selector(unloadWithQoS:error:), 21, &err);
         }
-        if (k->reqABPtr) (void)(__bridge_transfer id)k->reqABPtr;
-        if (k->reqBAPtr) (void)(__bridge_transfer id)k->reqBAPtr;
         if (k->objAPtr) (void)(__bridge_transfer id)k->objAPtr;
         if (k->objBPtr) (void)(__bridge_transfer id)k->objBPtr;
         for (int r = 0; r < ANE_CMD_RING_SIZE; r++) {
@@ -456,7 +483,7 @@ void ane_write_cmd_f32(ANEKernel *k, const float *cmdF32, size_t count) {
             if (n < lim) memset(dst + n, 0, (lim - n) * sizeof(uint16_t));
         }
         IOSurfaceUnlock(s, 0, NULL);
-        rebuild_sync_requests(k);
+        k->syncReqDirty = true;
     }
 }
 
@@ -472,30 +499,34 @@ bool ane_bind_shared_cmd_surface(ANEKernel *k, void *ioSurfaceRef) {
         k->sharedCmdSurf = newSurf;
         if (k->objSharedCmdPtr) { (void)(__bridge_transfer id)k->objSharedCmdPtr; k->objSharedCmdPtr = NULL; }
         k->objSharedCmdPtr = (void *)CFBridgingRetain(objCmd);
-        rebuild_sync_requests(k);
+        k->syncReqDirty = true;
         return true;
     }
 }
 
 void ane_write_state_f32(ANEKernel *k, const float *srcF32, size_t count) {
-    if (!k || !srcF32) return;
+    if (!k || !srcF32 || count == 0) return;
     g_cpuStateLocks.fetch_add(1, std::memory_order_relaxed);
     size_t n = count < k->numElems ? count : k->numElems;
     IOSurfaceRef surf = (k->currentIdx == 0) ? k->surfA : k->surfB;
-    IOSurfaceLock(surf, 0, NULL);
+    if (IOSurfaceLock(surf, 0, NULL) != kIOReturnSuccess) return;
     uint16_t *dst = (uint16_t *)IOSurfaceGetBaseAddress(surf);
-    for (size_t i = 0; i < n; i++) dst[i] = f32_to_f16(srcF32[i]);
+    if (dst) {
+        for (size_t i = 0; i < n; i++) dst[i] = f32_to_f16(srcF32[i]);
+    }
     IOSurfaceUnlock(surf, 0, NULL);
 }
 
 void ane_read_state_f32(ANEKernel *k, float *dstF32, size_t count) {
-    if (!k || !dstF32) return;
+    if (!k || !dstF32 || count == 0) return;
     g_cpuStateLocks.fetch_add(1, std::memory_order_relaxed);
     size_t n = count < k->numElems ? count : k->numElems;
     IOSurfaceRef surf = (k->currentIdx == 0) ? k->surfA : k->surfB;
-    IOSurfaceLock(surf, kIOSurfaceLockReadOnly, NULL);
+    if (IOSurfaceLock(surf, kIOSurfaceLockReadOnly, NULL) != kIOReturnSuccess) return;
     const uint16_t *src = (const uint16_t *)IOSurfaceGetBaseAddress(surf);
-    for (size_t i = 0; i < n; i++) dstF32[i] = f16_to_f32(src[i]);
+    if (src) {
+        for (size_t i = 0; i < n; i++) dstF32[i] = f16_to_f32(src[i]);
+    }
     IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, NULL);
 }
 
@@ -503,8 +534,14 @@ __fp16 *ane_lock_state_fp16(ANEKernel *k, bool readOnly) {
     if (!k) return NULL;
     g_cpuStateLocks.fetch_add(1, std::memory_order_relaxed);
     IOSurfaceRef surf = (k->currentIdx == 0) ? k->surfA : k->surfB;
-    IOSurfaceLock(surf, readOnly ? kIOSurfaceLockReadOnly : 0, NULL);
-    return (__fp16 *)IOSurfaceGetBaseAddress(surf);
+    IOSurfaceLockOptions opts = readOnly ? kIOSurfaceLockReadOnly : 0;
+    if (IOSurfaceLock(surf, opts, NULL) != kIOReturnSuccess) return NULL;
+    __fp16 *base = (__fp16 *)IOSurfaceGetBaseAddress(surf);
+    if (!base) {
+        IOSurfaceUnlock(surf, opts, NULL);
+        return NULL;
+    }
+    return base;
 }
 
 void ane_unlock_state_fp16(ANEKernel *k, bool readOnly) {
@@ -534,6 +571,12 @@ void ane_get_zero_copy_buffers(ANEKernel *k, void **ptrA, void **ptrB, size_t *a
 double ane_step(ANEKernel *k, char *errBuf, size_t errBufSize) {
     if (!k) return -1.0;
     @autoreleasepool {
+        if (k->syncReqDirty || !k->reqABPtr || !k->reqBAPtr) {
+            if (!rebuild_sync_requests(k)) {
+                if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "ANE IOSurface map failed");
+                return -1.0;
+            }
+        }
         id model = (__bridge id)k->modelPtr;
         id req = (__bridge id)((k->currentIdx == 0) ? k->reqABPtr : k->reqBAPtr);
         NSError *err = nil;

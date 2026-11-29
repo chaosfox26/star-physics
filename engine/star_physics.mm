@@ -255,7 +255,7 @@ SPKernel *sp_create_blast_2d(int size, int substeps, char *err_buf, size_t err_s
 }
 
 SPTiledWorld *sp_tiled_create(int grid_x, int grid_z, int bodies_per_tile, float tile_span, float dt, float floor_y, float gravity, char *err_buf, size_t err_size) {
-    if (grid_x < 1 || grid_z < 1 || bodies_per_tile < 1 || !isfinite(tile_span) || tile_span <= 0.0f || !isfinite(dt) || dt <= 0.0f) {
+    if (grid_x < 1 || grid_z < 1 || bodies_per_tile < 1 || !isfinite(tile_span) || tile_span <= 0.0f || !isfinite(dt) || dt <= 0.0f || !isfinite(floor_y) || !isfinite(gravity)) {
         if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid SPTiledWorld parameters");
         return NULL;
     }
@@ -269,10 +269,15 @@ SPTiledWorld *sp_tiled_create(int grid_x, int grid_z, int bodies_per_tile, float
     int b = ((bodies_per_tile + 31) / 32) * 32;
     if (b < 32) b = 32;
     float halfArena = fmaxf((float)gx, (float)gz) * tile_span * 0.5f;
-    float parkY = fminf(floor_y - 50.0f, -50.0f);
+    float parkY = fmaxf(fminf(floor_y - 50.0f, -50.0f), -2000.0f);
     ANEKernel *kern = physics_compile_spatial_tiled_3d(k, b, dt, halfArena, floor_y, gravity, 920.0f, 14.0f, 500.0f, 0.995f, 0.055f, err_buf, err_size);
     if (!kern) return NULL;
     __fp16 *p = ane_lock_state_fp16(kern, false);
+    if (!p) {
+        ane_destroy_kernel(kern);
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Failed to lock SPTiledWorld state");
+        return NULL;
+    }
     memset(p, 0, ane_state_elem_count(kern) * sizeof(__fp16));
     for (int t = 0; t < k; t++) {
         __fp16 *tp = p + (size_t)t * 8 * b;
@@ -301,8 +306,12 @@ void sp_tiled_destroy(SPTiledWorld *w) {
 
 bool sp_tiled_set_body(SPTiledWorld *w, int tile_idx, int slot, float wx, float wy, float wz, float vx, float vy, float vz, float radius, float inv_mass) {
     if (!w || tile_idx < 0 || tile_idx >= w->numTiles || slot < 0 || slot >= w->bodiesPerTile) return false;
+    if (!isfinite(wx) || !isfinite(wy) || !isfinite(wz) || !isfinite(vx) || !isfinite(vy) || !isfinite(vz) ||
+        !isfinite(radius) || !isfinite(inv_mass) || radius < 0.0f || inv_mass < 0.0f ||
+        fabsf(wx) > 65000.0f || fabsf(wy) > 65000.0f || fabsf(wz) > 65000.0f) return false;
     int b = w->bodiesPerTile;
     __fp16 *p = ane_lock_state_fp16(w->kernel, false);
+    if (!p) return false;
     __fp16 *tp = p + (size_t)tile_idx * 8 * b;
     tp[0 * b + slot] = (__fp16)wx; tp[1 * b + slot] = (__fp16)wy; tp[2 * b + slot] = (__fp16)wz;
     tp[3 * b + slot] = (__fp16)vx; tp[4 * b + slot] = (__fp16)vy; tp[5 * b + slot] = (__fp16)vz;
@@ -315,6 +324,7 @@ bool sp_tiled_get_body(SPTiledWorld *w, int tile_idx, int slot, float out_pos[3]
     if (!w || tile_idx < 0 || tile_idx >= w->numTiles || slot < 0 || slot >= w->bodiesPerTile) return false;
     int b = w->bodiesPerTile;
     const __fp16 *p = ane_lock_state_fp16(w->kernel, true);
+    if (!p) return false;
     const __fp16 *tp = p + (size_t)tile_idx * 8 * b;
     if (out_pos) { out_pos[0] = (float)tp[0 * b + slot]; out_pos[1] = (float)tp[1 * b + slot]; out_pos[2] = (float)tp[2 * b + slot]; }
     if (out_vel) { out_vel[0] = (float)tp[3 * b + slot]; out_vel[1] = (float)tp[4 * b + slot]; out_vel[2] = (float)tp[5 * b + slot]; }
@@ -325,6 +335,7 @@ bool sp_tiled_get_body(SPTiledWorld *w, int tile_idx, int slot, float out_pos[3]
 }
 
 double sp_tiled_step(SPTiledWorld *w, int *out_migrated, char *err_buf, size_t err_size) {
+    if (out_migrated) *out_migrated = 0;
     if (!w) return -1.0;
     double us = ane_step(w->kernel, err_buf, err_size);
     if (us < 0.0) return us;
@@ -332,19 +343,20 @@ double sp_tiled_step(SPTiledWorld *w, int *out_migrated, char *err_buf, size_t e
     int moved = 0;
     int b = w->bodiesPerTile;
     __fp16 *p = ane_lock_state_fp16(w->kernel, false);
+    if (!p) return -1.0;
     for (int t = 0; t < w->numTiles; t++) {
         __fp16 *tp = p + (size_t)t * 8 * b;
         for (int i = 0; i < b; i++) {
             float rad = (float)tp[6 * b + i];
             float invM = (float)tp[7 * b + i];
-            if (rad <= 0.001f || invM <= 0.001f) continue;
+            if (!isfinite(rad) || !isfinite(invM) || rad <= 0.001f || invM <= 0.001f) continue;
             float x = (float)tp[0 * b + i];
             float z = (float)tp[2 * b + i];
             if (!isfinite(x) || !isfinite(z)) continue;
-            int gx = (int)floorf((x + w->halfWorldX) / w->tileSpan);
-            int gz = (int)floorf((z + w->halfWorldZ) / w->tileSpan);
-            if (gx < 0) gx = 0; else if (gx >= w->gridX) gx = w->gridX - 1;
-            if (gz < 0) gz = 0; else if (gz >= w->gridZ) gz = w->gridZ - 1;
+            float fx = floorf((x + w->halfWorldX) / w->tileSpan);
+            float fz = floorf((z + w->halfWorldZ) / w->tileSpan);
+            int gx = (fx < 0.0f) ? 0 : ((fx >= (float)w->gridX) ? (w->gridX - 1) : (int)fx);
+            int gz = (fz < 0.0f) ? 0 : ((fz >= (float)w->gridZ) ? (w->gridZ - 1) : (int)fz);
             int dstT = gz * w->gridX + gx;
             if (dstT == t) continue;
 
@@ -583,8 +595,24 @@ SPWorldBus *sp_bus_create(const SPSceneManifest *manifest, char *err_buf, size_t
     SPWorldBus *bus = new SPWorldBus();
     memset(bus->kernels, 0, sizeof(bus->kernels));
     memset(bus->cmdRing, 0, sizeof(bus->cmdRing));
-    bus->manifest = manifest ? *manifest : sp_scene_manifest_default(0);
-    if (!isfinite(bus->manifest.dt) || bus->manifest.dt <= 0.0f) bus->manifest.dt = 1.0f / 120.0f;
+    SPSceneManifest def = sp_scene_manifest_default(0);
+    bus->manifest = manifest ? *manifest : def;
+    if (!isfinite(bus->manifest.dt) || bus->manifest.dt <= 0.0f) bus->manifest.dt = def.dt;
+    if (!isfinite(bus->manifest.half_arena) || bus->manifest.half_arena <= 0.0f) bus->manifest.half_arena = def.half_arena;
+    if (!isfinite(bus->manifest.floor_y)) bus->manifest.floor_y = def.floor_y;
+    if (!isfinite(bus->manifest.gravity)) bus->manifest.gravity = def.gravity;
+    if (bus->manifest.rigid_bodies <= 0) bus->manifest.rigid_bodies = def.rigid_bodies;
+    if (bus->manifest.xpbd_bodies <= 0) bus->manifest.xpbd_bodies = def.xpbd_bodies;
+    if (bus->manifest.xpbd_iters <= 0) bus->manifest.xpbd_iters = def.xpbd_iters;
+    if (bus->manifest.obb_boxes <= 0) bus->manifest.obb_boxes = def.obb_boxes;
+    if (bus->manifest.vehicles <= 0) bus->manifest.vehicles = def.vehicles;
+    if (bus->manifest.neural_bodies <= 0) bus->manifest.neural_bodies = def.neural_bodies;
+    if (bus->manifest.particle_batch <= 0) bus->manifest.particle_batch = def.particle_batch;
+    if (bus->manifest.particle_grid <= 0) bus->manifest.particle_grid = def.particle_grid;
+    if (bus->manifest.hair_strands <= 0) bus->manifest.hair_strands = def.hair_strands;
+    if (bus->manifest.hair_segments <= 0) bus->manifest.hair_segments = def.hair_segments;
+    if (bus->manifest.fluid_size <= 0) bus->manifest.fluid_size = def.fluid_size;
+    if (bus->manifest.blast_size <= 0) bus->manifest.blast_size = def.blast_size;
     bus->cmdRingIdx = 0;
     for (int r = 0; r < 8; r++) {
         bus->cmdRing[r] = ane_create_cmd_surface(32);
@@ -676,8 +704,8 @@ bool sp_bus_step_async_metal(
     void *gpu_done_ev, uint64_t gpu_wait_val,
     char *err_buf, size_t err_size
 ) {
-    if (!bus) {
-        if (err_buf && err_size) snprintf(err_buf, err_size, "Null SPWorldBus");
+    if (!bus || steps0 < 0 || steps1 < 0) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid SPWorldBus or negative step count");
         return false;
     }
     ANEKernel *k0 = (mod_ane0 >= 0 && mod_ane0 < SP_MOD_COUNT) ? bus->kernels[mod_ane0] : NULL;

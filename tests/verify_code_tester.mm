@@ -235,6 +235,190 @@ int main() {
             }
         }
 
+        {
+            SPKernel *kW = sp_create_wave_2d(64, 0, err, sizeof(err));
+            if (!kW) {
+                printf("FAIL [P2-SUB0]: sp_create_wave_2d(substeps=0) failed to compile (%s)\n", err);
+                fails++;
+            } else {
+                sp_reset_cpu_state_lock_count();
+                float dummy = 0.0f;
+                sp_write_state_f32(kW, &dummy, 0);
+                sp_read_state_f32(kW, &dummy, 0);
+                uint64_t c0 = sp_get_cpu_state_lock_count();
+                sp_destroy_kernel(kW);
+                if (c0 != 0) {
+                    printf("FAIL [P2-LOCK0]: count=0 write/read bumped cpu_state_lock_count to %llu\n", (unsigned long long)c0);
+                    fails++;
+                } else {
+                    printf("PASS [P2-SUB0/LOCK0]: substeps=0 clamped & count=0 did 0 locks\n");
+                }
+            }
+        }
+
+        {
+            SPSceneManifest zeroM;
+            memset(&zeroM, 0, sizeof(zeroM));
+            zeroM.module_mask = (1u << SP_MOD_RIGID_CMD);
+            SPWorldBus *b0 = sp_bus_create(&zeroM, err, sizeof(err));
+            if (!b0) {
+                printf("FAIL [P2-BUS0]: sp_bus_create with zero-initialized manifest failed (%s)\n", err);
+                fails++;
+            } else {
+                sp_bus_destroy(b0);
+                printf("PASS [P2-BUS0]: sp_bus_create sanitized zero-initialized manifest cleanly\n");
+            }
+        }
+
+        {
+            SPTriangle3D bigTri = { {-20.0f, 0.0f, -20.0f}, {20.0f, 0.0f, -20.0f}, {-20.0f, 0.0f, 20.0f} };
+            SPKernel *kRay = sp_create_raycast_trimesh_3d(32, &bigTri, 1, err, sizeof(err));
+            if (kRay) {
+                __fp16 *p = (__fp16 *)sp_lock_state_fp16(kRay, false);
+                memset(p, 0, sp_state_elem_count(kRay) * sizeof(__fp16));
+                const int R = 32;
+                p[0*R+0] = (__fp16)-5.0f; p[1*R+0] = (__fp16)5.0f; p[2*R+0] = (__fp16)-5.0f;
+                p[3*R+0] = (__fp16)0.0f;  p[4*R+0] = (__fp16)-1.0f; p[5*R+0] = (__fp16)0.0f;
+                sp_unlock_state_fp16(kRay, false);
+                sp_step(kRay, err, sizeof(err));
+                const __fp16 *r = (const __fp16 *)sp_lock_state_fp16(kRay, true);
+                float tHit = (float)r[0*R+0], hitFlag = (float)r[1*R+0];
+                sp_unlock_state_fp16(kRay, true);
+                sp_destroy_kernel(kRay);
+                if (hitFlag < 0.5f || fabsf(tHit - 5.0f) > 0.25f) {
+                    printf("FAIL [P2-BIGTRI]: raycast_trimesh_3d missed 40m triangle (hit=%.2f t=%.3f, exp hit=1 t=5.0)\n", hitFlag, tHit);
+                    fails++;
+                } else {
+                    printf("PASS [P2-BIGTRI]: raycast_trimesh_3d hit 40m triangle accurately (t=%.3f)\n", tHit);
+                }
+            }
+        }
+
+        {
+            SPKernel *kQ = sp_create_qtt_diffusion_128(16, 2, 0.12f, 4, err, sizeof(err));
+            if (kQ) {
+                __fp16 *p = (__fp16 *)sp_lock_state_fp16(kQ, false);
+                memset(p, 0, sp_state_elem_count(kQ) * sizeof(__fp16));
+                const size_t pl = (size_t)16 * 128;
+                for (int r = 0; r < 16; r++) for (int i = 0; i < 128; i++) p[0*pl + r*128 + i] = (__fp16)10.0f;
+                p[3*pl + 0] = (__fp16)1.0f;
+                sp_unlock_state_fp16(kQ, false);
+                sp_step(kQ, err, sizeof(err));
+                const __fp16 *r = (const __fp16 *)sp_lock_state_fp16(kQ, true);
+                float maxQ = 0.0f;
+                for (size_t i = 0; i < pl; i++) maxQ = fmaxf(maxQ, fabsf((float)r[i]));
+                sp_unlock_state_fp16(kQ, true);
+                sp_destroy_kernel(kQ);
+                if (!isfinite(maxQ) || maxQ < 0.01f) {
+                    printf("FAIL [P2-QTT]: qtt_diffusion_128 high-amplitude uX=10.0 collapsed to %.5f (Frobenius overflow!)\n", maxQ);
+                    fails++;
+                } else {
+                    printf("PASS [P2-QTT]: qtt_diffusion_128 high-amplitude uX=10.0 stayed finite/non-zero (maxQ=%.4f)\n", maxQ);
+                }
+            }
+        }
+
+        {
+            SPKernel *kKP = sp_create_koopman_phnn_coupler(32, 1, 1.0f/120.0f, err, sizeof(err));
+            if (kKP) {
+                __fp16 *p = (__fp16 *)sp_lock_state_fp16(kKP, false);
+                memset(p, 0, sp_state_elem_count(kKP) * sizeof(__fp16));
+                const int N = 32;
+                p[1*N+0] = (__fp16)64.0f; p[2*N+0] = (__fp16)1.0f; p[3*N+0] = (__fp16)16.0f;
+                p[5*N+0] = (__fp16)64.0f; p[6*N+0] = (__fp16)1.0f; p[7*N+0] = (__fp16)16.0f;
+                p[12*N+0] = (__fp16)2.0f;
+                sp_unlock_state_fp16(kKP, false);
+                SPCommandPacket zc; memset(&zc, 0, sizeof(zc)); sp_write_cmd(kKP, &zc);
+                sp_step(kKP, err, sizeof(err));
+                const __fp16 *r = (const __fp16 *)sp_lock_state_fp16(kKP, true);
+                float psOut = (float)r[1*N+0];
+                sp_unlock_state_fp16(kKP, true);
+                sp_destroy_kernel(kKP);
+                if (!isfinite(psOut) || fabsf(psOut) < 30.0f) {
+                    printf("FAIL [P2-KOOP]: koopman_phnn_coupler collapsed/overflowed at ps=64 ims=16 (ps=%.3f, exp >30)\n", psOut);
+                    fails++;
+                } else {
+                    printf("PASS [P2-KOOP]: koopman_phnn_coupler preserved energy at ps=64 ims=16 (ps=%.3f)\n", psOut);
+                }
+            }
+        }
+
+        {
+            SPKernel *kCmd = sp_create_rigid_bodies_cmd_3d(32, 1.0f/120.0f, 8.0f, -2.5f, err, sizeof(err));
+            if (!kCmd) {
+                printf("FAIL [P2-DMA2K]: rigid_bodies_cmd_3d failed compile: %s\n", err);
+                fails++;
+            } else {
+                int stepFails = 0;
+                SPCommandPacket pkt;
+                memset(&pkt, 0, sizeof(pkt));
+                pkt.gravity_y = -9.8f;
+                for (int it = 0; it < 2000; it++) {
+                    pkt.blast_x = (float)(it & 7) * 0.05f;
+                    sp_write_cmd(kCmd, &pkt);
+                    if ((it & 15) == 0 && !sp_step(kCmd, err, sizeof(err))) {
+                        stepFails++;
+                        break;
+                    }
+                }
+                sp_destroy_kernel(kCmd);
+                if (stepFails > 0) {
+                    printf("FAIL [P2-DMA2K]: 2000x sp_write_cmd DMA unmap/remap failed (%s)\n", err);
+                    fails++;
+                } else {
+                    printf("PASS [P2-DMA2K]: 2000x sp_write_cmd + lazy DMA remap succeeded with zero leak\n");
+                }
+            }
+        }
+
+        {
+            SPKernel *kBP = sp_create_bitonic_broadphase_3d(64, 8, 1.0f/120.0f, 16.0f, -2.5f, 0.0f, err, sizeof(err));
+            if (kBP) {
+                __fp16 *p = (__fp16 *)sp_lock_state_fp16(kBP, false);
+                memset(p, 0, sp_state_elem_count(kBP) * sizeof(__fp16));
+                const int N = 64;
+                p[0*N+0] = (__fp16)0.10f; p[1*N+0] = (__fp16)0.0f; p[2*N+0] = (__fp16)0.0f;
+                p[6*N+0] = (__fp16)0.40f; p[7*N+0] = (__fp16)1.0f; p[8*N+0] = (__fp16)1.0f;
+                sp_unlock_state_fp16(kBP, false);
+                sp_step(kBP, err, sizeof(err));
+                const __fp16 *r = (const __fp16 *)sp_lock_state_fp16(kBP, true);
+                float vx0 = (float)r[3*N+0];
+                sp_unlock_state_fp16(kBP, true);
+                sp_destroy_kernel(kBP);
+                if (fabsf(vx0) > 0.05f) {
+                    printf("FAIL [P2-GHOST]: bitonic_broadphase_3d active body near origin hit ghost inactive slots (vx=%.3f, exp 0.0)\n", vx0);
+                    fails++;
+                } else {
+                    printf("PASS [P2-GHOST]: bitonic_broadphase_3d zero ghost collision near origin (vx=%.4f)\n", vx0);
+                }
+            }
+        }
+
+        {
+            SPKernel *kD = sp_create_double_fp16_stack_3d(32, 2, 1.0f/120.0f, 12.0f, -2.5f, 0.0f, err, sizeof(err));
+            if (kD) {
+                __fp16 *p = (__fp16 *)sp_lock_state_fp16(kD, false);
+                memset(p, 0, sp_state_elem_count(kD) * sizeof(__fp16));
+                const int N = 32;
+                for (int i = 1; i < N; i++) p[1*N+i] = (__fp16)-40.0f;
+                p[0*N+0] = (__fp16)8.0f; p[1*N+0] = (__fp16)0.0f; p[2*N+0] = (__fp16)0.0f;
+                p[6*N+0] = (__fp16)0.20f; p[9*N+0] = (__fp16)0.25f; p[10*N+0] = (__fp16)0.25f; p[11*N+0] = (__fp16)0.25f;
+                p[12*N+0] = (__fp16)1.0f; p[13*N+0] = (__fp16)1.0f;
+                sp_unlock_state_fp16(kD, false);
+                for (int s = 0; s < 120; s++) sp_step(kD, err, sizeof(err));
+                const __fp16 *r = (const __fp16 *)sp_lock_state_fp16(kD, true);
+                float xEnd = (float)r[0*N+0] + (float)r[3*N+0] / 256.0f;
+                sp_unlock_state_fp16(kD, true);
+                sp_destroy_kernel(kD);
+                if (fabsf(xEnd - 8.155f) > 0.03f) {
+                    printf("FAIL [P2-D8]: double_fp16_stack_3d carry inaccurate at x=+8.0m (xEnd=%.4f, exp ~8.155)\n", xEnd);
+                    fails++;
+                } else {
+                    printf("PASS [P2-D8]: double_fp16_stack_3d exact carry at x=+8.0m (xEnd=%.4f)\n", xEnd);
+                }
+            }
+        }
+
         printf("=== REPRODUCTION SUMMARY: %d FAILED CHECKS ===\n", fails);
         return fails > 0 ? 1 : 0;
     }

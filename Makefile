@@ -32,55 +32,55 @@ verify-sdk: build/libstarphysics.a tests/verify_c_sdk.c
 verify: tests/verify_ane_only
 	./tests/verify_ane_only
 
-tests/verify_ane_only: $(ENGINE_SRCS) tests/verify_ane_only.mm
+tests/verify_ane_only: $(ENGINE_SRCS) $(ENGINE_HDRS) tests/verify_ane_only.mm
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) $(ENGINE_SRCS) tests/verify_ane_only.mm -o tests/verify_ane_only
 
 bench-offload: tests/bench_gpu_offload
 	./tests/bench_gpu_offload
 
-tests/bench_gpu_offload: $(ENGINE_SRCS) tests/bench_gpu_offload.mm
+tests/bench_gpu_offload: $(ENGINE_SRCS) $(ENGINE_HDRS) tests/bench_gpu_offload.mm
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) -framework Metal $(ENGINE_SRCS) tests/bench_gpu_offload.mm -o tests/bench_gpu_offload
 
 verify-full: tests/verify_full_suite
 	./tests/verify_full_suite
 
-tests/verify_full_suite: $(ENGINE_SRCS) tests/verify_full_suite.mm
+tests/verify_full_suite: $(ENGINE_SRCS) $(ENGINE_HDRS) tests/verify_full_suite.mm
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) $(ENGINE_SRCS) tests/verify_full_suite.mm -o tests/verify_full_suite
 
 verify-gameplay: tests/verify_gameplay_ane
 	./tests/verify_gameplay_ane
 
-tests/verify_gameplay_ane: $(ENGINE_SRCS) tests/verify_gameplay_ane.mm
+tests/verify_gameplay_ane: $(ENGINE_SRCS) $(ENGINE_HDRS) tests/verify_gameplay_ane.mm
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) $(ENGINE_SRCS) tests/verify_gameplay_ane.mm -o tests/verify_gameplay_ane
 
 verify-obb: tests/verify_obb_3d
 	./tests/verify_obb_3d
 
-tests/verify_obb_3d: $(ENGINE_SRCS) tests/verify_obb_3d.mm
+tests/verify_obb_3d: $(ENGINE_SRCS) $(ENGINE_HDRS) tests/verify_obb_3d.mm
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) $(ENGINE_SRCS) tests/verify_obb_3d.mm -o tests/verify_obb_3d
 
 verify-trimesh: tests/verify_trimesh_capsule
 	./tests/verify_trimesh_capsule
 
-tests/verify_trimesh_capsule: $(ENGINE_SRCS) tests/verify_trimesh_capsule.mm
+tests/verify_trimesh_capsule: $(ENGINE_SRCS) $(ENGINE_HDRS) tests/verify_trimesh_capsule.mm
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) $(ENGINE_SRCS) tests/verify_trimesh_capsule.mm -o tests/verify_trimesh_capsule
 
 verify-particles: tests/verify_massive_particles
 	./tests/verify_massive_particles
 
-tests/verify_massive_particles: $(ENGINE_SRCS) tests/verify_massive_particles.mm
+tests/verify_massive_particles: $(ENGINE_SRCS) $(ENGINE_HDRS) tests/verify_massive_particles.mm
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) $(ENGINE_SRCS) tests/verify_massive_particles.mm -o tests/verify_massive_particles
 
 verify-flagship: tests/verify_star_sdk_solvers
 	./tests/verify_star_sdk_solvers
 
-tests/verify_star_sdk_solvers: $(ENGINE_SRCS) tests/verify_star_sdk_solvers.mm
+tests/verify_star_sdk_solvers: $(ENGINE_SRCS) $(ENGINE_HDRS) tests/verify_star_sdk_solvers.mm
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) $(ENGINE_SRCS) tests/verify_star_sdk_solvers.mm -o tests/verify_star_sdk_solvers
 
 verify-battlefield: tests/verify_battlefield_scale
 	./tests/verify_battlefield_scale
 
-tests/verify_battlefield_scale: $(ENGINE_SRCS) tests/verify_battlefield_scale.mm
+tests/verify_battlefield_scale: $(ENGINE_SRCS) $(ENGINE_HDRS) tests/verify_battlefield_scale.mm
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) $(ENGINE_SRCS) tests/verify_battlefield_scale.mm -o tests/verify_battlefield_scale
 
 verify-zero-cpu: build/libstarphysics.a tests/verify_zero_cpu.mm
