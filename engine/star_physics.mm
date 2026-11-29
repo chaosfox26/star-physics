@@ -7,6 +7,10 @@
 #import <math.h>
 #import <vector>
 
+static_assert(sizeof(SPTriangle3D) == sizeof(PhysicsTri3D), "SPTriangle3D layout mismatch");
+static_assert(sizeof(SPColliderSphere) == sizeof(PhysicsColliderSphere), "SPColliderSphere layout mismatch");
+static_assert(sizeof(SPJoint3D) == sizeof(PhysicsJoint3D), "SPJoint3D layout mismatch");
+
 struct SPTiledWorld {
     ANEKernel *kernel;
     int gridX;
@@ -275,7 +279,9 @@ SPKernel *sp_create_blast_2d(int size, int substeps, char *err_buf, size_t err_s
 }
 
 SPTiledWorld *sp_tiled_create(int grid_x, int grid_z, int bodies_per_tile, float tile_span, float dt, float floor_y, float gravity, char *err_buf, size_t err_size) {
-    if (grid_x < 1 || grid_z < 1 || bodies_per_tile < 1 || !isfinite(tile_span) || tile_span <= 0.0f || !isfinite(dt) || dt <= 0.0f || !isfinite(floor_y) || !isfinite(gravity)) {
+    if (grid_x < 1 || grid_z < 1 || bodies_per_tile < 1 || !isfinite(tile_span) || tile_span <= 0.0f ||
+        !isfinite(dt) || dt <= 0.0f || !isfinite(floor_y) || !isfinite(gravity) ||
+        fabsf(floor_y) > 30000.0f || fabsf(gravity) > 1000.0f) {
         if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid SPTiledWorld parameters");
         return NULL;
     }
@@ -289,6 +295,10 @@ SPTiledWorld *sp_tiled_create(int grid_x, int grid_z, int bodies_per_tile, float
     int b = ((bodies_per_tile + 31) / 32) * 32;
     if (b < 32) b = 32;
     float halfArena = fmaxf((float)gx, (float)gz) * tile_span * 0.5f;
+    if (!isfinite(halfArena) || halfArena <= 0.0f || halfArena > 30000.0f) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "SPTiledWorld world span exceeds FP16 range");
+        return NULL;
+    }
     float parkY = fmaxf(fminf(floor_y - 50.0f, -50.0f), -2000.0f);
     ANEKernel *kern = physics_compile_spatial_tiled_3d(k, b, dt, halfArena, floor_y, gravity, 920.0f, 14.0f, 500.0f, 0.995f, 0.055f, err_buf, err_size);
     if (!kern) return NULL;
@@ -405,7 +415,10 @@ double sp_tiled_step(SPTiledWorld *w, int *out_migrated, char *err_buf, size_t e
 SPKernel *sp_tiled_kernel(SPTiledWorld *w) { return w ? as_sp(w->kernel) : NULL; }
 
 SPParticleStream *sp_particle_stream_create(int num_chunks, int batch_tiles, int grid_h, int grid_w, int substeps, float dt, float half_arena, float floor_y, float gravity, const SPColliderSphere *obstacles, int num_obstacles, char *err_buf, size_t err_size) {
-    if (num_chunks < 1 || batch_tiles < 1 || grid_h < 1 || grid_w < 1 || (num_obstacles > 0 && !obstacles)) {
+    if (num_chunks < 1 || batch_tiles < 1 || grid_h < 1 || grid_w < 1 || substeps < 1 || num_obstacles < 0 ||
+        (num_obstacles > 0 && !obstacles) || !isfinite(dt) || dt <= 0.0f ||
+        !isfinite(half_arena) || half_arena <= 0.0f || half_arena > 30000.0f ||
+        !isfinite(floor_y) || !isfinite(gravity)) {
         if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid SPParticleStream parameters");
         return NULL;
     }
@@ -738,6 +751,11 @@ static bool validate_bus_lane_batch(
         if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid SPWorldBus or lane dispatch array");
         return false;
     }
+    struct SeqAccum {
+        uint64_t *seqPtr;
+        uint64_t totalSteps;
+    };
+    std::vector<SeqAccum> seqAccums;
     for (int i = 0; i < num_lanes; i++) {
         if (lanes[i].steps < 0) {
             if (err_buf && err_size) snprintf(err_buf, err_size, "Lane %d has negative step count", i);
@@ -752,10 +770,6 @@ static bool validate_bus_lane_batch(
             if (err_buf && err_size) snprintf(err_buf, err_size, "Lane %d missing event or sequence", i);
             return false;
         }
-        if (*lanes[i].io_seq > UINT64_MAX - (uint64_t)lanes[i].steps) {
-            if (err_buf && err_size) snprintf(err_buf, err_size, "Lane %d sequence counter overflow", i);
-            return false;
-        }
         for (int j = 0; j < i; j++) {
             if (lanes[j].steps == 0) continue;
             if (lanes[i].signal_event == lanes[j].signal_event && lanes[i].io_seq != lanes[j].io_seq) {
@@ -765,6 +779,33 @@ static bool validate_bus_lane_batch(
                 }
                 return false;
             }
+            if (lanes[i].io_seq == lanes[j].io_seq && lanes[i].signal_event != lanes[j].signal_event) {
+                if (err_buf && err_size) {
+                    snprintf(err_buf, err_size,
+                        "Lanes %d and %d alias io_seq across distinct signal_event handles", j, i);
+                }
+                return false;
+            }
+        }
+        uint64_t curSteps = (uint64_t)lanes[i].steps;
+        bool found = false;
+        for (auto &sa : seqAccums) {
+            if (sa.seqPtr == lanes[i].io_seq) {
+                if (sa.totalSteps > UINT64_MAX - curSteps || *lanes[i].io_seq > UINT64_MAX - (sa.totalSteps + curSteps)) {
+                    if (err_buf && err_size) snprintf(err_buf, err_size, "Lane %d cumulative sequence counter overflow", i);
+                    return false;
+                }
+                sa.totalSteps += curSteps;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            if (*lanes[i].io_seq > UINT64_MAX - curSteps) {
+                if (err_buf && err_size) snprintf(err_buf, err_size, "Lane %d sequence counter overflow", i);
+                return false;
+            }
+            seqAccums.push_back({lanes[i].io_seq, curSteps});
         }
     }
     return true;

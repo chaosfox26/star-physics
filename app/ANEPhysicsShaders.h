@@ -12,7 +12,8 @@ struct Scene3DUniforms {
 };
 
 static inline float sampleANE(const device half *buf, int ch, float2 uv, int S) {
-    float2 fc = clamp(uv * float(S) - 0.5, float2(0.0), float2(float(S - 1) - 0.001));
+    float maxC = max(0.0, float(S - 1) - 0.001);
+    float2 fc = clamp(uv * float(S) - 0.5, float2(0.0), float2(maxC));
     int2 p0 = int2(floor(fc)), p1 = min(p0 + int2(1), int2(S - 1));
     float2 f = fract(fc);
     int base = ch * S * S;
@@ -558,7 +559,7 @@ vertex ClothVSOut clothVS(uint vid [[vertex_id]], const device half *clothBuf [[
     float crL = length(cr);
     float3 Nrm = (crL > 1e-5) ? (cr / crL) : float3(0.0, 0.0, 1.0);
     if (Nrm.z < 0.0) Nrm = -Nrm;
-    float persp = 2.4 / (2.4 - P.z * 0.55);
+    float persp = 2.4 / max(0.25, 2.4 - P.z * 0.55);
     ClothVSOut o; o.pos = float4((P.x*persp)/max(u.aspect*0.72, 0.5), P.y*persp*1.05, 0.5 - P.z*0.1, 1.0);
     o.normal = Nrm; o.uv = float2(float(gx)/(N-1), float(gy)/(N-1)); o.pinned = 1.0 - float(clothBuf[6*stride + gy*N + gx]);
     return o;

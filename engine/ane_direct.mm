@@ -1161,24 +1161,28 @@ void ane_write_cmd_surface_f32(void *ioSurfaceRef, const float *cmdF32, size_t c
 
 void ane_write_cmd_f32(ANEKernel *k, const float *cmdF32, size_t count) {
     if (!k || k->cmdElems == 0 || !cmdF32 || count == 0) return;
-    if (k->objSharedCmdPtr || k->sharedCmdSurf) {
-        unmap_sync_requests(k);
-        if (k->objSharedCmdPtr && g_backend) { g_backend->release_surface(k->objSharedCmdPtr); k->objSharedCmdPtr = NULL; }
-        if (k->sharedCmdSurf) { CFRelease(k->sharedCmdSurf); k->sharedCmdSurf = NULL; }
-    }
-    k->cmdRingIdx = (k->cmdRingIdx + 1) % ANE_CMD_RING_SIZE;
-    IOSurfaceRef s = k->cmdRing[k->cmdRingIdx];
+    int nextIdx = (k->cmdRingIdx + 1) % ANE_CMD_RING_SIZE;
+    IOSurfaceRef s = k->cmdRing[nextIdx];
     size_t maxElems = IOSurfaceGetAllocSize(s) / sizeof(uint16_t);
     size_t lim = k->cmdElems < maxElems ? k->cmdElems : maxElems;
     size_t n = count < lim ? count : lim;
+    bool wrote = false;
     if (IOSurfaceLock(s, 0, NULL) == kIOReturnSuccess) {
         uint16_t *dst = (uint16_t *)IOSurfaceGetBaseAddress(s);
         if (dst) {
             for (size_t i = 0; i < n; i++) dst[i] = f32_to_f16(cmdF32[i]);
             if (n < lim) memset(dst + n, 0, (lim - n) * sizeof(uint16_t));
+            wrote = true;
         }
         IOSurfaceUnlock(s, 0, NULL);
     }
+    if (!wrote) return;
+    if (k->objSharedCmdPtr || k->sharedCmdSurf) {
+        unmap_sync_requests(k);
+        if (k->objSharedCmdPtr && g_backend) { g_backend->release_surface(k->objSharedCmdPtr); k->objSharedCmdPtr = NULL; }
+        if (k->sharedCmdSurf) { CFRelease(k->sharedCmdSurf); k->sharedCmdSurf = NULL; }
+    }
+    k->cmdRingIdx = nextIdx;
     k->syncReqDirty = true;
 }
 

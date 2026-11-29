@@ -1,3 +1,4 @@
+CC = clang
 CXX = clang++
 CXXFLAGS = -Os -flto=thin -std=c++17 -fobjc-arc -Wall -Wno-unused-parameter
 LDFLAGS = -Wl,-dead_strip -Wl,-dead_strip_dylibs -Wl,-x
@@ -22,11 +23,12 @@ build/libstarphysics.a: $(SDK_SRCS) $(ENGINE_HDRS) include/star_physics.h
 	$(CXX) $(CXXFLAGS) -c engine/physics_mil_wet_audio.mm -o build/physics_mil_wet_audio.o
 	$(CXX) $(CXXFLAGS) -c engine/physics_mil_moonshots.mm -o build/physics_mil_moonshots.o
 	$(CXX) $(CXXFLAGS) -c engine/star_physics.mm -o build/star_physics.o
+	rm -f build/libstarphysics.a
 	ar rcs build/libstarphysics.a build/ane_direct.o build/physics_mil_classic.o build/physics_mil_geometry.o build/physics_mil_continuum.o build/physics_mil_wet_audio.o build/physics_mil_moonshots.o build/star_physics.o
 	rm -f build/*.o
 
 verify-sdk: build/libstarphysics.a tests/verify_c_sdk.c
-	clang -Os -flto=thin -std=c11 -Wall -Wno-unused-parameter $(LDFLAGS) tests/verify_c_sdk.c build/libstarphysics.a -lc++ -lobjc $(FRAMEWORKS_CORE) -o tests/verify_c_sdk
+	$(CC) -Os -flto=thin -std=c11 -Wall -Wno-unused-parameter $(LDFLAGS) tests/verify_c_sdk.c build/libstarphysics.a -lc++ -lobjc $(FRAMEWORKS_CORE) -o tests/verify_c_sdk
 	./tests/verify_c_sdk
 
 verify: tests/verify_ane_only

@@ -106,5 +106,6 @@ make install            # Build compressed lazy-loaded ANEPhysics.app (17 live t
 
 ## Documentation
 
+- [CODE_MAP.md](CODE_MAP.md) — Complete API & Code Map indexing every file, public C11 `sp_*` symbol, internal ANE runtime primitive, MIL 1.3 compiler (with tensor shapes and invariants), showcase mode/shader, and verification target.
 - [DEVELOPMENT.md](DEVELOPMENT.md) — Engineering notes, internal architecture, tensor layouts, MIL 1.3 solver math, and all relocated source code comments.
 - [CREDITS.md](CREDITS.md) — Dedicated file for authorship, contributor credits, and acknowledgments (kept strictly out of source code).

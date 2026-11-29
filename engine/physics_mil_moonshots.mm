@@ -1,8 +1,17 @@
 #import "physics_mil_common.h"
 
 ANEKernel *physics_compile_neural_multigrid_2d(int gridSize, int mode, int postPolishIters, char *errBuf, size_t errBufSize) {
+    if (gridSize <= 0 || (mode != 0 && mode != 1)) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid multigrid parameters");
+        return NULL;
+    }
     @autoreleasepool {
-        int S = std::max(64, ((gridSize + 31) / 32) * 32);
+        int S = mil_align32_bounded(gridSize, 2048);
+        if (S == 0) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Multigrid size out of range");
+            return NULL;
+        }
+        if (S < 64) S = 64;
         int S1 = S / 2, S2 = S / 4, S3 = S / 8;
         int polish = std::max(1, std::min(48, postPolishIters));
 
@@ -28,7 +37,8 @@ ANEKernel *physics_compile_neural_multigrid_2d(int gridSize, int mode, int postP
         std::vector<std::vector<float>> chunks = {lapW, restW, smW, avgW, upW, zB};
         std::vector<uint64_t> offsets;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks(chunks, offsets, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked(chunks, offsets, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/mg2d.bin", blob, blobBytes};
 
         char SH0[40], SH1[40], SH2[40], SH3[40];
@@ -149,6 +159,10 @@ ANEKernel *physics_compile_neural_multigrid_2d(int gridSize, int mode, int postP
 }
 
 ANEKernel *physics_compile_qtt_diffusion_128(int rank, int substeps, float alpha, int nsIters, char *errBuf, size_t errBufSize) {
+    if (rank <= 0 || !isfinite(alpha)) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid QTT diffusion parameters");
+        return NULL;
+    }
     @autoreleasepool {
         int R = std::max(8, std::min(16, rank));
         int N = 128;
@@ -164,7 +178,8 @@ ANEKernel *physics_compile_qtt_diffusion_128(int rank, int substeps, float alpha
         std::vector<std::vector<float>> chunks = {diffW, diffB, eye3};
         std::vector<uint64_t> offsets;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks(chunks, offsets, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked(chunks, offsets, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/qtt128.bin", blob, blobBytes};
 
         char SM[40], SR[40];
@@ -253,8 +268,16 @@ ANEKernel *physics_compile_qtt_diffusion_128(int rank, int substeps, float alpha
 }
 
 ANEKernel *physics_compile_koopman_phnn_coupler(int numPorts, int substeps, float dt, char *errBuf, size_t errBufSize) {
+    if (numPorts <= 0 || !isfinite(dt) || dt <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid Koopman/pHNN coupler parameters");
+        return NULL;
+    }
     @autoreleasepool {
-        int N = std::max(32, ((numPorts + 31) / 32) * 32);
+        int N = mil_align32_bounded(numPorts, 4096);
+        if (N == 0) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Koopman/pHNN port count out of range");
+            return NULL;
+        }
         int steps = std::max(1, std::min(8, substeps));
 
         std::vector<float> K(64, 0.0f);
@@ -277,7 +300,8 @@ ANEKernel *physics_compile_koopman_phnn_coupler(int numPorts, int substeps, floa
         std::vector<std::vector<float>> chunks = {K, kBias};
         std::vector<uint64_t> offsets;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks(chunks, offsets, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked(chunks, offsets, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/koop_phnn.bin", blob, blobBytes};
 
         char SN[40], S8[40];
@@ -378,10 +402,14 @@ ANEKernel *physics_compile_koopman_phnn_coupler(int numPorts, int substeps, floa
             tw = B.clip(SN, z3, "s_lo", "s_hi");
         }
 
-        NSString *hSol = B.bin("mul", SN, B.bin("add", SN, B.bin("mul", SN, @"ks", B.bin("mul", SN, qs, qs)), B.bin("mul", SN, @"ims", B.bin("mul", SN, ps, ps))), @"c_half");
-        NSString *hFld = B.bin("mul", SN, B.bin("add", SN, B.bin("mul", SN, @"kf", B.bin("mul", SN, qf, qf)), B.bin("mul", SN, @"imf", B.bin("mul", SN, pf, pf))), @"c_half");
+        NSString *hqS = B.bin("mul", SN, @"ks", B.bin("mul", SN, B.bin("mul", SN, qs, @"c_half"), qs));
+        NSString *hpS = B.bin("mul", SN, @"ims", B.bin("mul", SN, B.bin("mul", SN, ps, @"c_half"), ps));
+        NSString *hSol = B.bin("add", SN, hqS, hpS);
+        NSString *hqF = B.bin("mul", SN, @"kf", B.bin("mul", SN, B.bin("mul", SN, qf, @"c_half"), qf));
+        NSString *hpF = B.bin("mul", SN, @"imf", B.bin("mul", SN, B.bin("mul", SN, pf, @"c_half"), pf));
+        NSString *hFld = B.bin("add", SN, hqF, hpF);
         NSString *hTot = B.bin("add", SN, hSol, hFld);
-        NSString *eTurb = B.bin("mul", SN, B.bin("add", SN, B.bin("mul", SN, tu, tu), B.bin("mul", SN, tv, tv)), @"c_half");
+        NSString *eTurb = B.bin("add", SN, B.bin("mul", SN, B.bin("mul", SN, tu, @"c_half"), tu), B.bin("mul", SN, B.bin("mul", SN, tv, @"c_half"), tv));
 
         NSString *ksO = B.bin("mul", SN, @"ks", @"c_one");
         NSString *imsO = B.bin("mul", SN, @"ims", @"c_one");
@@ -401,8 +429,16 @@ ANEKernel *physics_compile_koopman_phnn_coupler(int numPorts, int substeps, floa
 }
 
 ANEKernel *physics_compile_parareal_fine_batch_2d(int gridSize, int numSlices, int fineSubsteps, float alpha, char *errBuf, size_t errBufSize) {
+    if (gridSize <= 0 || numSlices <= 0 || !isfinite(alpha)) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid Parareal fine batch parameters");
+        return NULL;
+    }
     @autoreleasepool {
-        int S = std::max(32, ((gridSize + 31) / 32) * 32);
+        int S = mil_align32_bounded(gridSize, 2048);
+        if (S == 0) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Parareal fine grid size out of range");
+            return NULL;
+        }
         int K = std::max(1, std::min(8, numSlices));
         int steps = std::max(1, std::min(16, fineSubsteps));
 
@@ -420,7 +456,8 @@ ANEKernel *physics_compile_parareal_fine_batch_2d(int gridSize, int numSlices, i
         std::vector<std::vector<float>> chunks = {fw, fb};
         std::vector<uint64_t> offsets;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks(chunks, offsets, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked(chunks, offsets, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/parafine.bin", blob, blobBytes};
 
         char SK[40];
@@ -453,8 +490,16 @@ ANEKernel *physics_compile_parareal_fine_batch_2d(int gridSize, int numSlices, i
 }
 
 ANEKernel *physics_compile_parareal_coarse_2d(int gridSize, float alphaCoarse, char *errBuf, size_t errBufSize) {
+    if (gridSize <= 0 || !isfinite(alphaCoarse)) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid Parareal coarse parameters");
+        return NULL;
+    }
     @autoreleasepool {
-        int S = std::max(32, ((gridSize + 31) / 32) * 32);
+        int S = mil_align32_bounded(gridSize, 2048);
+        if (S == 0) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Parareal coarse grid size out of range");
+            return NULL;
+        }
         float a = std::max(0.01f, std::min(0.22f, alphaCoarse));
         std::vector<float> cw = {
             0.0f, a, 0.0f,
@@ -465,7 +510,8 @@ ANEKernel *physics_compile_parareal_coarse_2d(int gridSize, float alphaCoarse, c
         std::vector<std::vector<float>> chunks = {cw, cb};
         std::vector<uint64_t> offsets;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks(chunks, offsets, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked(chunks, offsets, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/paracoarse.bin", blob, blobBytes};
 
         char SS[40];
@@ -490,8 +536,16 @@ ANEKernel *physics_compile_parareal_coarse_2d(int gridSize, float alphaCoarse, c
 }
 
 ANEKernel *physics_compile_radiative_gi_2d(int gridSize, int bounces, float decay, char *errBuf, size_t errBufSize) {
+    if (gridSize <= 0 || !isfinite(decay)) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid radiative GI parameters");
+        return NULL;
+    }
     @autoreleasepool {
-        int S = std::max(32, ((gridSize + 31) / 32) * 32);
+        int S = mil_align32_bounded(gridSize, 2048);
+        if (S == 0) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Radiative GI grid size out of range");
+            return NULL;
+        }
         int steps = std::max(2, std::min(12, bounces));
 
         std::vector<float> diffW(3 * 9, 0.0f);
@@ -507,7 +561,8 @@ ANEKernel *physics_compile_radiative_gi_2d(int gridSize, int bounces, float deca
         std::vector<std::vector<float>> chunks = {diffW, diffB};
         std::vector<uint64_t> offsets;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks(chunks, offsets, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked(chunks, offsets, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/radgi2d.bin", blob, blobBytes};
 
         char SS[40], S3[40];

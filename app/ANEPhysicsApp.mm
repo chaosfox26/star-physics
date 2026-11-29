@@ -266,6 +266,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     float _capGrounded, _triRayDist, _triRayNY;
 
     BOOL _keyW, _keyA, _keyS, _keyD, _keySpace;
+    BOOL _blastFloorDirty;
     int _gameScore, _gameEnemiesLeft, _gameEnemiesSeeingPlayer, _gameNextBulletSlot, _gameLaserCount;
     float _gamePlayerGrounded, _gameAimHitDist;
     simd_float3 _gameAimDir;
@@ -548,7 +549,8 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
         if (self->_shuttingDown.load()) return;
         char err[256] = {0};
         ANEKernel *k0 = NULL, *k1 = NULL;
-        ZeroCopyPair z0 = {nil, nil}, z1 = {nil, nil};
+        __block ZeroCopyPair z0 = {nil, nil};
+        __block ZeroCopyPair z1 = {nil, nil};
         switch (m) {
             case MODE_OBB_TORQUE:
                 k0 = physics_compile_obb_3d(OBB_N, 1.0f/180.0f, 5.2f, -2.5f, 9.8f, 900.0f, 32.0f, 16.0f, 900.0f, 28.0f, 14.0f, 0.996f, 0.985f, err, sizeof(err));
@@ -631,35 +633,34 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_modeCompiling[mi] = NO;
-            ZeroCopyPair locZ0 = z0, locZ1 = z1;
             if (self->_shuttingDown.load()) {
-                locZ0 = {}; locZ1 = {};
+                z0 = {}; z1 = {};
                 if (k0) ane_destroy_kernel(k0);
                 if (k1) ane_destroy_kernel(k1);
                 return;
             }
             BOOL ok = YES;
             switch (m) {
-                case MODE_OBB_TORQUE:  if (k0 && locZ0.valid() && !self->_obbK) { self->_obbK = k0; self->_zcOBB = locZ0; [self resetOBBScene:0]; } else { ok = NO; } break;
-                case MODE_TRIMESH_CAP: if (k0 && k1 && locZ0.valid() && !self->_triCapK) { self->_triCapK = k0; self->_rayTriK = k1; self->_zcTriCap = locZ0; [self resetTriMeshCapsuleScene]; } else { ok = NO; } break;
-                case MODE_TILED_4096:  if (k0 && locZ0.valid() && !self->_tiled4096K) { self->_tiled4096K = k0; self->_zcTiled = locZ0; [self resetTiled4096Scene]; } else { ok = NO; } break;
-                case MODE_GAMEPLAY_3D: if (k0 && k1 && locZ0.valid() && !self->_gameK) { self->_gameK = k0; self->_rayK = k1; self->_zcGame = locZ0; [self resetPlayableGame]; } else { ok = NO; } break;
-                case MODE_CITY_1024:   if (k0 && locZ0.valid() && !self->_cityK) { self->_cityK = k0; self->_zcCity = locZ0; ane_write_cmd_f32(k0, self->_cityCmd, 16); [self load3DCityScene:0]; } else { ok = NO; } break;
-                case MODE_VFX_262K:    if (k0 && k1 && locZ0.valid() && locZ1.valid() && !self->_part262kK) { self->_part262kK = k0; self->_hair512K = k1; self->_zcPart = locZ0; self->_zcHair = locZ1; [self resetVFX262kAndHair]; } else { ok = NO; } break;
-                case MODE_RAGDOLLS_3D: if (k0 && locZ0.valid() && !self->_ragdollK) { self->_ragdollK = k0; self->_zcRag = locZ0; [self resetRagdolls3D]; } else { ok = NO; } break;
-                case MODE_NBODY_512:   if (k0 && locZ0.valid() && !self->_nbodyK) { self->_nbodyK = k0; self->_zcNBody = locZ0; [self resetNBodyGalaxies]; } else { ok = NO; } break;
-                case MODE_FLUID_NS:    if (k0 && locZ0.valid() && !self->_fluidK) { self->_fluidK = k0; self->_zcFluid = locZ0; [self resetFluidJets]; } else { ok = NO; } break;
-                case MODE_SOFTBODY_3D: if (k0 && locZ0.valid() && !self->_softBodyK) { self->_softBodyK = k0; self->_zcSoft = locZ0; [self dropSoftBodyJelly]; } else { ok = NO; } break;
-                case MODE_CLOTH_3D:    if (k0 && locZ0.valid() && !self->_clothK) { self->_clothK = k0; self->_zcCloth = locZ0; [self resetCloth:YES]; } else { ok = NO; } break;
-                case MODE_WAVE_OPTICS: if (k0 && locZ0.valid() && !self->_waveK) { self->_waveK = k0; self->_zcWave = locZ0; [self applyWavePreset]; } else { ok = NO; } break;
-                case MODE_BLAST_2D:    if (k0 && locZ0.valid() && !self->_shrap2DK) { self->_shrap2DK = k0; self->_zcShrap = locZ0; [self load2DBlastPreset]; } else { ok = NO; } break;
-                case MODE_VEHICLES_3D: if (k0 && locZ0.valid() && !self->_vehK) { self->_vehK = k0; self->_zcVeh = locZ0; ane_write_cmd_f32(k0, self->_vehCmd, 16); [self resetVehiclesScene]; } else { ok = NO; } break;
-                case MODE_JOINTS_3D:   if (k0 && locZ0.valid() && !self->_jointK) { self->_jointK = k0; self->_zcJoint = locZ0; [self resetJointBridgeScene]; } else { ok = NO; } break;
-                case MODE_NEURAL_SDF:  if (k0 && locZ0.valid() && !self->_nsdfK) { self->_nsdfK = k0; self->_zcNSDF = locZ0; [self resetNeuralSDFScene]; } else { ok = NO; } break;
-                case MODE_XPBD_DESTR:  if (k0 && locZ0.valid() && !self->_xpbdK) { self->_xpbdK = k0; self->_zcXPBD = locZ0; [self resetXPBDSkyscraper]; } else { ok = NO; } break;
+                case MODE_OBB_TORQUE:  if (k0 && z0.valid() && !self->_obbK) { self->_obbK = k0; self->_zcOBB = z0; [self resetOBBScene:0]; } else { ok = NO; } break;
+                case MODE_TRIMESH_CAP: if (k0 && k1 && z0.valid() && !self->_triCapK) { self->_triCapK = k0; self->_rayTriK = k1; self->_zcTriCap = z0; [self resetTriMeshCapsuleScene]; } else { ok = NO; } break;
+                case MODE_TILED_4096:  if (k0 && z0.valid() && !self->_tiled4096K) { self->_tiled4096K = k0; self->_zcTiled = z0; [self resetTiled4096Scene]; } else { ok = NO; } break;
+                case MODE_GAMEPLAY_3D: if (k0 && k1 && z0.valid() && !self->_gameK) { self->_gameK = k0; self->_rayK = k1; self->_zcGame = z0; [self resetPlayableGame]; } else { ok = NO; } break;
+                case MODE_CITY_1024:   if (k0 && z0.valid() && !self->_cityK) { self->_cityK = k0; self->_zcCity = z0; ane_write_cmd_f32(k0, self->_cityCmd, 16); [self load3DCityScene:0]; } else { ok = NO; } break;
+                case MODE_VFX_262K:    if (k0 && k1 && z0.valid() && z1.valid() && !self->_part262kK) { self->_part262kK = k0; self->_hair512K = k1; self->_zcPart = z0; self->_zcHair = z1; [self resetVFX262kAndHair]; } else { ok = NO; } break;
+                case MODE_RAGDOLLS_3D: if (k0 && z0.valid() && !self->_ragdollK) { self->_ragdollK = k0; self->_zcRag = z0; [self resetRagdolls3D]; } else { ok = NO; } break;
+                case MODE_NBODY_512:   if (k0 && z0.valid() && !self->_nbodyK) { self->_nbodyK = k0; self->_zcNBody = z0; [self resetNBodyGalaxies]; } else { ok = NO; } break;
+                case MODE_FLUID_NS:    if (k0 && z0.valid() && !self->_fluidK) { self->_fluidK = k0; self->_zcFluid = z0; [self resetFluidJets]; } else { ok = NO; } break;
+                case MODE_SOFTBODY_3D: if (k0 && z0.valid() && !self->_softBodyK) { self->_softBodyK = k0; self->_zcSoft = z0; [self dropSoftBodyJelly]; } else { ok = NO; } break;
+                case MODE_CLOTH_3D:    if (k0 && z0.valid() && !self->_clothK) { self->_clothK = k0; self->_zcCloth = z0; [self resetCloth:YES]; } else { ok = NO; } break;
+                case MODE_WAVE_OPTICS: if (k0 && z0.valid() && !self->_waveK) { self->_waveK = k0; self->_zcWave = z0; [self applyWavePreset]; } else { ok = NO; } break;
+                case MODE_BLAST_2D:    if (k0 && z0.valid() && !self->_shrap2DK) { self->_shrap2DK = k0; self->_zcShrap = z0; [self load2DBlastPreset]; } else { ok = NO; } break;
+                case MODE_VEHICLES_3D: if (k0 && z0.valid() && !self->_vehK) { self->_vehK = k0; self->_zcVeh = z0; ane_write_cmd_f32(k0, self->_vehCmd, 16); [self resetVehiclesScene]; } else { ok = NO; } break;
+                case MODE_JOINTS_3D:   if (k0 && z0.valid() && !self->_jointK) { self->_jointK = k0; self->_zcJoint = z0; [self resetJointBridgeScene]; } else { ok = NO; } break;
+                case MODE_NEURAL_SDF:  if (k0 && z0.valid() && !self->_nsdfK) { self->_nsdfK = k0; self->_zcNSDF = z0; [self resetNeuralSDFScene]; } else { ok = NO; } break;
+                case MODE_XPBD_DESTR:  if (k0 && z0.valid() && !self->_xpbdK) { self->_xpbdK = k0; self->_zcXPBD = z0; [self resetXPBDSkyscraper]; } else { ok = NO; } break;
             }
             if (!ok) {
-                locZ0 = {}; locZ1 = {};
+                z0 = {}; z1 = {};
                 if (k0) ane_destroy_kernel(k0);
                 if (k1) ane_destroy_kernel(k1);
             }
@@ -670,12 +671,20 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     });
 }
 
+- (void)clearKeyState {
+    _keyW = _keyA = _keyS = _keyD = _keySpace = NO;
+}
+
 - (void)switchToMode:(SimMode)m then:(void (^)(void))postAction {
     [self flushAsyncLanesForEdit];
-    BOOL leavingBlast2D = (_mode == MODE_BLAST_2D && m != MODE_BLAST_2D);
+    [self clearKeyState];
+    if (_mode == MODE_BLAST_2D && m != MODE_BLAST_2D) _blastFloorDirty = YES;
     _mode = m;
-    if (leavingBlast2D && (m == MODE_TILED_4096 || m == MODE_CITY_1024 || m == MODE_RAGDOLLS_3D || m == MODE_XPBD_DESTR)) {
+    if (m == MODE_BLAST_2D) {
+        _blastFloorDirty = YES;
+    } else if (_blastFloorDirty && (m == MODE_TILED_4096 || m == MODE_CITY_1024 || m == MODE_RAGDOLLS_3D || m == MODE_XPBD_DESTR)) {
         [self clearBlastFloor];
+        _blastFloorDirty = NO;
     }
     [self loadModeAsync:m then:postAction];
 }
@@ -838,6 +847,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     [self flushAsyncLanesForEdit];
     _gameLaserCount = 0;
     __fp16 *p = ane_lock_state_fp16(_triCapK, false);
+    if (!p) return;
     memset(p, 0, ane_state_elem_count(_triCapK) * sizeof(__fp16));
     for (int i = 0; i < CAP_N; i++) p[1*CAP_N+i] = (__fp16)-50.0f;
     p[0*CAP_N+0]=0; p[1*CAP_N+0]=(__fp16)-1.65f; p[2*CAP_N+0]=(__fp16)2.2f;
@@ -1229,6 +1239,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 - (void)resetVFX262kAndHair {
     [self flushAsyncLanesForEdit];
     __fp16 *pp = ane_lock_state_fp16(_part262kK, false);
+    if (!pp) return;
     const size_t plane = (size_t)PART_S * PART_S;
     for (int b = 0; b < PART_BATCH; b++) {
         __fp16 *bp = pp + (size_t)b * 6 * plane;
@@ -1246,6 +1257,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     ane_unlock_state_fp16(_part262kK, false);
 
     __fp16 *hp = ane_lock_state_fp16(_hair512K, false);
+    if (!hp) return;
     memset(hp, 0, ane_state_elem_count(_hair512K) * sizeof(__fp16));
     const int stride = HAIR_S * HAIR_L;
     for (int y = 0; y < HAIR_L; y++) for (int x = 0; x < HAIR_S; x++) {
@@ -1262,6 +1274,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     [self flushAsyncLanesForEdit];
     if (_mode == MODE_RAGDOLLS_3D) [self clearBlastFloor];
     __fp16 *p = ane_lock_state_fp16(_ragdollK, false);
+    if (!p) return;
     BodyMeta3D *meta = (BodyMeta3D *)_ragMetaBuf.contents;
     const simd_float3 offs[8] = {
         {0, 0.78f, 0}, {0, 0.36f, 0}, {0, -0.34f, 0},
@@ -1289,6 +1302,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 - (void)resetNBodyGalaxies {
     [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_nbodyK, false);
+    if (!p) return;
     memset(p, 0, ane_state_elem_count(_nbodyK) * sizeof(__fp16));
     for (int g = 0; g < 2; g++) {
         int base = g * 256;
@@ -1316,6 +1330,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 - (void)resetFluidJets {
     [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_fluidK, false);
+    if (!p) return;
     memset(p, 0, ane_state_elem_count(_fluidK) * sizeof(__fp16));
     for (int dy = -12; dy <= 12; dy++) for (int dx = -12; dx <= 12; dx++) {
         if (dx*dx + dy*dy > 144) continue;
@@ -1331,6 +1346,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 - (void)dropSoftBodyJelly {
     [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_softBodyK, false);
+    if (!p) return;
     memset(p, 0, ane_state_elem_count(_softBodyK) * sizeof(__fp16));
     for (int z = 0; z < 8; z++) for (int y = 0; y < 8; y++) for (int x = 0; x < 32; x++) {
         int c = y * 32 + x;
@@ -1344,6 +1360,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 - (void)resetCloth:(BOOL)pinned {
     [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_clothK, false);
+    if (!p) return;
     memset(p, 0, ane_state_elem_count(_clothK) * sizeof(__fp16));
     for (int y = 0; y < CN; y++) for (int x = 0; x < CN; x++) {
         bool pin = pinned && (y == 0) && (x == 0 || x == CN-1 || x == CN/4 || x == CN/2 || x == (3*CN)/4);
@@ -1356,6 +1373,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 - (void)applyWavePreset {
     [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_waveK, false);
+    if (!p) return;
     memset(p, 0, ane_state_elem_count(_waveK) * sizeof(__fp16));
     for (int y = 0; y < WS; y++) for (int x = 0; x < WS; x++) {
         bool wall = (x < 2 || x >= WS-2 || y < 2 || y >= WS-2) || ((x >= 125 && x <= 130) && !((y >= 98 && y <= 112) || (y >= 144 && y <= 158)));
@@ -1372,21 +1390,24 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     [self flushAsyncLanesForEdit];
     if (_mode == MODE_BLAST_2D && _blastK) {
         __fp16 *p = ane_lock_state_fp16(_blastK, false);
-        memset(p, 0, ane_state_elem_count(_blastK) * sizeof(__fp16));
-        __fp16 *hp = p + 2 * WS * WS;
-        for (int i = 0; i < WS; i++) for (int t = 0; t < 3; t++) {
-            hp[t*WS+i] = (__fp16)10.0f; hp[(WS-1-t)*WS+i] = (__fp16)10.0f;
-            hp[i*WS+t] = (__fp16)10.0f; hp[i*WS+(WS-1-t)] = (__fp16)10.0f;
+        if (p) {
+            memset(p, 0, ane_state_elem_count(_blastK) * sizeof(__fp16));
+            __fp16 *hp = p + 2 * WS * WS;
+            for (int i = 0; i < WS; i++) for (int t = 0; t < 3; t++) {
+                hp[t*WS+i] = (__fp16)10.0f; hp[(WS-1-t)*WS+i] = (__fp16)10.0f;
+                hp[i*WS+t] = (__fp16)10.0f; hp[i*WS+(WS-1-t)] = (__fp16)10.0f;
+            }
+            auto rect = [&](int x0, int y0, int x1, int y1, float s) {
+                for (int y = std::max(3,y0); y <= std::min(WS-4,y1); y++)
+                    for (int x = std::max(3,x0); x <= std::min(WS-4,x1); x++) hp[y*WS+x] = (__fp16)s;
+            };
+            rect(30,212,226,232,2.1f); rect(46,108,58,212,1.25f); rect(198,108,210,212,1.25f);
+            rect(86,134,96,212,1.15f); rect(160,134,170,212,1.15f); rect(82,130,174,140,1.20f); rect(118,66,138,130,1.45f);
+            ane_unlock_state_fp16(_blastK, false);
         }
-        auto rect = [&](int x0, int y0, int x1, int y1, float s) {
-            for (int y = std::max(3,y0); y <= std::min(WS-4,y1); y++)
-                for (int x = std::max(3,x0); x <= std::min(WS-4,x1); x++) hp[y*WS+x] = (__fp16)s;
-        };
-        rect(30,212,226,232,2.1f); rect(46,108,58,212,1.25f); rect(198,108,210,212,1.25f);
-        rect(86,134,96,212,1.15f); rect(160,134,170,212,1.15f); rect(82,130,174,140,1.20f); rect(118,66,138,130,1.45f);
-        ane_unlock_state_fp16(_blastK, false);
     }
     __fp16 *rp = ane_lock_state_fp16(_shrap2DK, false);
+    if (!rp) return;
     float *gl = (float *)_glow2DBuf.contents;
     for (int i = 0; i < SHRAP_N; i++) {
         rp[0*SHRAP_N+i] = (__fp16)(-3.4f + (i%32)*(6.8f/31.0f)); rp[1*SHRAP_N+i] = (__fp16)(-3.6f + (i/32)*0.28f);
@@ -1399,6 +1420,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     if (!_vehK) return;
     [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_vehK, false);
+    if (!p) return;
     memset(p, 0, ane_state_elem_count(_vehK) * sizeof(__fp16));
     for (int i = 0; i < VEH_N; i++) {
         float row = (float)(i / 4), col = (float)(i % 4) - 1.5f;
@@ -1418,6 +1440,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     if (!_jointK) return;
     [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_jointK, false);
+    if (!p) return;
     memset(p, 0, ane_state_elem_count(_jointK) * sizeof(__fp16));
     BodyMeta3D *meta = (BodyMeta3D *)_jointMetaBuf.contents;
     for (int i = 0; i < JNT_N; i++) {
@@ -1459,6 +1482,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     _nsdfDropSeed++;
     float phase = (float)_nsdfDropSeed * 1.13f;
     __fp16 *p = ane_lock_state_fp16(_nsdfK, false);
+    if (!p) return;
     memset(p, 0, ane_state_elem_count(_nsdfK) * sizeof(__fp16));
     for (int i = 0; i < NSDF_N; i++) {
         float ang = (float)i * 2.39996f + phase;
@@ -1481,6 +1505,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     if (!_xpbdK) return;
     [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_xpbdK, false);
+    if (!p) return;
     memset(p, 0, ane_state_elem_count(_xpbdK) * sizeof(__fp16));
     BodyMeta3D *meta = (BodyMeta3D *)_xpbdMetaBuf.contents;
     for (int i = 0; i < XPBD_N; i++) {
@@ -1562,6 +1587,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     if (!_xpbdK) return;
     [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_xpbdK, false);
+    if (!p) return;
     BodyMeta3D *meta = (BodyMeta3D *)_xpbdMetaBuf.contents;
     for (int i = 0; i < 48; i++) {
         float invm = (float)p[7*XPBD_N+i];
@@ -1588,16 +1614,18 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     if (_mode == MODE_FLUID_NS && (_frameCounter % 3 == 0)) {
         [self flushAsyncLanesForEdit];
         __fp16 *fp = ane_lock_state_fp16(_fluidK, false);
-        float ph = timeSec * 1.8f;
-        int cy1 = 128 + (int)(sinf(ph) * 44.0f), cy2 = 128 - (int)(sinf(ph) * 44.0f);
-        for (int dy = -6; dy <= 6; dy++) for (int dx = -6; dx <= 6; dx++) {
-            if (dx*dx + dy*dy > 36) continue;
-            float g = expf(-(dx*dx + dy*dy) / 18.0f);
-            int i1 = (cy1 + dy)*WS + (26 + dx), i2 = (cy2 + dy)*WS + (230 + dx);
-            fp[0*WS*WS+i1] = (__fp16)(2.0f * g); fp[4*WS*WS+i1] = (__fp16)(2.0f * g); fp[5*WS*WS+i1] = (__fp16)(3.0f * g);
-            fp[0*WS*WS+i2] = (__fp16)(-2.0f * g); fp[3*WS*WS+i2] = (__fp16)(3.0f * g); fp[4*WS*WS+i2] = (__fp16)(0.85f * g);
+        if (fp) {
+            float ph = timeSec * 1.8f;
+            int cy1 = 128 + (int)(sinf(ph) * 44.0f), cy2 = 128 - (int)(sinf(ph) * 44.0f);
+            for (int dy = -6; dy <= 6; dy++) for (int dx = -6; dx <= 6; dx++) {
+                if (dx*dx + dy*dy > 36) continue;
+                float g = expf(-(dx*dx + dy*dy) / 18.0f);
+                int i1 = (cy1 + dy)*WS + (26 + dx), i2 = (cy2 + dy)*WS + (230 + dx);
+                fp[0*WS*WS+i1] = (__fp16)(2.0f * g); fp[4*WS*WS+i1] = (__fp16)(2.0f * g); fp[5*WS*WS+i1] = (__fp16)(3.0f * g);
+                fp[0*WS*WS+i2] = (__fp16)(-2.0f * g); fp[3*WS*WS+i2] = (__fp16)(3.0f * g); fp[4*WS*WS+i2] = (__fp16)(0.85f * g);
+            }
+            ane_unlock_state_fp16(_fluidK, false);
         }
-        ane_unlock_state_fp16(_fluidK, false);
     }
 
     char err[128] = {0};
@@ -1622,6 +1650,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     } else if (_mode == MODE_TRIMESH_CAP) {
         [self flushAsyncLanesForEdit];
         __fp16 *cp = ane_lock_state_fp16(_triCapK, false);
+        if (!cp) return;
         simd_float3 pPos = {(float)cp[0], (float)cp[CAP_N], (float)cp[2*CAP_N]};
         float gnd = (float)cp[9*CAP_N + 0];
         _capGrounded = gnd;
@@ -1639,6 +1668,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
         ane_unlock_state_fp16(_triCapK, false);
 
         __fp16 *rp = ane_lock_state_fp16(_rayTriK, false);
+        if (!rp) return;
         memset(rp, 0, ane_state_elem_count(_rayTriK) * sizeof(__fp16));
         simd_float3 rOrg = pPos + simd_make_float3(0, 0.25f, 0);
         rp[0*256+0]=(__fp16)rOrg.x; rp[1*256+0]=(__fp16)rOrg.y; rp[2*256+0]=(__fp16)rOrg.z;
@@ -1650,6 +1680,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 
         LaserSeg3D *ls = (LaserSeg3D *)_laserBuf.contents;
         const __fp16 *ro = ane_lock_state_fp16(_rayTriK, true);
+        if (!ro) return;
         float t0 = (float)ro[0], h0 = (float)ro[256];
         _triRayDist = t0; _triRayNY = (float)ro[6*256];
         simd_float3 end0 = (h0 > 0.5f && t0 < 40.0f) ? simd_make_float3((float)ro[2*256], (float)ro[3*256], (float)ro[4*256])
@@ -1668,6 +1699,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     } else if (_mode == MODE_GAMEPLAY_3D) {
         [self flushAsyncLanesForEdit];
         __fp16 *gp = ane_lock_state_fp16(_gameK, false);
+        if (!gp) return;
         BodyMeta3D *meta = (BodyMeta3D *)_gameMetaBuf.contents;
         simd_float3 pPos = {(float)gp[0], (float)gp[GAME_N], (float)gp[2*GAME_N]};
         float gnd = (float)gp[9*GAME_N + 0];
@@ -1706,6 +1738,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
         _gameEnemiesLeft = alive;
 
         __fp16 *rp = ane_lock_state_fp16(_rayK, false);
+        if (!rp) { ane_unlock_state_fp16(_gameK, false); return; }
         memset(rp, 0, ane_state_elem_count(_rayK) * sizeof(__fp16));
         for (int i = 0; i < GAME_N; i++) {
             rp[0*GAME_N+i] = gp[0*GAME_N+i]; rp[1*GAME_N+i] = gp[1*GAME_N+i];
@@ -1737,7 +1770,9 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
         LaserSeg3D *ls = (LaserSeg3D *)_laserBuf.contents;
         int lc = 0;
         const __fp16 *rOut = ane_lock_state_fp16(_rayK, true);
+        if (!rOut) return;
         const __fp16 *gOut = ane_lock_state_fp16(_gameK, true);
+        if (!gOut) { ane_unlock_state_fp16(_rayK, true); return; }
         simd_float3 pNow = {(float)gOut[0], (float)gOut[GAME_N], (float)gOut[2*GAME_N]};
         float t0 = (float)rOut[0*GAME_N + 0], hit0 = (float)rOut[1*GAME_N + 0];
         _gameAimHitDist = t0;
@@ -2179,6 +2214,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
         float t = _frameCounter * 0.05f;
         float cr = 1.6f + 1.4f * sinf(t), cg = 1.6f + 1.4f * sinf(t + 2.1f), cb = 1.6f + 1.4f * sinf(t + 4.2f);
         __fp16 *fp = ane_lock_state_fp16(_fluidK, false);
+        if (!fp) return;
         for (int dy = -9; dy <= 9; dy++) for (int dx = -9; dx <= 9; dx++) {
             int x = gx + dx, y = gy + dy;
             if (x < 3 || x >= WS-3 || y < 3 || y >= WS-3 || dx*dx+dy*dy > 81) continue;
@@ -2192,6 +2228,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
         ane_unlock_state_fp16(_fluidK, false);
     } else if (_mode == MODE_WAVE_OPTICS) {
         __fp16 *p = ane_lock_state_fp16(_waveK, false);
+        if (!p) return;
         for (int dy = -4; dy <= 4; dy++) for (int dx = -4; dx <= 4; dx++) {
             int x = gx+dx, y = gy+dy;
             if (x < 2 || x >= WS-2 || y < 2 || y >= WS-2 || dx*dx+dy*dy > 16) continue;
@@ -2205,15 +2242,18 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     } else if (_mode == MODE_CLOTH_3D) {
         int cx = (int)(clampf((nx - 0.15f)/0.70f, 0.0f, 0.99f)*CN), cy = (int)(clampf((ny - 0.12f)/0.76f, 0.0f, 0.99f)*CN);
         __fp16 *p = ane_lock_state_fp16(_clothK, false);
+        if (!p) return;
         for (int dy = -5; dy <= 5; dy++) for (int dx = -5; dx <= 5; dx++) {
             int x = cx+dx, y = cy+dy; if (x < 0 || x >= CN || y < 0 || y >= CN) continue;
             float m = (float)p[6*CN*CN+y*CN+x];
-            p[5*CN*CN+y*CN+x] = (__fp16)((float)p[5*CN*CN+y*CN+x] + (isRight ? -8.5f : 8.5f)*expf(-(dx*dx+dy*dy)/10.0f)*m);
+            float vz = clampf((float)p[5*CN*CN+y*CN+x] + (isRight ? -8.5f : 8.5f)*expf(-(dx*dx+dy*dy)/10.0f)*m, -12.0f, 12.0f);
+            p[5*CN*CN+y*CN+x] = (__fp16)vz;
         }
         ane_unlock_state_fp16(_clothK, false);
     } else if (_mode == MODE_BLAST_2D) {
         if (isRight) {
             __fp16 *p = ane_lock_state_fp16(_blastK, false);
+            if (!p) return;
             for (int dy = -7; dy <= 7; dy++) for (int dx = -7; dx <= 7; dx++) {
                 int x = gx+dx, y = gy+dy;
                 if (x >= 4 && x < WS-4 && y >= 4 && y < WS-4 && dx*dx+dy*dy <= 49) p[2*WS*WS+y*WS+x] = (__fp16)1.65f;
@@ -2226,6 +2266,11 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 }
 
 - (BOOL)acceptsFirstResponder { return YES; }
+
+- (BOOL)resignFirstResponder {
+    [self clearKeyState];
+    return [super resignFirstResponder];
+}
 
 - (void)keyDown:(NSEvent *)event {
     NSString *ch = event.charactersIgnoringModifiers.lowercaseString;
@@ -2282,6 +2327,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     else if (_mode == MODE_SOFTBODY_3D) {
         [self flushAsyncLanesForEdit];
         __fp16 *p = ane_lock_state_fp16(_softBodyK, false);
+        if (!p) return;
         for (int z = 0; z < 8; z++) for (int y = 0; y < 8; y++) for (int x = 0; x < 32; x++) {
             int c = y*32 + x;
             p[(32+z)*256+c] = (__fp16)((float)p[(32+z)*256+c] + 5.5f + 2.5f * sinf(x * 0.25f));
@@ -2291,6 +2337,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     } else if (_mode == MODE_VFX_262K) {
         [self flushAsyncLanesForEdit];
         __fp16 *hp = ane_lock_state_fp16(_hair512K, false);
+        if (!hp) return;
         const int stride = HAIR_S * HAIR_L;
         for (int y = 1; y < HAIR_L; y++) for (int x = 0; x < HAIR_S; x++) {
             float m = (float)hp[6*stride + y*HAIR_S + x];

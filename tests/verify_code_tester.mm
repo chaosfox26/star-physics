@@ -791,6 +791,219 @@ int main() {
             }
         }
 
+        {
+            ANEKernel *k = physics_compile_nbody_gravity_3d(32, 0.01f, 10.0f, 0.002f, 0.99f, err, sizeof(err));
+            if (!k) {
+                printf("FAIL [QP1-NBODY]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                const int N = 32;
+                float st[7 * 32] = {0};
+                st[0 * N + 0] = 0.0f;   st[6 * N + 0] = 10.0f;
+                st[0 * N + 1] = 0.01f;  st[6 * N + 1] = 10.0f;
+                ane_write_state_f32(k, st, 7 * N);
+                ane_step(k, err, sizeof(err));
+                ane_read_state_f32(k, st, 7 * N);
+                float vx0Step1 = st[3 * N + 0];
+                float vx1Step1 = st[3 * N + 1];
+                ane_step(k, err, sizeof(err));
+                ane_read_state_f32(k, st, 7 * N);
+                int bad = 0;
+                for (int i = 0; i < 7 * N; i++) if (!isfinite(st[i])) bad++;
+                bool ok = (bad == 0) && (vx0Step1 > 0.1f) && (vx1Step1 < -0.1f);
+                if (!ok) {
+                    printf("FAIL [QP1-NBODY]: bad=%d vx0_s1=%.4f vx1_s1=%.4f\n", bad, vx0Step1, vx1Step1);
+                    fails++;
+                } else {
+                    printf("PASS [QP1-NBODY]: close N-body pair stayed finite (0 NaN/Inf, step1 vx0=%.3f vx1=%.3f)\n",
+                        vx0Step1, vx1Step1);
+                }
+                ane_destroy_kernel(k);
+            }
+        }
+
+        {
+            ANEKernel *k = physics_compile_ragdoll_swarm_3d(4, 1.0f / 60.0f, 8.0f, -2.0f, 9.81f, 180.0f, 120.0f, 12.0f, 300.0f, err, sizeof(err));
+            if (!k) {
+                printf("FAIL [QP1-RAGINV]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                const int N = 32;
+                float st[8 * 32] = {0};
+                for (int i = 0; i < N; i++) {
+                    st[0 * N + i] = -4.0f + (float)i * 0.25f;
+                    st[1 * N + i] = 1.0f;
+                    st[6 * N + i] = 0.10f;
+                    st[7 * N + i] = (i < 8) ? 0.0f : 1.0f;
+                }
+                ane_write_state_f32(k, st, 8 * N);
+                for (int s = 0; s < 12; s++) ane_step(k, err, sizeof(err));
+                ane_read_state_f32(k, st, 8 * N);
+                bool pinnedHeld = true;
+                for (int i = 0; i < 8; i++) {
+                    if (!isfinite(st[1 * N + i]) || fabsf(st[1 * N + i] - 1.0f) > 0.01f) pinnedHeld = false;
+                }
+                bool freeFell = isfinite(st[1 * N + 8]) && st[1 * N + 8] < 0.90f;
+                if (!pinnedHeld || !freeFell) {
+                    printf("FAIL [QP1-RAGINV]: pinned y0=%.4f free y8=%.4f\n", st[1 * N + 0], st[1 * N + 8]);
+                    fails++;
+                } else {
+                    printf("PASS [QP1-RAGINV]: ragdoll invm==0 pinned (y0=%.4f) while free fell (y8=%.4f)\n",
+                        st[1 * N + 0], st[1 * N + 8]);
+                }
+                ane_destroy_kernel(k);
+            }
+        }
+
+        {
+            const int S = 32, Z = 8;
+            ANEKernel *k = physics_compile_shockwave_euler_3d(S, Z, 1, 0.35f, 1.4f, err, sizeof(err));
+            if (!k) {
+                printf("FAIL [QP1-SHOCK]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                size_t tot = (size_t)(6 * Z + 4) * S * S;
+                float *st = (float *)calloc(tot, sizeof(float));
+                int cx = S / 2, cy = S / 2, cz = Z / 2;
+                auto idx3 = [&](int c, int y, int x) -> size_t { return ((size_t)c * S + y) * S + x; };
+                st[idx3(cz, cy, cx)] = 18.0f;
+                st[idx3(Z + cz, cy, 4)] = -12.0f;
+                st[idx3(Z + cz, cy, S - 5)] = +12.0f;
+                ane_write_state_f32(k, st, tot);
+                ane_step(k, err, sizeof(err));
+                ane_read_state_f32(k, st, tot);
+                float mxNeg = st[idx3(Z + cz, cy, 4)];
+                float mxPos = st[idx3(Z + cz, cy, S - 5)];
+                float mxL = st[idx3(Z + cz, cy, cx - 1)];
+                float mxR = st[idx3(Z + cz, cy, cx + 1)];
+                bool ok = isfinite(mxNeg) && isfinite(mxPos) && isfinite(mxL) && isfinite(mxR) &&
+                          (mxNeg < -8.0f) && (fabsf(mxNeg + mxPos) < 0.25f) &&
+                          (fabsf(mxL + mxR) < 0.25f) && (fabsf(mxL) > 0.5f);
+                if (!ok) {
+                    printf("FAIL [QP1-SHOCK]: mxNeg=%.3f mxPos=%.3f mxL=%.3f mxR=%.3f\n", mxNeg, mxPos, mxL, mxR);
+                    fails++;
+                } else {
+                    printf("PASS [QP1-SHOCK]: Euler 3D momentum symmetric (mxNeg=%.2f, mxPos=%.2f, pulse L/R=%.2f/%.2f)\n",
+                        mxNeg, mxPos, mxL, mxR);
+                }
+                free(st);
+                ane_destroy_kernel(k);
+            }
+        }
+
+        {
+            SPKernel *k = sp_create_koopman_phnn_coupler(32, 1, 1.0f / 60.0f, err, sizeof(err));
+            if (!k) {
+                printf("FAIL [QP1-KOOP64]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                const int N = 32;
+                float st[16 * 32] = {0};
+                st[0 * N + 0] = 64.0f;
+                st[2 * N + 0] = 16.0f;
+                st[3 * N + 0] = 1.0f;
+                st[6 * N + 0] = 1.0f;
+                st[7 * N + 0] = 1.0f;
+                sp_write_state_f32(k, st, 16 * N);
+                sp_step(k, err, sizeof(err));
+                sp_read_state_f32(k, st, 16 * N);
+                float hTot = st[14 * N + 0];
+                if (!isfinite(hTot) || hTot < 30000.0f || hTot > 36000.0f) {
+                    printf("FAIL [QP1-KOOP64]: hTot=%.3f expected finite ~32768\n", hTot);
+                    fails++;
+                } else {
+                    printf("PASS [QP1-KOOP64]: Koopman PHNN H_tot stayed finite at qs=64,ks=16 (H=%.1f)\n", hTot);
+                }
+                sp_destroy_kernel(k);
+            }
+        }
+
+        {
+            uint32_t mask2 = (1u << SP_MOD_WET_BODY_FILM) | (1u << SP_MOD_WET_CLOTH);
+            SPSceneManifest man = sp_scene_manifest_default(mask2);
+            SPWorldBus *bus = sp_bus_create(&man, err, sizeof(err));
+            if (!bus) {
+                printf("FAIL [QP1-BUSALIAS]: sp_bus_create failed (%s)\n", err);
+                fails++;
+            } else {
+                id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+                id<MTLSharedEvent> ev0 = [dev newSharedEvent];
+                id<MTLSharedEvent> ev1 = [dev newSharedEvent];
+                uint64_t sharedSeq = 0;
+                SPBusLaneDispatch aliasBad[2] = {
+                    {SP_MOD_WET_BODY_FILM, 1, (__bridge void *)ev0, &sharedSeq},
+                    {SP_MOD_WET_CLOTH, 1, (__bridge void *)ev1, &sharedSeq},
+                };
+                bool rejAlias = !sp_bus_step_lanes_async_metal(bus, aliasBad, 2, NULL, 0, err, sizeof(err)) && sharedSeq == 0;
+
+                uint64_t ovfSeq = UINT64_MAX - 1;
+                SPBusLaneDispatch cumOvf[2] = {
+                    {SP_MOD_WET_BODY_FILM, 1, (__bridge void *)ev0, &ovfSeq},
+                    {SP_MOD_WET_CLOTH, 1, (__bridge void *)ev0, &ovfSeq},
+                };
+                bool rejCumOvf = !sp_bus_step_lanes_async_metal(bus, cumOvf, 2, NULL, 0, err, sizeof(err)) && ovfSeq == (UINT64_MAX - 1);
+                sp_bus_destroy(bus);
+                if (!rejAlias || !rejCumOvf) {
+                    printf("FAIL [QP1-BUSALIAS]: rejAlias=%d rejCumOvf=%d\n", rejAlias, rejCumOvf);
+                    fails++;
+                } else {
+                    printf("PASS [QP1-BUSALIAS]: bus rejected aliased io_seq across events and cumulative UINT64_MAX overflow\n");
+                }
+            }
+        }
+
+        {
+            bool b1 = (sp_tiled_create(8, 8, 32, 1e38f, 0.0f, 1.0f / 60.0f, 9.81f, err, sizeof(err)) == NULL);
+            bool b2 = (sp_particle_stream_create(1, 1, 32, 32, 1, 1.0f / 60.0f, NAN, 0.0f, 9.81f, NULL, 0, err, sizeof(err)) == NULL);
+            bool b3 = (physics_compile_xpbd_breakable_3d(-10, 2, 1.0f / 60.0f, 8.0f, 0.0f, 9.81f, 0.5f, 0.5f, 0.99f, err, sizeof(err)) == NULL);
+            bool b4 = (physics_compile_volumetric_fog_3d(6720, 16, 0.8f, 0.05f, 0.99f, err, sizeof(err)) == NULL);
+            bool b5 = (physics_compile_neural_multigrid_2d(64, 99, 2, err, sizeof(err)) == NULL);
+            bool b6 = (physics_compile_raycast_batch_3d(4096, err, sizeof(err)) == NULL);
+            bool b7 = (physics_compile_vehicles_3d(0, 1.0f / 60.0f, 12.0f, 0.0f, 9.81f, 100.0f, 10.0f, 0.5f, 20.0f, 8.0f, 2.0f, 80.0f, err, sizeof(err)) == NULL);
+            if (!(b1 && b2 && b3 && b4 && b5 && b6 && b7)) {
+                printf("FAIL [QP1-BOUNDS]: %d/%d/%d/%d/%d/%d/%d\n", b1, b2, b3, b4, b5, b6, b7);
+                fails++;
+            } else {
+                printf("PASS [QP1-BOUNDS]: rejected invalid/NaN/negative/overflow compiler and SDK parameters (7/7)\n");
+            }
+        }
+
+        {
+            bool rejZero = (physics_compile_continuum_25d(32, 1, 0.0f, 0.6f, 0.12f, 0.08f, err, sizeof(err)) == NULL);
+            bool rejNaN = (physics_compile_continuum_25d(32, 1, NAN, 0.6f, 0.12f, 0.08f, err, sizeof(err)) == NULL);
+            ANEKernel *kSlow = physics_compile_continuum_25d(32, 1, 1.0f / 120.0f, 0.2f, 0.12f, 0.08f, err, sizeof(err));
+            ANEKernel *kFast = physics_compile_continuum_25d(32, 1, 1.0f / 30.0f, 0.2f, 0.12f, 0.08f, err, sizeof(err));
+            if (!rejZero || !rejNaN || !kSlow || !kFast) {
+                printf("FAIL [QP1-CONT-DT]: rejZero=%d rejNaN=%d kSlow=%p kFast=%p (%s)\n", rejZero, rejNaN, kSlow, kFast, err);
+                fails++;
+            } else {
+                const int S = 32;
+                size_t tot = (size_t)12 * S * S;
+                float *s0 = (float *)calloc(tot, sizeof(float));
+                float *s1 = (float *)calloc(tot, sizeof(float));
+                s0[(size_t)1 * S * S + 16 * S + 16] = 2.0f;
+                memcpy(s1, s0, tot * sizeof(float));
+                ane_write_state_f32(kSlow, s0, tot);
+                ane_write_state_f32(kFast, s1, tot);
+                for (int i = 0; i < 6; i++) { ane_step(kSlow, err, sizeof(err)); ane_step(kFast, err, sizeof(err)); }
+                ane_read_state_f32(kSlow, s0, tot);
+                ane_read_state_f32(kFast, s1, tot);
+                float cSlow = s0[(size_t)1 * S * S + 16 * S + 16];
+                float cFast = s1[(size_t)1 * S * S + 16 * S + 16];
+                bool ok = isfinite(cSlow) && isfinite(cFast) && (cSlow - cFast > 0.05f);
+                if (!ok) {
+                    printf("FAIL [QP1-CONT-DT]: cSlow=%.4f cFast=%.4f\n", cSlow, cFast);
+                    fails++;
+                } else {
+                    printf("PASS [QP1-CONT-DT]: continuum_25d honors dt scaling (peak @1/120=%.3f vs @1/30=%.3f)\n", cSlow, cFast);
+                }
+                free(s0);
+                free(s1);
+            }
+            if (kSlow) ane_destroy_kernel(kSlow);
+            if (kFast) ane_destroy_kernel(kFast);
+        }
+
         printf("=== REPRODUCTION SUMMARY: %d FAILED CHECKS ===\n", fails);
         return fails > 0 ? 1 : 0;
     }

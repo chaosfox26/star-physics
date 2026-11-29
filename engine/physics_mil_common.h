@@ -3,6 +3,7 @@
 #import <Foundation/Foundation.h>
 #import <vector>
 #import <algorithm>
+#import <initializer_list>
 #import <math.h>
 #import <stdlib.h>
 #import <stdio.h>
@@ -52,6 +53,53 @@ static inline uint8_t *pack_multi_fp16_chunks(const std::vector<std::vector<floa
         }
     }
     if (outBytes) *outBytes = cur;
+    return buf;
+}
+
+static inline int mil_align32_bounded(int n, int maxN) {
+    if (n <= 0 || n > maxN) return 0;
+    int aligned = ((n + 31) / 32) * 32;
+    if (aligned < 32) aligned = 32;
+    return aligned;
+}
+
+static inline bool mil_all_finite(std::initializer_list<float> vals) {
+    for (float v : vals) {
+        if (!isfinite(v)) return false;
+    }
+    return true;
+}
+
+static inline uint8_t *mil_pack_chunks_checked(
+    const std::vector<std::vector<float>> &chunks,
+    std::vector<uint64_t> &outOffsets,
+    size_t *outBytes,
+    char *errBuf,
+    size_t errBufSize
+) {
+    uint8_t *buf = pack_multi_fp16_chunks(chunks, outOffsets, outBytes);
+    if (!buf || outOffsets.size() != chunks.size()) {
+        free(buf);
+        outOffsets.clear();
+        if (outBytes) *outBytes = 0;
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Failed to allocate packed FP16 weight blob");
+        return NULL;
+    }
+    return buf;
+}
+
+static inline uint8_t *mil_make_blob_checked(
+    const float *vals,
+    size_t count,
+    size_t *outBytes,
+    char *errBuf,
+    size_t errBufSize
+) {
+    uint8_t *buf = ane_make_fp16_blob(vals, count, outBytes);
+    if (!buf) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Failed to allocate FP16 weight blob");
+        return NULL;
+    }
     return buf;
 }
 

@@ -1,11 +1,11 @@
 #import "physics_mil_common.h"
 
 ANEKernel *physics_compile_wave_tank(int S, int substeps, float damping, float c2, char *errBuf, size_t errBufSize) {
-    if (S <= 0) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid grid size");
+    if (S <= 0 || S > 2048 || !mil_all_finite({damping, c2})) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid wave tank parameters");
         return NULL;
     }
-    substeps = std::max(1, substeps);
+    substeps = std::max(1, std::min(64, substeps));
     @autoreleasepool {
         float w[2 * 2 * 3 * 3] = {0};
         auto setW = [&](int co, int ci, int y, int x, float v) {
@@ -22,7 +22,8 @@ ANEKernel *physics_compile_wave_tank(int S, int substeps, float damping, float c
         setW(1, 0, 1, 1, 1.0f);
 
         size_t blobSize = 0;
-        uint8_t *blob = ane_make_fp16_blob(w, 36, &blobSize);
+        uint8_t *blob = mil_make_blob_checked(w, 36, &blobSize, errBuf, errBufSize);
+        if (!blob) return NULL;
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
         [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 3, %d, %d]> x) {\n", S, S];
@@ -62,11 +63,11 @@ ANEKernel *physics_compile_wave_tank(int S, int substeps, float damping, float c
 }
 
 ANEKernel *physics_compile_cloth_mesh(int N, int substeps, float dt, float kSpring, float damping, float gravity, float windZ, char *errBuf, size_t errBufSize) {
-    if (N <= 0) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid cloth grid size");
+    if (N <= 0 || N > 2048 || !mil_all_finite({dt, kSpring, damping, gravity, windZ}) || dt <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid cloth parameters");
         return NULL;
     }
-    substeps = std::max(1, substeps);
+    substeps = std::max(1, std::min(64, substeps));
     @autoreleasepool {
         float w[3 * 3 * 3 * 3] = {0};
         auto setW = [&](int co, int ci, int y, int x, float v) {
@@ -83,7 +84,8 @@ ANEKernel *physics_compile_cloth_mesh(int N, int substeps, float dt, float kSpri
             setW(c, c, 1, 1, center);
         }
         size_t wSize = 0;
-        uint8_t *wBlob = ane_make_fp16_blob(w, 81, &wSize);
+        uint8_t *wBlob = mil_make_blob_checked(w, 81, &wSize, errBuf, errBufSize);
+        if (!wBlob) return NULL;
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
         [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 7, %d, %d]> x) {\n", N, N];
@@ -137,11 +139,12 @@ ANEKernel *physics_compile_cloth_mesh(int N, int substeps, float dt, float kSpri
 }
 
 ANEKernel *physics_compile_rigid_bodies(int N, int substeps, float dt, float radius, float halfArena, float gravity, float kCol, float kWall, float damping, char *errBuf, size_t errBufSize) {
-    if (N <= 0) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid body count");
+    if (N <= 0 || N > 4096 || !mil_all_finite({dt, radius, halfArena, gravity, kCol, kWall, damping}) ||
+        dt <= 0.0f || radius <= 0.0f || halfArena <= radius) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid 2D rigid body parameters");
         return NULL;
     }
-    substeps = std::max(1, substeps);
+    substeps = std::max(1, std::min(64, substeps));
     @autoreleasepool {
         float d2Thresh = (2.0f * radius) * (2.0f * radius);
         float wallLim = halfArena - radius;
@@ -244,11 +247,11 @@ ANEKernel *physics_compile_rigid_bodies(int N, int substeps, float dt, float rad
 }
 
 ANEKernel *physics_compile_destruction_blast(int S, int substeps, float fractureThresh, float damageRate, char *errBuf, size_t errBufSize) {
-    if (S <= 0) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid grid size");
+    if (S <= 0 || S > 2048 || !mil_all_finite({fractureThresh, damageRate})) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid destruction blast parameters");
         return NULL;
     }
-    substeps = std::max(1, substeps);
+    substeps = std::max(1, std::min(64, substeps));
     @autoreleasepool {
         float damping = 0.986f;
         float c2 = 0.24f;
@@ -288,15 +291,12 @@ ANEKernel *physics_compile_destruction_blast(int S, int substeps, float fracture
 
         std::vector<uint64_t> offs;
         size_t totalSz = 0;
-        uint8_t *packed = pack_multi_fp16_chunks({
+        uint8_t *packed = mil_pack_chunks_checked({
             std::vector<float>(wWave, wWave + 36),
             std::vector<float>(wImpact, wImpact + 9),
             std::vector<float>(wThermal, wThermal + 36)
-        }, offs, &totalSz);
-        if (!packed) {
-            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Failed to pack blast weights");
-            return NULL;
-        }
+        }, offs, &totalSz, errBuf, errBufSize);
+        if (!packed) return NULL;
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
         [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 6, %d, %d]> s_in) {\n", S, S];
@@ -396,8 +396,10 @@ ANEKernel *physics_compile_destruction_blast(int S, int substeps, float fracture
 }
 
 ANEKernel *physics_compile_rigid_bodies_3d(int N, float dt, float halfArena, float floorY, float gravity, float kCol, float colDamp, float kWall, float airDamp, float floorFric, char *errBuf, size_t errBufSize) {
-    if (N <= 0) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid body count");
+    if (N <= 0 || N > 4096 ||
+        !mil_all_finite({dt, halfArena, floorY, gravity, kCol, colDamp, kWall, airDamp, floorFric}) ||
+        dt <= 0.0f || halfArena <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid 3D rigid body parameters");
         return NULL;
     }
     @autoreleasepool {
@@ -579,11 +581,12 @@ ANEKernel *physics_compile_rigid_bodies_3d(int N, float dt, float halfArena, flo
 }
 
 ANEKernel *physics_compile_particles_65k(int S, int substeps, float dt, float halfArena, float floorY, float gravity, float swirl, float pull, float updraft, float damping, char *errBuf, size_t errBufSize) {
-    if (S <= 0) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid particle grid size");
+    if (S <= 0 || S > 2048 ||
+        !mil_all_finite({dt, halfArena, floorY, gravity, swirl, pull, updraft, damping}) || dt <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid particle parameters");
         return NULL;
     }
-    substeps = std::max(1, substeps);
+    substeps = std::max(1, std::min(64, substeps));
     halfArena = fmaxf(halfArena, 0.25f);
     @autoreleasepool {
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
@@ -699,11 +702,12 @@ ANEKernel *physics_compile_particles_65k(int S, int substeps, float dt, float ha
 }
 
 ANEKernel *physics_compile_hair_strands(int L, int S, int substeps, float dt, float kStretch, float kBend, float damping, float gravity, float windX, float windZ, char *errBuf, size_t errBufSize) {
-    if (L <= 0 || S <= 0) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid hair dimensions");
+    if (L <= 0 || S <= 0 || L > 1024 || S > 4096 ||
+        !mil_all_finite({dt, kStretch, kBend, damping, gravity, windX, windZ}) || dt <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid hair parameters");
         return NULL;
     }
-    substeps = std::max(1, substeps);
+    substeps = std::max(1, std::min(64, substeps));
     @autoreleasepool {
         float w[3 * 3 * 5 * 1] = {0};
         auto setW = [&](int co, int ci, int y, float v) {
@@ -720,7 +724,8 @@ ANEKernel *physics_compile_hair_strands(int L, int S, int substeps, float dt, fl
             setW(c, c, 4, kb);
         }
         size_t wSize = 0;
-        uint8_t *wBlob = ane_make_fp16_blob(w, 45, &wSize);
+        uint8_t *wBlob = mil_make_blob_checked(w, 45, &wSize, errBuf, errBufSize);
+        if (!wBlob) return NULL;
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
         [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 7, %d, %d]> s_in) {\n", L, S];
@@ -774,8 +779,8 @@ ANEKernel *physics_compile_hair_strands(int L, int S, int substeps, float dt, fl
     }
 }
 ANEKernel *physics_compile_nbody_gravity_3d(int N, float dt, float G, float eps2, float damping, char *errBuf, size_t errBufSize) {
-    if (N <= 0) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid body count");
+    if (N <= 0 || N > 4096 || !mil_all_finite({dt, G, eps2, damping}) || dt <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid N-body parameters");
         return NULL;
     }
     @autoreleasepool {
@@ -802,6 +807,9 @@ ANEKernel *physics_compile_nbody_gravity_3d(int N, float dt, float G, float eps2
         [mil appendString:@"        fp16 v_hi = const()[name = string(\"v_hi\"), val = fp16(12.0)];\n"];
         [mil appendString:@"        fp16 p_lo = const()[name = string(\"p_lo\"), val = fp16(-7.5)];\n"];
         [mil appendString:@"        fp16 p_hi = const()[name = string(\"p_hi\"), val = fp16(7.5)];\n"];
+        [mil appendString:@"        fp16 z_lo = const()[name = string(\"z_lo\"), val = fp16(0.0)];\n"];
+        [mil appendString:@"        fp16 inv3_hi = const()[name = string(\"inv3_hi\"), val = fp16(4096.0)];\n"];
+        [mil appendString:@"        fp16 w_hi = const()[name = string(\"w_hi\"), val = fp16(16000.0)];\n"];
 
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> x0 = slice_by_size(begin = b0, size = sz1, x = s_in)[name = string(\"sx\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> y0 = slice_by_size(begin = b1, size = sz1, x = s_in)[name = string(\"sy\")];\n", N];
@@ -824,8 +832,10 @@ ANEKernel *physics_compile_nbody_gravity_3d(int N, float dt, float G, float eps2
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> dxy = add(x = dx2, y = dy2)[name = string(\"dxy\")];\n", N, N];
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> d2 = add(x = dxy, y = dz2)[name = string(\"d2\")];\n", N, N];
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> r2s = add(x = d2, y = c_eps2)[name = string(\"r2s\")];\n", N, N];
-        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> inv3 = pow(x = r2s, y = c_m15)[name = string(\"inv3\")];\n", N, N];
-        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> w_raw = mul(x = inv3, y = mass)[name = string(\"w_raw\")];\n", N, N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> inv3_raw = pow(x = r2s, y = c_m15)[name = string(\"inv3_raw\")];\n", N, N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> inv3 = clip(alpha = z_lo, beta = inv3_hi, x = inv3_raw)[name = string(\"inv3\")];\n", N, N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> w_raw0 = mul(x = inv3, y = mass)[name = string(\"w_raw0\")];\n", N, N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> w_raw = clip(alpha = z_lo, beta = w_hi, x = w_raw0)[name = string(\"w_raw\")];\n", N, N];
         [mil appendFormat:@"        tensor<bool, [1, %d, 1, %d]> nz = greater(x = d2, y = c_zero)[name = string(\"nz\")];\n", N, N];
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> w = select(a = w_raw, b = c_zero, cond = nz)[name = string(\"w\")];\n", N, N];
 
@@ -870,11 +880,11 @@ ANEKernel *physics_compile_nbody_gravity_3d(int N, float dt, float G, float eps2
 }
 
 ANEKernel *physics_compile_fluid_navier_stokes(int S, int substeps, float dt, float visc, float dyeDecay, float buoyancy, char *errBuf, size_t errBufSize) {
-    if (S <= 0) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid fluid grid size");
+    if (S <= 0 || S > 2048 || !mil_all_finite({dt, visc, dyeDecay, buoyancy}) || dt <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid fluid parameters");
         return NULL;
     }
-    substeps = std::max(1, substeps);
+    substeps = std::max(1, std::min(64, substeps));
     @autoreleasepool {
         std::vector<float> wGrad(12 * 6 * 9, 0.0f);
         auto setG = [&](int co, int ci, int y, int x, float v) { wGrad[((co * 6 + ci) * 3 + y) * 3 + x] = v; };
@@ -903,7 +913,8 @@ ANEKernel *physics_compile_fluid_navier_stokes(int S, int substeps, float dt, fl
 
         std::vector<uint64_t> offs;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks({wGrad, wDiff, wPres}, offs, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked({wGrad, wDiff, wPres}, offs, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
         [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 6, %d, %d]> s_in) {\n", S, S];
@@ -984,7 +995,11 @@ ANEKernel *physics_compile_fluid_navier_stokes(int S, int substeps, float dt, fl
 }
 
 ANEKernel *physics_compile_softbody_3d(int substeps, float dt, float kSpring, float damping, float gravity, float floorY, char *errBuf, size_t errBufSize) {
-    substeps = std::max(1, substeps);
+    if (!mil_all_finite({dt, kSpring, damping, gravity, floorY}) || dt <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid softbody parameters");
+        return NULL;
+    }
+    substeps = std::max(1, std::min(64, substeps));
     @autoreleasepool {
         std::vector<float> w3d(24 * 24 * 9, 0.0f);
         auto setW = [&](int co, int ci, int ky, int kx, float v) {
@@ -1022,7 +1037,8 @@ ANEKernel *physics_compile_softbody_3d(int substeps, float dt, float kSpring, fl
         std::vector<float> zeros2k(8 * 8 * 32, 0.0f);
         std::vector<uint64_t> offs;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks({w3d, restY, zeros2k}, offs, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked({w3d, restY, zeros2k}, offs, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
         [mil appendString:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 48, 8, 32]> s_in) {\n"];
@@ -1085,19 +1101,22 @@ ANEKernel *physics_compile_softbody_3d(int substeps, float dt, float kSpring, fl
 }
 
 ANEKernel *physics_compile_ragdoll_swarm_3d(int numRagdolls, float dt, float halfArena, float floorY, float gravity, float kBone, float kCol, float colDamp, float kWall, char *errBuf, size_t errBufSize) {
-    if (numRagdolls <= 0) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid ragdoll count");
+    if (numRagdolls <= 0 || numRagdolls > 512 ||
+        !mil_all_finite({dt, halfArena, floorY, gravity, kBone, kCol, colDamp, kWall}) ||
+        dt <= 0.0f || halfArena <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid ragdoll parameters");
         return NULL;
     }
     @autoreleasepool {
         const int J = 8;
         const int N = numRagdolls * J;
-        std::vector<float> boneK((size_t)N * N, 0.0f);
-        std::vector<float> boneR2((size_t)N * N, 0.0f);
+        std::vector<float> boneK((size_t)N * (size_t)N, 0.0f);
+        std::vector<float> boneR2((size_t)N * (size_t)N, 0.0f);
         auto link = [&](int base, int a, int b, float restLen, float stiff) {
-            int i = base + a, j = base + b;
-            boneK[i * N + j] = boneK[j * N + i] = stiff * dt;
-            boneR2[i * N + j] = boneR2[j * N + i] = restLen * restLen;
+            size_t i = (size_t)(base + a), j = (size_t)(base + b);
+            size_t nsz = (size_t)N;
+            boneK[i * nsz + j] = boneK[j * nsz + i] = stiff * dt;
+            boneR2[i * nsz + j] = boneR2[j * nsz + i] = restLen * restLen;
         };
         for (int r = 0; r < numRagdolls; r++) {
             int b = r * J;
@@ -1112,7 +1131,8 @@ ANEKernel *physics_compile_ragdoll_swarm_3d(int numRagdolls, float dt, float hal
         }
         std::vector<uint64_t> offs;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks({boneK, boneR2}, offs, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked({boneK, boneR2}, offs, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
         [mil appendFormat:@"    func main<" MIL_OPSET ">(tensor<fp16, [1, 8, 1, %d]> s_in) {\n", N];
@@ -1237,20 +1257,30 @@ ANEKernel *physics_compile_ragdoll_swarm_3d(int numRagdolls, float dt, float hal
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> wy = sub(x = pyb, y = pyt)[name = string(\"wy\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> fy_w = mul(x = wy, y = c_kwd)[name = string(\"fyw\")];\n", N];
 
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> invmPos = relu(x = invm)[name = string(\"invmPos\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> isDyn0 = mul(x = invmPos, y = c_40)[name = string(\"isDyn0\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> isDyn = clip(alpha = z_lo, beta = o_hi, x = isDyn0)[name = string(\"isDyn\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> fx0 = add(x = fx_el, y = fx_dp)[name = string(\"fx0\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> fx1 = add(x = fx0, y = fx_w)[name = string(\"fx1\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> fxm = mul(x = fx1, y = invmPos)[name = string(\"fxm\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> fy0 = add(x = fy_el, y = fy_dp)[name = string(\"fy0\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> fy1 = add(x = fy0, y = fy_w)[name = string(\"fy1\")];\n", N];
-        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> fy2 = add(x = fy1, y = c_ngdt)[name = string(\"fy2\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> fym = mul(x = fy1, y = invmPos)[name = string(\"fym\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> fyg = mul(x = c_ngdt, y = isDyn)[name = string(\"fyg\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> fy2 = add(x = fym, y = fyg)[name = string(\"fy2\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> fz0 = add(x = fz_el, y = fz_dp)[name = string(\"fz0\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> fz1 = add(x = fz0, y = fz_w)[name = string(\"fz1\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> fzm = mul(x = fz1, y = invmPos)[name = string(\"fzm\")];\n", N];
 
-        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> vxa = add(x = vx0, y = fx1)[name = string(\"vxa\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> vxa = add(x = vx0, y = fxm)[name = string(\"vxa\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> vya = add(x = vy0, y = fy2)[name = string(\"vya\")];\n", N];
-        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> vza = add(x = vz0, y = fz1)[name = string(\"vza\")];\n", N];
-        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> vxd = mul(x = vxa, y = c_adamp)[name = string(\"vxd\")];\n", N];
-        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> vyd = mul(x = vya, y = c_adamp)[name = string(\"vyd\")];\n", N];
-        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> vzd = mul(x = vza, y = c_adamp)[name = string(\"vzd\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> vza = add(x = vz0, y = fzm)[name = string(\"vza\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> vxd0 = mul(x = vxa, y = c_adamp)[name = string(\"vxd0\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> vyd0 = mul(x = vya, y = c_adamp)[name = string(\"vyd0\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> vzd0 = mul(x = vza, y = c_adamp)[name = string(\"vzd0\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> vxd = mul(x = vxd0, y = isDyn)[name = string(\"vxd\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> vyd = mul(x = vyd0, y = isDyn)[name = string(\"vyd\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> vzd = mul(x = vzd0, y = isDyn)[name = string(\"vzd\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> vx1 = clip(alpha = v_lo, beta = v_hi, x = vxd)[name = string(\"vx1\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> vy1 = clip(alpha = v_lo, beta = v_hi, x = vyd)[name = string(\"vy1\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> vz1 = clip(alpha = v_lo, beta = v_hi, x = vzd)[name = string(\"vz1\")];\n", N];
@@ -1273,8 +1303,10 @@ ANEKernel *physics_compile_ragdoll_swarm_3d(int numRagdolls, float dt, float hal
 }
 
 ANEKernel *physics_compile_gameplay_world_3d(int N, float dt, float halfArena, float floorY, float gravity, float kCol, float colDamp, float kWall, float airDamp, float floorFric, float impactThresh, float dmgScale, char *errBuf, size_t errBufSize) {
-    if (N <= 0) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid body count");
+    if (N <= 0 || N > 4096 ||
+        !mil_all_finite({dt, halfArena, floorY, gravity, kCol, colDamp, kWall, airDamp, floorFric, impactThresh, dmgScale}) ||
+        dt <= 0.0f || halfArena <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid gameplay world parameters");
         return NULL;
     }
     @autoreleasepool {
@@ -1483,8 +1515,8 @@ ANEKernel *physics_compile_gameplay_world_3d(int N, float dt, float halfArena, f
 }
 
 ANEKernel *physics_compile_raycast_batch_3d(int N, char *errBuf, size_t errBufSize) {
-    if (N <= 0) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid batch size");
+    if (N <= 0 || N > 2048) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "raycast_batch_3d requires 1 <= N <= 2048");
         return NULL;
     }
     @autoreleasepool {
@@ -1502,7 +1534,6 @@ ANEKernel *physics_compile_raycast_batch_3d(int N, char *errBuf, size_t errBufSi
             [mil appendFormat:@"        tensor<int32, [4]> b%d = const()[name = string(\"b%d\"), val = tensor<int32, [4]>([0, %d, 0, 0])];\n", c, c, c];
         }
         [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_half = const()[name = string(\"c_half\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[0.5]]]])];\n"];
-        [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_one = const()[name = string(\"c_one\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[1.0]]]])];\n"];
         [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_miss = const()[name = string(\"c_miss\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[100.0]]]])];\n"];
         [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_eps = const()[name = string(\"c_eps\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[0.001]]]])];\n"];
         [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_200 = const()[name = string(\"c_200\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[200.0]]]])];\n"];

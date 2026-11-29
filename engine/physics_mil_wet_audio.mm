@@ -1,13 +1,22 @@
 #import "physics_mil_common.h"
 
 ANEKernel *physics_compile_wet_body_film_3d(int gridSize, int substeps, float gravFlow, float evapRate, float dripThresh, char *errBuf, size_t errBufSize) {
+    if (gridSize <= 0 || !mil_all_finite({gravFlow, evapRate, dripThresh})) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid wet body film parameters");
+        return NULL;
+    }
     @autoreleasepool {
-        int S = std::max(32, ((gridSize + 31) / 32) * 32);
+        int S = mil_align32_bounded(gridSize, 2048);
+        if (S == 0) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Wet body film grid size out of range");
+            return NULL;
+        }
         int steps = std::max(1, std::min(6, substeps));
 
         std::vector<float> zCol(S, 0.0f);
         size_t blobBytes = 0;
-        uint8_t *blob = ane_make_fp16_blob(zCol.data(), (size_t)S, &blobBytes);
+        uint8_t *blob = mil_make_blob_checked(zCol.data(), (size_t)S, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/wetbody_z.bin", blob, blobBytes};
 
         char SS[40], SH[40], SV[40], SCOL[40], SROW[40];
@@ -133,8 +142,16 @@ ANEKernel *physics_compile_wet_body_film_3d(int gridSize, int substeps, float gr
 }
 
 ANEKernel *physics_compile_wet_cloth_3d(int gridN, int substeps, float dt, float kSpring, float gravity, float wickRate, char *errBuf, size_t errBufSize) {
+    if (gridN <= 0 || !mil_all_finite({dt, kSpring, gravity, wickRate}) || dt <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid wet cloth parameters");
+        return NULL;
+    }
     @autoreleasepool {
-        int S = std::max(32, ((gridN + 31) / 32) * 32);
+        int S = mil_align32_bounded(gridN, 2048);
+        if (S == 0) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Wet cloth grid size out of range");
+            return NULL;
+        }
         int steps = std::max(1, std::min(6, substeps));
 
         std::vector<float> lapW(3 * 3 * 3, 0.0f);
@@ -151,7 +168,8 @@ ANEKernel *physics_compile_wet_cloth_3d(int gridN, int substeps, float dt, float
         std::vector<std::vector<float>> chunks = {lapW, lapB, wickW, wickB};
         std::vector<uint64_t> offsets;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks(chunks, offsets, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked(chunks, offsets, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/wetcloth.bin", blob, blobBytes};
 
         char SS[40], S3[40];
@@ -237,9 +255,17 @@ ANEKernel *physics_compile_wet_cloth_3d(int gridN, int substeps, float dt, float
 }
 
 ANEKernel *physics_compile_wet_hair_3d(int segments, int numStrands, int neighborWindow, int substeps, float dt, float gravity, float clumpStrength, char *errBuf, size_t errBufSize) {
+    if (segments <= 0 || numStrands <= 0 || !mil_all_finite({dt, gravity, clumpStrength}) || dt <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid wet hair parameters");
+        return NULL;
+    }
     @autoreleasepool {
         int L = std::max(8, std::min(32, segments));
-        int S = std::max(32, ((numStrands + 31) / 32) * 32);
+        int S = mil_align32_bounded(numStrands, 4096);
+        if (S == 0) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Wet hair strand count out of range");
+            return NULL;
+        }
         int W = std::max(2, std::min(8, neighborWindow));
         int KWin = 2 * W;
         int KW = 2 * W + 1;
@@ -270,7 +296,8 @@ ANEKernel *physics_compile_wet_hair_3d(int segments, int numStrands, int neighbo
         std::vector<std::vector<float>> chunks = {nbW, nbB, sumW, sumB, upW, dnW, oneB, hasUp, hasDn, nbValid};
         std::vector<uint64_t> offsets;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks(chunks, offsets, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked(chunks, offsets, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/wethair.bin", blob, blobBytes};
 
         char SLS[40], SWLS[40];
@@ -416,8 +443,16 @@ ANEKernel *physics_compile_wet_hair_3d(int segments, int numStrands, int neighbo
 }
 
 ANEKernel *physics_compile_acoustic_diffraction_25d(int gridSize, int substeps, float c2, float airDamp, char *errBuf, size_t errBufSize) {
+    if (gridSize <= 0 || !mil_all_finite({c2, airDamp})) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid 2.5D acoustic diffraction parameters");
+        return NULL;
+    }
     @autoreleasepool {
-        int S = std::max(32, ((gridSize + 31) / 32) * 32);
+        int S = mil_align32_bounded(gridSize, 2048);
+        if (S == 0) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "2.5D acoustic grid size out of range");
+            return NULL;
+        }
         int steps = std::max(1, std::min(8, substeps));
 
         std::vector<float> lapW(9, 0.0f);
@@ -428,7 +463,8 @@ ANEKernel *physics_compile_acoustic_diffraction_25d(int gridSize, int substeps, 
         std::vector<std::vector<float>> chunks = {lapW, lapB};
         std::vector<uint64_t> offsets;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks(chunks, offsets, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked(chunks, offsets, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/acoustic25d.bin", blob, blobBytes};
 
         char SS[40];

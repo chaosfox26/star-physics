@@ -1,8 +1,10 @@
 #import "physics_mil_common.h"
 
 ANEKernel *physics_compile_obb_3d(int N, float dt, float halfArena, float floorY, float gravity, float kFloor, float dFloor, float kFric, float kCol, float dCol, float dTan, float linDamp, float angDamp, char *errBuf, size_t errBufSize) {
-    if (N <= 0) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid OBB count");
+    if (N <= 0 || N > 1024 ||
+        !mil_all_finite({dt, halfArena, floorY, gravity, kFloor, dFloor, kFric, kCol, dCol, dTan, linDamp, angDamp}) ||
+        dt <= 0.0f || halfArena <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid OBB parameters");
         return NULL;
     }
     @autoreleasepool {
@@ -17,7 +19,8 @@ ANEKernel *physics_compile_obb_3d(int N, float dt, float halfArena, float floorY
         for (int k = 0; k < M; k++) notSelf[(size_t)k * N + (k % N)] = 0.0f;
         std::vector<uint64_t> offs;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks({sx, sy, sz, notSelf}, offs, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked({sx, sy, sz, notSelf}, offs, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
 
         char S1[32], S8[32], SM1[32], SMN[32];
         snprintf(S1,  sizeof(S1),  "[1, 1, 1, %d]", N);
@@ -228,17 +231,20 @@ ANEKernel *physics_compile_obb_3d(int N, float dt, float halfArena, float floorY
 }
 
 ANEKernel *physics_compile_raycast_trimesh_3d(int R, const PhysicsTri3D *tris, int numTris, char *errBuf, size_t errBufSize) {
-    if (R <= 0) {
+    if (R <= 0 || R > 4096) {
         if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid ray count");
         return NULL;
     }
-    if (numTris > 0 && !tris) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Null triangle array");
+    if (numTris < 0 || numTris > 65536 || (numTris > 0 && !tris)) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid triangle array or count");
         return NULL;
     }
     @autoreleasepool {
-        int T = ((numTris + 31) / 32) * 32;
-        if (T < 32) T = 32;
+        int T = (numTris == 0) ? 32 : mil_align32_bounded(numTris, 65536);
+        if (T == 0) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Triangle count out of range");
+            return NULL;
+        }
         std::vector<float> v0x(T, 0), v0y(T, -500), v0z(T, 0);
         std::vector<float> e1x(T, 0), e1y(T, 0), e1z(T, 0);
         std::vector<float> e2x(T, 0), e2y(T, 0), e2z(T, 0);
@@ -269,7 +275,8 @@ ANEKernel *physics_compile_raycast_trimesh_3d(int R, const PhysicsTri3D *tris, i
         }
         std::vector<uint64_t> offs;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks({v0x,v0y,v0z, e1x,e1y,e1z, e2x,e2y,e2z, invS1,invS2, tnx,tny,tnz}, offs, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked({v0x,v0y,v0z, e1x,e1y,e1z, e2x,e2y,e2z, invS1,invS2, tnx,tny,tnz}, offs, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
 
         char SR[32], SR1[32], SRT[32], ST[32];
         snprintf(SR,  sizeof(SR),  "[1, 1, 1, %d]", R);
@@ -362,17 +369,22 @@ ANEKernel *physics_compile_raycast_trimesh_3d(int R, const PhysicsTri3D *tris, i
 }
 
 ANEKernel *physics_compile_trimesh_capsule_world_3d(int N, const PhysicsTri3D *tris, int numTris, float dt, float halfArena, float floorY, float gravity, float kTri, float dTri, float kCol, float colDamp, float airDamp, float floorFric, char *errBuf, size_t errBufSize) {
-    if (N <= 0) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid body count");
+    if (N <= 0 || N > 4096 ||
+        !mil_all_finite({dt, halfArena, floorY, gravity, kTri, dTri, kCol, colDamp, airDamp, floorFric}) ||
+        dt <= 0.0f || halfArena <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid capsule trimesh parameters");
         return NULL;
     }
-    if (numTris > 0 && !tris) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Null triangle array");
+    if (numTris < 0 || numTris > 65536 || (numTris > 0 && !tris)) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid triangle array or count");
         return NULL;
     }
     @autoreleasepool {
-        int T = ((numTris + 31) / 32) * 32;
-        if (T < 32) T = 32;
+        int T = (numTris == 0) ? 32 : mil_align32_bounded(numTris, 65536);
+        if (T == 0) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Triangle count out of range");
+            return NULL;
+        }
         std::vector<float> v0x(T, 0), v0y(T, -500), v0z(T, 0);
         std::vector<float> e1x(T, 0), e1y(T, 0), e1z(T, 0);
         std::vector<float> e2x(T, 0), e2y(T, 0), e2z(T, 0);
@@ -404,7 +416,8 @@ ANEKernel *physics_compile_trimesh_capsule_world_3d(int N, const PhysicsTri3D *t
         }
         std::vector<uint64_t> offs;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks({v0x,v0y,v0z, e1x,e1y,e1z, e2x,e2y,e2z, tnx,tny,tnz, bux,buy,buz, bvx,bvy,bvz}, offs, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked({v0x,v0y,v0z, e1x,e1y,e1z, e2x,e2y,e2z, tnx,tny,tnz, bux,buy,buz, bvx,bvy,bvz}, offs, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
 
         char S1[32], SC[32], SNT[32], SNN[32], ST[32];
         snprintf(S1,  sizeof(S1),  "[1, 1, 1, %d]", N);
@@ -546,8 +559,10 @@ ANEKernel *physics_compile_trimesh_capsule_world_3d(int N, const PhysicsTri3D *t
 }
 
 ANEKernel *physics_compile_spatial_tiled_3d(int K, int B_cnt, float dt, float halfArena, float floorY, float gravity, float kCol, float colDamp, float kWall, float airDamp, float floorFric, char *errBuf, size_t errBufSize) {
-    if (K <= 0 || B_cnt <= 0) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid spatial tile dimensions");
+    if (K <= 0 || B_cnt <= 0 || K > 256 || B_cnt > 4096 ||
+        !mil_all_finite({dt, halfArena, floorY, gravity, kCol, colDamp, kWall, airDamp, floorFric}) ||
+        dt <= 0.0f || halfArena <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid spatial tile parameters");
         return NULL;
     }
     @autoreleasepool {
@@ -642,10 +657,17 @@ ANEKernel *physics_compile_spatial_tiled_3d(int K, int B_cnt, float dt, float ha
 }
 
 ANEKernel *physics_compile_particles_massive_3d(int batchTiles, int gridH, int gridW, int substeps, float dt, float halfArena, float floorY, float gravity, float swirl, float pull, float updraft, float damping, const PhysicsColliderSphere *obstacles, int numObstacles, char *errBuf, size_t errBufSize) {
+    if (batchTiles <= 0 || batchTiles > 64 || gridH <= 0 || gridH > 2048 || gridW <= 0 || gridW > 2048 ||
+        numObstacles < 0 || (numObstacles > 0 && !obstacles) ||
+        !mil_all_finite({dt, halfArena, floorY, gravity, swirl, pull, updraft, damping}) ||
+        dt <= 0.0f || halfArena <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid massive particle parameters");
+        return NULL;
+    }
     @autoreleasepool {
-        int B_cnt = std::max(1, batchTiles);
+        int B_cnt = batchTiles;
         int H = std::max(32, gridH);
-        int W = std::max(32, ((gridW + 31) / 32) * 32);
+        int W = mil_align32_bounded(gridW, 2048);
         int steps = std::max(1, std::min(substeps, 8));
         int M = std::max(0, std::min(numObstacles, 16));
 
@@ -747,12 +769,18 @@ ANEKernel *physics_compile_particles_massive_3d(int batchTiles, int gridH, int g
 }
 
 ANEKernel *physics_compile_joint_constraints_3d(int numBodies, const PhysicsJoint3D *joints, int numJoints, float dt, float halfArena, float floorY, float gravity, float kCol, float colDamp, float kWall, float airDamp, float floorFric, char *errBuf, size_t errBufSize) {
-    if (numJoints > 0 && !joints) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Null joint array");
+    if (numBodies <= 0 || numJoints < 0 || (numJoints > 0 && !joints) ||
+        !mil_all_finite({dt, halfArena, floorY, gravity, kCol, colDamp, kWall, airDamp, floorFric}) ||
+        dt <= 0.0f || halfArena <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid joint constraint parameters");
         return NULL;
     }
     @autoreleasepool {
-        int N = std::max(32, ((numBodies + 31) / 32) * 32);
+        int N = mil_align32_bounded(numBodies, 2048);
+        if (N == 0) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Joint constraint body count out of range");
+            return NULL;
+        }
         std::vector<float> wStiff((size_t)N * N, 0.0f);
         std::vector<float> wRest((size_t)N * N, 0.0f);
         std::vector<float> wDamp((size_t)N * N, 0.0f);
@@ -771,7 +799,8 @@ ANEKernel *physics_compile_joint_constraints_3d(int numBodies, const PhysicsJoin
         std::vector<std::vector<float>> chunks = {wStiff, wRest, wDamp};
         std::vector<uint64_t> offsets;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks(chunks, offsets, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked(chunks, offsets, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/joints.bin", blob, blobBytes};
 
         char S1[40], SC[40], SNN[40];
@@ -872,19 +901,24 @@ ANEKernel *physics_compile_joint_constraints_3d(int numBodies, const PhysicsJoin
 }
 
 static ANEKernel *compile_vehicles_3d_impl(int numVehicles, float dt, float halfArena, float floorY, float gravity, float kSusp, float dSusp, float restLen, float driveForce, float latGrip, float steerRate, float kCol, bool useCmd, char *errBuf, size_t errBufSize) {
+    int N = mil_align32_bounded(numVehicles, 1024);
+    if (N <= 0) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "vehicles_3d requires 1 <= numVehicles <= 1024");
+        return NULL;
+    }
+    if (!mil_all_finite({dt, halfArena, floorY, gravity, kSusp, dSusp, restLen, driveForce, latGrip, steerRate, kCol}) || dt <= 0.0f || halfArena <= 0.0f || restLen <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "vehicles_3d requires finite parameters with dt > 0, halfArena > 0, restLen > 0");
+        return NULL;
+    }
     @autoreleasepool {
-        int N = std::max(32, ((numVehicles + 31) / 32) * 32);
         uint8_t *blob = NULL;
         size_t blobBytes = 0;
         ANEWeightBlob wb = {"@model_path/weights/veh_p0.bin", NULL, 0};
         if (useCmd) {
             std::vector<float> p0Mask(N, 0.0f);
             p0Mask[0] = 1.0f;
-            blob = ane_make_fp16_blob(p0Mask.data(), (size_t)N, &blobBytes);
-            if (!blob) {
-                if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Failed to allocate vehicle mask blob");
-                return NULL;
-            }
+            blob = mil_make_blob_checked(p0Mask.data(), (size_t)N, &blobBytes, errBuf, errBufSize);
+            if (!blob) return NULL;
             wb.data = blob;
             wb.size = blobBytes;
         }
@@ -1075,8 +1109,12 @@ ANEKernel *physics_compile_vehicles_3d(int numVehicles, float dt, float halfAren
 }
 
 ANEKernel *physics_compile_shape_sweeps_3d(int numSlots, char *errBuf, size_t errBufSize) {
+    int N = mil_align32_bounded(numSlots, 1024);
+    if (N <= 0) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "shape_sweeps_3d requires 1 <= numSlots <= 1024");
+        return NULL;
+    }
     @autoreleasepool {
-        int N = std::max(32, ((numSlots + 31) / 32) * 32);
         char S1[40], SC[40], SNN[40];
         snprintf(S1, sizeof(S1), "[1, 1, 1, %d]", N);
         snprintf(SC, sizeof(SC), "[1, %d, 1, 1]", N);
@@ -1153,8 +1191,16 @@ ANEKernel *physics_compile_shape_sweeps_3d(int numSlots, char *errBuf, size_t er
 }
 
 ANEKernel *physics_compile_neural_sdf_world_3d(int numBodies, float dt, float halfArena, float gravity, float kSurf, float dSurf, float kCol, float colDamp, float airDamp, char *errBuf, size_t errBufSize) {
+    int N = mil_align32_bounded(numBodies, 1024);
+    if (N <= 0) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "neural_sdf_world_3d requires 1 <= numBodies <= 1024");
+        return NULL;
+    }
+    if (!mil_all_finite({dt, halfArena, gravity, kSurf, dSurf, kCol, colDamp, airDamp}) || dt <= 0.0f || halfArena <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "neural_sdf_world_3d requires finite parameters with dt > 0 and halfArena > 0");
+        return NULL;
+    }
     @autoreleasepool {
-        int N = std::max(32, ((numBodies + 31) / 32) * 32);
         const int H1 = 32, H2 = 32;
 
         std::vector<float> W1(H1 * 3, 0.0f), B1(H1, 0.0f);
@@ -1191,7 +1237,8 @@ ANEKernel *physics_compile_neural_sdf_world_3d(int numBodies, float dt, float ha
         std::vector<std::vector<float>> chunks = {W1, B1, W2, B2, W3, B3};
         std::vector<uint64_t> offsets;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks(chunks, offsets, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked(chunks, offsets, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/nsdf.bin", blob, blobBytes};
 
         char S1[40], SC[40], SNN[40], S3[40], S4[40], SH1[40], SH2[40];
@@ -1314,8 +1361,16 @@ ANEKernel *physics_compile_neural_sdf_world_3d(int numBodies, float dt, float ha
 
 
 ANEKernel *physics_compile_xpbd_breakable_3d(int numBodies, int xpbdIters, float dt, float halfArena, float floorY, float gravity, float breakStrain, float colStiff, float airDamp, char *errBuf, size_t errBufSize) {
+    int N = mil_align32_bounded(numBodies, 1024);
+    if (N <= 0) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "xpbd_breakable_3d requires 1 <= numBodies <= 1024");
+        return NULL;
+    }
+    if (xpbdIters <= 0 || !mil_all_finite({dt, halfArena, floorY, gravity, breakStrain, colStiff, airDamp}) || dt <= 0.0f || halfArena <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "xpbd_breakable_3d requires xpbdIters > 0 and finite parameters with dt > 0, halfArena > 0");
+        return NULL;
+    }
     @autoreleasepool {
-        int N = std::max(32, ((numBodies + 31) / 32) * 32);
         int iters = std::max(1, std::min(xpbdIters, 8));
         int totalC = 10 + N;
 
@@ -1460,8 +1515,16 @@ ANEKernel *physics_compile_xpbd_breakable_3d(int numBodies, int xpbdIters, float
 }
 
 ANEKernel *physics_compile_ccd_bullets_3d(int numSlots, float dt, float restitution, char *errBuf, size_t errBufSize) {
+    int N = mil_align32_bounded(numSlots, 1024);
+    if (N <= 0) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "ccd_bullets_3d requires 1 <= numSlots <= 1024");
+        return NULL;
+    }
+    if (!mil_all_finite({dt, restitution}) || dt <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "ccd_bullets_3d requires finite parameters with dt > 0");
+        return NULL;
+    }
     @autoreleasepool {
-        int N = std::max(32, ((numSlots + 31) / 32) * 32);
         char S1[40], SC[40], SNN[40];
         snprintf(S1, sizeof(S1), "[1, 1, 1, %d]", N);
         snprintf(SC, sizeof(SC), "[1, %d, 1, 1]", N);
@@ -1559,8 +1622,16 @@ ANEKernel *physics_compile_ccd_bullets_3d(int numSlots, float dt, float restitut
 }
 
 ANEKernel *physics_compile_dynamic_trimesh_3d(int numSlots, float dt, float halfArena, float floorY, float gravity, float kTri, float dTri, float kCol, float colDamp, float airDamp, char *errBuf, size_t errBufSize) {
+    int N = mil_align32_bounded(numSlots, 1024);
+    if (N <= 0) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "dynamic_trimesh_3d requires 1 <= numSlots <= 1024");
+        return NULL;
+    }
+    if (!mil_all_finite({dt, halfArena, floorY, gravity, kTri, dTri, kCol, colDamp, airDamp}) || dt <= 0.0f || halfArena <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "dynamic_trimesh_3d requires finite parameters with dt > 0 and halfArena > 0");
+        return NULL;
+    }
     @autoreleasepool {
-        int N = std::max(32, ((numSlots + 31) / 32) * 32);
         char S1[40], SC[40], SNN[40];
         snprintf(S1, sizeof(S1), "[1, 1, 1, %d]", N);
         snprintf(SC, sizeof(SC), "[1, %d, 1, 1]", N);
@@ -1606,15 +1677,17 @@ ANEKernel *physics_compile_dynamic_trimesh_3d(int numSlots, float dt, float half
         NSString *m2 = B.bin("add", S1, B.bin("maximum", S1, B.un("abs", S1, e2x), B.bin("maximum", S1, B.un("abs", S1, e2y), B.un("abs", S1, e2z))), @"c_eps");
         NSString *q1x = B.bin("real_div", S1, e1x, m1), *q1y = B.bin("real_div", S1, e1y, m1), *q1z = B.bin("real_div", S1, e1z, m1);
         NSString *q2x = B.bin("real_div", S1, e2x, m2), *q2y = B.bin("real_div", S1, e2y, m2), *q2z = B.bin("real_div", S1, e2z, m2);
-        NSString *s1 = B.bin("mul", S1, m1, B.un("sqrt", S1, B.bin("add", S1, B.bin("add", S1, B.bin("add", S1, B.bin("mul", S1, q1x, q1x), B.bin("mul", S1, q1y, q1y)), B.bin("mul", S1, q1z, q1z)), @"c_eps")));
-        NSString *s2 = B.bin("mul", S1, m2, B.un("sqrt", S1, B.bin("add", S1, B.bin("add", S1, B.bin("add", S1, B.bin("mul", S1, q2x, q2x), B.bin("mul", S1, q2y, q2y)), B.bin("mul", S1, q2z, q2z)), @"c_eps")));
+        NSString *s1Raw = B.bin("mul", S1, m1, B.un("sqrt", S1, B.bin("add", S1, B.bin("add", S1, B.bin("add", S1, B.bin("mul", S1, q1x, q1x), B.bin("mul", S1, q1y, q1y)), B.bin("mul", S1, q1z, q1z)), @"c_eps")));
+        NSString *s2Raw = B.bin("mul", S1, m2, B.un("sqrt", S1, B.bin("add", S1, B.bin("add", S1, B.bin("add", S1, B.bin("mul", S1, q2x, q2x), B.bin("mul", S1, q2y, q2y)), B.bin("mul", S1, q2z, q2z)), @"c_eps")));
+        NSString *s1 = B.bin("maximum", S1, s1Raw, @"c_eps");
+        NSString *s2 = B.bin("maximum", S1, s2Raw, @"c_eps");
         NSString *ne1x = B.bin("real_div", S1, e1x, s1), *ne1y = B.bin("real_div", S1, e1y, s1), *ne1z = B.bin("real_div", S1, e1z, s1);
         NSString *ne2x = B.bin("real_div", S1, e2x, s2), *ne2y = B.bin("real_div", S1, e2y, s2), *ne2z = B.bin("real_div", S1, e2z, s2);
         NSString *nd01 = B.bin("add", S1, B.bin("add", S1, B.bin("mul", S1, ne1x, ne2x), B.bin("mul", S1, ne1y, ne2y)), B.bin("mul", S1, ne1z, ne2z));
         NSString *sin2 = B.un("relu", S1, B.bin("sub", S1, @"c_one", B.bin("mul", S1, nd01, nd01)));
         NSString *ndet = B.bin("add", S1, sin2, @"c_eps");
-        NSString *s1Ok = B.clip(S1, B.bin("mul", S1, B.un("relu", S1, B.bin("sub", S1, s1, @"c_eps")), @"c_100"), "z_lo", "o_hi");
-        NSString *s2Ok = B.clip(S1, B.bin("mul", S1, B.un("relu", S1, B.bin("sub", S1, s2, @"c_eps")), @"c_100"), "z_lo", "o_hi");
+        NSString *s1Ok = B.clip(S1, B.bin("mul", S1, B.un("relu", S1, B.bin("sub", S1, s1Raw, @"c_eps")), @"c_100"), "z_lo", "o_hi");
+        NSString *s2Ok = B.clip(S1, B.bin("mul", S1, B.un("relu", S1, B.bin("sub", S1, s2Raw, @"c_eps")), @"c_100"), "z_lo", "o_hi");
         NSString *snOk = B.clip(S1, B.bin("mul", S1, B.un("relu", S1, B.bin("sub", S1, sin2, @"c_eps")), @"c_100"), "z_lo", "o_hi");
         NSString *triAct = B.bin("mul", S1, B.bin("mul", S1, s1Ok, s2Ok), snOk);
 
@@ -1690,8 +1763,12 @@ ANEKernel *physics_compile_dynamic_trimesh_3d(int numSlots, float dt, float half
 }
 
 ANEKernel *physics_compile_rigid_bodies_cmd_3d(int N, float dt, float halfArena, float floorY, float kCol, float colDamp, float kWall, float airDamp, float floorFric, char *errBuf, size_t errBufSize) {
-    if (N <= 0) {
-        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid body count");
+    if (N <= 0 || N > 2048) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "rigid_bodies_cmd_3d requires 1 <= N <= 2048");
+        return NULL;
+    }
+    if (!mil_all_finite({dt, halfArena, floorY, kCol, colDamp, kWall, airDamp, floorFric}) || dt <= 0.0f || halfArena <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "rigid_bodies_cmd_3d requires finite parameters with dt > 0 and halfArena > 0");
         return NULL;
     }
     @autoreleasepool {
@@ -1712,8 +1789,9 @@ ANEKernel *physics_compile_rigid_bodies_cmd_3d(int N, float dt, float halfArena,
         [mil appendString:@"        tensor<int32, [4]> szc = const()[name = string(\"szc\"), val = tensor<int32, [4]>([1, 1, 1, 1])];\n"];
         for (int c = 0; c < 8; c++)
             [mil appendFormat:@"        tensor<int32, [4]> b%d = const()[name = string(\"b%d\"), val = tensor<int32, [4]>([0, %d, 0, 0])];\n", c, c, c];
-        for (int c = 0; c < 16; c++)
-            [mil appendFormat:@"        tensor<int32, [4]> cb%d = const()[name = string(\"cb%d\"), val = tensor<int32, [4]>([0, 0, 0, %d])];\n", c, c, c];
+        const int rbCmdIdx[7] = {0, 2, 3, 4, 5, 7, 8};
+        for (int k = 0; k < 7; k++)
+            [mil appendFormat:@"        tensor<int32, [4]> cb%d = const()[name = string(\"cb%d\"), val = tensor<int32, [4]>([0, 0, 0, %d])];\n", rbCmdIdx[k], rbCmdIdx[k], rbCmdIdx[k]];
 
         auto addC = [&](const char *nm, float v) {
             [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> %s = const()[name = string(\"%s\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[%.6f]]]])];\n", nm, nm, v];

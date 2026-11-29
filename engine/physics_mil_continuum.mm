@@ -1,14 +1,23 @@
 #import "physics_mil_common.h"
 
 ANEKernel *physics_compile_double_fp16_stack_3d(int numBodies, int xpbdIters, float dt, float halfArena, float floorY, float gravity, float airDamp, char *errBuf, size_t errBufSize) {
+    if (numBodies <= 0 || !mil_all_finite({dt, halfArena, floorY, gravity, airDamp}) || dt <= 0.0f || halfArena <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid double-FP16 stack parameters");
+        return NULL;
+    }
     @autoreleasepool {
-        int N = std::max(32, ((numBodies + 31) / 32) * 32);
+        int N = mil_align32_bounded(numBodies, 2048);
+        if (N == 0) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Double-FP16 stack body count out of range");
+            return NULL;
+        }
         int iters = std::max(1, std::min(6, xpbdIters));
 
         std::vector<float> notSelf((size_t)N * N, 1.0f);
         for (int i = 0; i < N; i++) notSelf[(size_t)i * N + i] = 0.0f;
         size_t blobBytes = 0;
-        uint8_t *blob = ane_make_fp16_blob(notSelf.data(), (size_t)N * N, &blobBytes);
+        uint8_t *blob = mil_make_blob_checked(notSelf.data(), (size_t)N * N, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/not_self.bin", blob, blobBytes};
 
         char S1[40], SC[40], SNN[40];
@@ -38,7 +47,7 @@ ANEKernel *physics_compile_double_fp16_stack_3d(int numBodies, int xpbdIters, fl
         addC("c_dt256", safeDt * 256.0f);
         float maxCoord = fmaxf(fabsf(halfArena), fabsf(floorY));
         float carryQ = 1.0f;
-        while (carryQ < 16.0f && maxCoord > 8.0f * carryQ) carryQ *= 2.0f;
+        while (carryQ < 128.0f && maxCoord > 8.0f * carryQ) carryQ *= 2.0f;
         addC("c_s256", 256.0f);
         addC("c_inv256", 0.00390625f);
         addC("c_invq", 1.0f / carryQ);
@@ -188,6 +197,10 @@ ANEKernel *physics_compile_bitonic_broadphase_3d(int numBodies, int windowRadius
         if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "bitonic_broadphase_3d supports 1..256 bodies");
         return NULL;
     }
+    if (!mil_all_finite({dt, halfWorld, floorY, gravity, kCol, colDamp, kWall, airDamp}) || dt <= 0.0f || halfWorld <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "bitonic_broadphase_3d requires finite parameters with dt > 0 and halfWorld > 0");
+        return NULL;
+    }
     @autoreleasepool {
         int N = 64;
         while (N < numBodies && N < 256) N <<= 1;
@@ -209,7 +222,8 @@ ANEKernel *physics_compile_bitonic_broadphase_3d(int numBodies, int windowRadius
             }
         }
         size_t blobBytes = 0;
-        uint8_t *blob = ane_make_fp16_blob(dirMasks.data(), dirMasks.size(), &blobBytes);
+        uint8_t *blob = mil_make_blob_checked(dirMasks.data(), dirMasks.size(), &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/bitonic_bp.bin", blob, blobBytes};
 
         char S1[40], SW2[40], SPAD[40];
@@ -392,24 +406,35 @@ ANEKernel *physics_compile_bitonic_broadphase_3d(int numBodies, int windowRadius
 }
 
 ANEKernel *physics_compile_continuum_25d(int gridSize, int substeps, float dt, float reposeTan, float sandRate, float slurryRate, char *errBuf, size_t errBufSize) {
+    if (gridSize <= 0 || !mil_all_finite({dt, reposeTan, sandRate, slurryRate}) || dt <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid 2.5D continuum parameters");
+        return NULL;
+    }
     @autoreleasepool {
-        int S = std::max(32, ((gridSize + 31) / 32) * 32);
+        int S = mil_align32_bounded(gridSize, 2048);
+        if (S == 0) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "2.5D continuum grid size out of range");
+            return NULL;
+        }
         int steps = std::max(1, std::min(6, substeps));
+        float dtScale = fminf(fmaxf(dt * 120.0f, 0.25f), 4.0f);
 
-        std::vector<float> coordBuf(2 * S * S, 0.0f);
+        size_t plane = (size_t)S * (size_t)S;
+        std::vector<float> coordBuf((size_t)2 * plane, 0.0f);
         for (int y = 0; y < S; y++) {
             float ny = -1.0f + 2.0f * ((float)y + 0.5f) / (float)S;
             for (int x = 0; x < S; x++) {
                 float nx = -1.0f + 2.0f * ((float)x + 0.5f) / (float)S;
-                coordBuf[0 * S * S + y * S + x] = nx;
-                coordBuf[1 * S * S + y * S + x] = ny;
+                coordBuf[(size_t)y * (size_t)S + (size_t)x] = nx;
+                coordBuf[plane + (size_t)y * (size_t)S + (size_t)x] = ny;
             }
         }
-        std::vector<float> zColData(S, 0.0f);
+        std::vector<float> zColData((size_t)S, 0.0f);
         std::vector<std::vector<float>> chunks = {coordBuf, zColData};
         std::vector<uint64_t> offsets;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks(chunks, offsets, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked(chunks, offsets, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/cont25d.bin", blob, blobBytes};
 
         char SS[40], SH[40], SV[40], SCOL[40], SROW[40];
@@ -436,8 +461,9 @@ ANEKernel *physics_compile_continuum_25d(int gridSize, int substeps, float dt, f
         [mil appendString:@"        tensor<int32, [4]> by1 = const()[name = string(\"by1\"), val = tensor<int32, [4]>([0, 0, 1, 0])];\n"];
         for (int c = 0; c < 12; c++)
             [mil appendFormat:@"        tensor<int32, [4]> b%d = const()[name = string(\"b%d\"), val = tensor<int32, [4]>([0, %d, 0, 0])];\n", c, c, c];
-        for (int c = 0; c < 16; c++)
-            [mil appendFormat:@"        tensor<int32, [4]> cb%d = const()[name = string(\"cb%d\"), val = tensor<int32, [4]>([0, 0, 0, %d])];\n", c, c, c];
+        const int contCmdIdx[5] = {2, 4, 5, 6, 9};
+        for (int k = 0; k < 5; k++)
+            [mil appendFormat:@"        tensor<int32, [4]> cb%d = const()[name = string(\"cb%d\"), val = tensor<int32, [4]>([0, 0, 0, %d])];\n", contCmdIdx[k], contCmdIdx[k], contCmdIdx[k]];
 
         [mil appendFormat:@"        tensor<fp16, [1, 2, %d, %d]> gxy = const()[name = string(\"gxy\"), val = tensor<fp16, [1, 2, %d, %d]>(BLOBFILE(path = string(\"@model_path/weights/cont25d.bin\"), offset = uint64(%llu)))];\n",
          S, S, S, S, (unsigned long long)offsets[0]];
@@ -450,8 +476,8 @@ ANEKernel *physics_compile_continuum_25d(int gridSize, int substeps, float dt, f
             [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> %s = const()[name = string(\"%s\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[%.6f]]]])];\n", nm, nm, v];
         };
         addC("c_rep", fmaxf(reposeTan, 0.0f));
-        addC("c_srate", fmaxf(sandRate, 0.0f));
-        addC("c_lrate", fmaxf(slurryRate, 0.0f));
+        addC("c_srate", fmaxf(sandRate, 0.0f) * dtScale);
+        addC("c_lrate", fmaxf(slurryRate, 0.0f) * dtScale);
         addC("c_wetk", 0.65f);
         addC("c_half", 0.5f);
         addC("c_q24", 0.24f);
@@ -599,8 +625,16 @@ ANEKernel *physics_compile_continuum_25d(int gridSize, int substeps, float dt, f
 }
 
 ANEKernel *physics_compile_material_fracture_3d(int numBodies, int xpbdIters, float dt, float halfArena, float floorY, float gravity, float airDamp, char *errBuf, size_t errBufSize) {
+    if (numBodies <= 0 || !mil_all_finite({dt, halfArena, floorY, gravity, airDamp}) || dt <= 0.0f || halfArena <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid material fracture parameters");
+        return NULL;
+    }
     @autoreleasepool {
-        int N = std::max(32, ((numBodies + 31) / 32) * 32);
+        int N = mil_align32_bounded(numBodies, 1024);
+        if (N == 0) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Material fracture body count out of range");
+            return NULL;
+        }
         int iters = std::max(1, std::min(4, xpbdIters));
         int totalC = 12 + 3 * N;
 
@@ -750,13 +784,22 @@ ANEKernel *physics_compile_material_fracture_3d(int numBodies, int xpbdIters, fl
 }
 
 ANEKernel *physics_compile_peridynamic_shell_25d(int gridSize, int substeps, float c2, float damping, float breakThresh, char *errBuf, size_t errBufSize) {
+    if (gridSize <= 0 || !mil_all_finite({c2, damping, breakThresh})) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid peridynamic shell parameters");
+        return NULL;
+    }
     @autoreleasepool {
-        int S = std::max(32, ((gridSize + 31) / 32) * 32);
+        int S = mil_align32_bounded(gridSize, 2048);
+        if (S == 0) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Peridynamic shell grid size out of range");
+            return NULL;
+        }
         int steps = std::max(1, std::min(8, substeps));
 
         std::vector<float> zCol(S, 0.0f);
         size_t blobBytes = 0;
-        uint8_t *blob = ane_make_fp16_blob(zCol.data(), (size_t)S, &blobBytes);
+        uint8_t *blob = mil_make_blob_checked(zCol.data(), (size_t)S, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/peri_z.bin", blob, blobBytes};
 
         char SS[40], SH[40], SV[40], SCOL[40], SROW[40];
@@ -867,27 +910,37 @@ ANEKernel *physics_compile_peridynamic_shell_25d(int gridSize, int substeps, flo
 }
 
 ANEKernel *physics_compile_volumetric_fog_3d(int gridXY, int gridZ, float tau, float buoyancy, float fogDecay, char *errBuf, size_t errBufSize) {
+    if (gridXY <= 0 || gridZ <= 0 || !mil_all_finite({tau, buoyancy, fogDecay})) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid 3D volumetric fog parameters");
+        return NULL;
+    }
     @autoreleasepool {
-        int S = std::max(32, ((gridXY + 31) / 32) * 32);
+        int S = mil_align32_bounded(gridXY, 2048);
+        if (S == 0) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "3D volumetric fog grid size out of range");
+            return NULL;
+        }
         int Z = std::max(4, std::min(16, gridZ));
         int totalC = 18 * Z + 4;
 
-        std::vector<float> gxyz(3 * Z * S * S, 0.0f);
+        size_t plane = (size_t)S * (size_t)S;
+        std::vector<float> gxyz((size_t)3 * (size_t)Z * plane, 0.0f);
         for (int z = 0; z < Z; z++) {
             float nz = -1.0f + 2.0f * ((float)z + 0.5f) / (float)Z;
             for (int y = 0; y < S; y++) {
                 float ny = -1.0f + 2.0f * ((float)y + 0.5f) / (float)S;
                 for (int x = 0; x < S; x++) {
                     float nx = -1.0f + 2.0f * ((float)x + 0.5f) / (float)S;
-                    gxyz[(0 * Z + z) * S * S + y * S + x] = nx;
-                    gxyz[(1 * Z + z) * S * S + y * S + x] = ny;
-                    gxyz[(2 * Z + z) * S * S + y * S + x] = nz;
+                    size_t cell = (size_t)y * (size_t)S + (size_t)x;
+                    gxyz[(size_t)z * plane + cell] = nx;
+                    gxyz[(size_t)(Z + z) * plane + cell] = ny;
+                    gxyz[(size_t)(2 * Z + z) * plane + cell] = nz;
                 }
             }
         }
-        std::vector<float> zSlice(S * S, 0.0f);
-        std::vector<float> zCol(Z * S, 0.0f);
-        std::vector<float> zRow(Z * S, 0.0f);
+        std::vector<float> zSlice(plane, 0.0f);
+        std::vector<float> zCol((size_t)Z * (size_t)S, 0.0f);
+        std::vector<float> zRow((size_t)Z * (size_t)S, 0.0f);
         std::vector<float> sobelW(2 * 9, 0.0f);
         const float sxk[9] = {-1,0,1,-2,0,2,-1,0,1};
         const float syk[9] = {-1,-2,-1,0,0,0,1,2,1};
@@ -897,7 +950,8 @@ ANEKernel *physics_compile_volumetric_fog_3d(int gridXY, int gridZ, float tau, f
         std::vector<std::vector<float>> chunks = {gxyz, zSlice, zCol, zRow, sobelW, zBias};
         std::vector<uint64_t> offsets;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks(chunks, offsets, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked(chunks, offsets, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/fog3d.bin", blob, blobBytes};
 
         char SZ[40], SZH[40], SZV[40], SZZ[40], S11[40], S21[40];
@@ -955,7 +1009,7 @@ ANEKernel *physics_compile_volumetric_fog_3d(int gridXY, int gridZ, float tau, f
         addC("c_w0", 2.0f / 9.0f); addC("c_w1", 1.0f / 9.0f); addC("c_w2", 1.0f / 72.0f);
         addC("c_3", 3.0f); addC("c_45", 4.5f); addC("c_15", 1.5f);
         addC("c_buoy", buoyancy); addC("c_fdec", fogDecay); addC("c_tdec", 0.985f);
-        addC("c_adv", 0.35f); addC("c_one", 1.0f); addC("c_zero", 0.0f); addC("c_eps", 0.002f);
+        addC("c_adv", 0.35f); addC("c_one", 1.0f); addC("c_zero", 0.0f);
         addC("c_invZ", 1.0f / (float)Z);
         [mil appendString:@"        fp16 u_lo = const()[name = string(\"u_lo\"), val = fp16(-0.28)];\n"];
         [mil appendString:@"        fp16 u_hi = const()[name = string(\"u_hi\"), val = fp16(0.28)];\n"];
@@ -1117,15 +1171,23 @@ ANEKernel *physics_compile_volumetric_fog_3d(int gridXY, int gridZ, float tau, f
 }
 
 ANEKernel *physics_compile_shockwave_euler_3d(int gridXY, int gridZ, int substeps, float cfl, float gammaGas, char *errBuf, size_t errBufSize) {
+    if (gridXY <= 0 || gridZ <= 0 || !mil_all_finite({cfl, gammaGas}) || cfl <= 0.0f) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid 3D Euler shockwave parameters");
+        return NULL;
+    }
     @autoreleasepool {
-        int S = std::max(32, ((gridXY + 31) / 32) * 32);
+        int S = mil_align32_bounded(gridXY, 2048);
+        if (S == 0) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "3D Euler shockwave grid size out of range");
+            return NULL;
+        }
         int Z = std::max(4, std::min(16, gridZ));
         int steps = std::max(1, std::min(6, substeps));
         int totalC = 6 * Z + 4;
 
-        std::vector<float> zSlice(S * S, 0.0f);
-        std::vector<float> zCol(Z * S, 0.0f);
-        std::vector<float> zRow(Z * S, 0.0f);
+        std::vector<float> zSlice((size_t)S * (size_t)S, 0.0f);
+        std::vector<float> zCol((size_t)Z * (size_t)S, 0.0f);
+        std::vector<float> zRow((size_t)Z * (size_t)S, 0.0f);
         std::vector<float> sobelW(2 * 9, 0.0f);
         const float sxk[9] = {-1,0,1,-2,0,2,-1,0,1};
         const float syk[9] = {-1,-2,-1,0,0,0,1,2,1};
@@ -1135,7 +1197,8 @@ ANEKernel *physics_compile_shockwave_euler_3d(int gridXY, int gridZ, int substep
         std::vector<std::vector<float>> chunks = {zSlice, zCol, zRow, sobelW, zBias};
         std::vector<uint64_t> offsets;
         size_t blobBytes = 0;
-        uint8_t *blob = pack_multi_fp16_chunks(chunks, offsets, &blobBytes);
+        uint8_t *blob = mil_pack_chunks_checked(chunks, offsets, &blobBytes, errBuf, errBufSize);
+        if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/euler3d.bin", blob, blobBytes};
 
         char SZ[40], SZH[40], SZV[40], SZZ[40], S11[40], S21[40];
@@ -1193,6 +1256,8 @@ ANEKernel *physics_compile_shockwave_euler_3d(int gridXY, int gridZ, int substep
         addC("c_invZ", 1.0f / (float)Z);
         [mil appendString:@"        fp16 p_lo = const()[name = string(\"p_lo\"), val = fp16(-6.0)];\n"];
         [mil appendString:@"        fp16 p_hi = const()[name = string(\"p_hi\"), val = fp16(18.0)];\n"];
+        [mil appendString:@"        fp16 m_lo = const()[name = string(\"m_lo\"), val = fp16(-18.0)];\n"];
+        [mil appendString:@"        fp16 m_hi = const()[name = string(\"m_hi\"), val = fp16(18.0)];\n"];
 
         [mil appendFormat:@"        tensor<fp16, %s> dp0 = slice_by_size(begin = bq0, size = szZ, x = s_in)[name = string(\"sdp\")];\n", SZ];
         [mil appendFormat:@"        tensor<fp16, %s> mx0 = slice_by_size(begin = bq1, size = szZ, x = s_in)[name = string(\"smx\")];\n", SZ];
@@ -1261,9 +1326,9 @@ ANEKernel *physics_compile_shockwave_euler_3d(int gridXY, int gridZ, int substep
             NSString *dpy = B.bin("sub", SZ, pYp, pYm);
             NSString *dpz = B.bin("sub", SZ, pZp, pZm);
 
-            mx = B.clip(SZ, B.bin("mul", SZ, B.bin("mul", SZ, B.bin("sub", SZ, mx, B.bin("mul", SZ, dpx, @"c_hcfl")), @"c_dmp"), openM), "p_lo", "p_hi");
-            my = B.clip(SZ, B.bin("mul", SZ, B.bin("mul", SZ, B.bin("sub", SZ, my, B.bin("mul", SZ, dpy, @"c_hcfl")), @"c_dmp"), openM), "p_lo", "p_hi");
-            mz = B.clip(SZ, B.bin("mul", SZ, B.bin("mul", SZ, B.bin("sub", SZ, mz, B.bin("mul", SZ, dpz, @"c_hcfl")), @"c_dmp"), openM), "p_lo", "p_hi");
+            mx = B.clip(SZ, B.bin("mul", SZ, B.bin("mul", SZ, B.bin("sub", SZ, mx, B.bin("mul", SZ, dpx, @"c_hcfl")), @"c_dmp"), openM), "m_lo", "m_hi");
+            my = B.clip(SZ, B.bin("mul", SZ, B.bin("mul", SZ, B.bin("sub", SZ, my, B.bin("mul", SZ, dpy, @"c_hcfl")), @"c_dmp"), openM), "m_lo", "m_hi");
+            mz = B.clip(SZ, B.bin("mul", SZ, B.bin("mul", SZ, B.bin("sub", SZ, mz, B.bin("mul", SZ, dpz, @"c_hcfl")), @"c_dmp"), openM), "m_lo", "m_hi");
 
             NSString *divM = B.bin("add", SZ, B.bin("add", SZ, B.bin("sub", SZ, shX(mx, -1), shX(mx, +1)), B.bin("sub", SZ, shY(my, -1), shY(my, +1))), B.bin("sub", SZ, shZ(mz, -1), shZ(mz, +1)));
             NSString *pNext = B.bin("sub", SZ, dp, B.bin("mul", SZ, divM, @"c_hcfl"));

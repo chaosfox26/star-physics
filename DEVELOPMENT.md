@@ -161,7 +161,7 @@ All explanatory code comments from the `ANEPhysics` codebase have been relocated
 ### `physics_compile_softbody_3d`
 
 - 10. 3D VOLUMETRIC SOFT-BODY / JELLY LATTICE ON ANE!
-  Tensor: [1, 48, 8, 8] FP16 -> 8x8x8 = 512 3D nodes:
+  Tensor: [1, 48, 8, 32] FP16 -> 8x8x32 = 2,048 3D nodes:
   ch 0..7 = dx(z), ch 8..15 = dy(z), ch 16..23 = dz(z),
   ch 24..31 = vx(z), ch 32..39 = vy(z), ch 40..47 = vz(z)
   Single 24-ch 3x3 conv computes FULL 26-neighbor 3D volumetric springs + floor squash/bounce + gravity!
@@ -1042,3 +1042,24 @@ Two additional full Code Tester + Clean Code passes hardened the engine, all 44 
 - Private `AppleNeuralEngine.framework` bindings are not eligible for Mac App Store distribution and can require updating `g_privateANEBackend` in `engine/ane_direct.mm` on future major macOS versions.
 - Note on explicit Direct-ANE sync fallback (`hwFencesSupported == false`): unlike non-blocking FW-to-FW fences, the fallback blocks the calling thread in `wait_shared_event_cpu(..., 2000)` before stepping on ANE, so callers relying on `gpu_done_ev` must commit prior-frame GPU work before invoking `sp_bus_step_lanes_async_metal` / `sp_step_async_*` (matching all Star Physics callers).
 - Live hardware verification executes on `h18g` (2 ANEs, 32 cores); single-ANE (`num_anes == 1`), 4+-ANE (`num_anes >= 4`), legacy-chip (`< h16`), `dlopen`-failure, and failed-fence-fallback hardware paths are verified via deterministic unit checks (`ane_check_generation_floor`, `ane_probe_selectors`, N-lane bus folding) and static inspection rather than physical legacy/1-ANE/4-ANE machines.
+
+## Quality Pass 1 & API/Code Mapping (`CODE_MAP.md`)
+
+- **API & Code Map (`CODE_MAP.md`):** Added a full symbol-by-symbol index at `CODE_MAP.md` covering every file, all 87 public C11 `sp_*` symbols in `include/star_physics.h`, internal `ANEBackendOps` and runtime primitives in `engine/ane_direct.h/.mm`, shared helpers in `engine/physics_mil_common.h`, all 44 MIL 1.3 physics compilers (with exact tensor shapes and safety invariants), all 17 showcase modes and 28 Metal display shaders, and all 16 `Makefile` verification targets.
+- **MIL Compiler Numerics & Bounds Hardening (`engine/physics_mil_common.h`, `engine/physics_mil_*.mm`):**
+  - Added `mil_align32_bounded`, `mil_all_finite`, `mil_pack_chunks_checked`, and `mil_make_blob_checked` in `engine/physics_mil_common.h`; eliminated every unchecked weight-blob allocation across all 5 MIL compiler files.
+  - `physics_compile_nbody_gravity_3d`: clipped `inv3 <= 4096.0` and `w <= 16000.0` so close high-mass pairs never generate FP16 `Inf * 0 = NaN` on zero-delta axes.
+  - `physics_compile_ragdoll_swarm_3d`: applied `invmPos` / `isDyn` mask to forces, gravity, and velocity (so `invm == 0` pinned joints stay stationary) and widened matrix indexing to `(size_t)i * N + j`.
+  - `physics_compile_shockwave_euler_3d`: replaced asymmetric `p_lo = -6.0` momentum clipping with symmetric `m_lo = -18.0, m_hi = 18.0` for `mx/my/mz`.
+  - `physics_compile_koopman_phnn_coupler`: multiplied `c_half` before `ks`/`ims`/`kf`/`imf` so `H_tot` stays finite in FP16 up to `qs = 64, ks = 16`.
+  - `physics_compile_continuum_25d`: validated `dt > 0` and applied `dtScale = clamp(dt * 120.0f, 0.25f, 4.0f)` to `c_srate` / `c_lrate` (preserving exact `1.0x` calibration at `1/120 s` while honoring caller `dt`).
+  - `physics_compile_dynamic_trimesh_3d`: guarded `s1/s2 = maximum(sRaw, c_eps)` (`>= 0.001`) so degenerate edges never hit FP16 subnormal FTZ `0/0 = NaN`.
+  - `physics_compile_double_fp16_stack_3d`: bounded `carryQ < 128.0f` for large coordinates.
+  - `physics_compile_wet_cloth_3d` *(intentional calibration note)*: `massMul` intentionally applies a stylized wet-weight sag boost (`3.14x` transient sag over 80 steps, gated by `verify_wet_hair_audio.mm`).
+  - Stripped dead MIL constants (`c_one` in `raycast_batch_3d`, unused `cb*` declarations in `rigid_bodies_cmd_3d` and `continuum_25d`, unused `c_eps` in `volumetric_fog_3d`).
+- **Runtime, SDK, Showcase App & Shader Hardening:**
+  - `engine/ane_direct.mm`: `ane_write_cmd_f32` now locks `nextIdx` before updating `cmdRingIdx` / `syncReqDirty`.
+  - `engine/star_physics.mm`: `validate_bus_lane_batch` now rejects aliased `io_seq` across distinct `signal_event` handles and cumulative per-`io_seq` `UINT64_MAX` overflow; `sp_tiled_create` / `sp_particle_stream_create` validate FP16 parameter finiteness/bounds; added `static_assert` layout parity checks for `SPTriangle3D`, `SPColliderSphere`, and `SPJoint3D`.
+  - `app/ANEPhysicsApp.mm`: switched `shutdownEngines` zero-copy cleanup to `__block ZeroCopyPair z0, z1` cleared before `ane_destroy_kernel`; guarded all 28 `ane_lock_state_fp16` call sites against `NULL`; added `_blastFloorDirty` so switching through intermediate modes still clears `_blastK`; clamped `vz` in `MODE_CLOTH_3D` drag; cleared WASD key state on mode switch and `resignFirstResponder`.
+  - `app/ANEPhysicsShaders.h`: guarded `sampleANE` boundary (`max(0.0, float(S - 1) - 0.001)`) and `clothVS` perspective denominator (`max(0.25, 2.4 - P.z * 0.55)`).
+  - `Makefile`: added `CC = clang`, `rm -f build/libstarphysics.a` before `ar rcs`, and `$(CC)` in `verify-sdk`.
