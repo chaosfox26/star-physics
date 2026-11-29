@@ -313,13 +313,9 @@ ANEKernel *physics_compile_raycast_trimesh_3d(int R, const PhysicsTri3D *tris, i
         NSString *hy = B.bin("sub", SRT, B.bin("mul", SRT, dzC, @"e2x"), B.bin("mul", SRT, dxC, @"e2z"));
         NSString *hz = B.bin("sub", SRT, B.bin("mul", SRT, dxC, @"e2y"), B.bin("mul", SRT, dyC, @"e2x"));
         NSString *a = B.bin("add", SRT, B.bin("add", SRT, B.bin("mul", SRT, @"e1x", hx), B.bin("mul", SRT, @"e1y", hy)), B.bin("mul", SRT, @"e1z", hz));
-        NSString *aOk = B.fresh("aok");
-        [mil appendFormat:@"        tensor<bool, %s> %@ = greater(x = %@, y = c_002)[name = string(\"%@\")];\n", SRT, aOk, B.un("abs", SRT, a), aOk];
-        NSString *aSafe = B.fresh("asf");
-        [mil appendFormat:@"        tensor<fp16, %s> %@ = select(a = %@, b = c_one, cond = %@)[name = string(\"%@\")];\n", SRT, aSafe, a, aOk, aSafe];
-        NSString *invARaw = B.bin("real_div", SRT, @"c_one", aSafe);
-        NSString *invA = B.fresh("inva");
-        [mil appendFormat:@"        tensor<fp16, %s> %@ = select(a = %@, b = c_zero, cond = %@)[name = string(\"%@\")];\n", SRT, invA, invARaw, aOk, invA];
+        NSString *aOk = B.cmp("greater", SRT, B.un("abs", SRT, a), @"c_002");
+        NSString *aSafe = B.sel(SRT, a, @"c_one", aOk);
+        NSString *invA = B.sel(SRT, B.bin("real_div", SRT, @"c_one", aSafe), @"c_zero", aOk);
 
         NSString *sx = B.bin("sub", SRT, oxC, @"v0x"), *sy = B.bin("sub", SRT, oyC, @"v0y"), *sz = B.bin("sub", SRT, ozC, @"v0z");
         NSString *u = B.bin("mul", SRT, B.bin("mul", SRT, B.bin("add", SRT, B.bin("add", SRT, B.bin("mul", SRT, sx, hx), B.bin("mul", SRT, sy, hy)), B.bin("mul", SRT, sz, hz)), invA), @"invS1");
@@ -337,10 +333,7 @@ ANEKernel *physics_compile_raycast_trimesh_3d(int R, const PhysicsTri3D *tris, i
         NSString *ga = B.clip(SRT, B.bin("mul", SRT, B.un("relu", SRT, B.bin("sub", SRT, B.un("abs", SRT, a), @"c_002")), @"c_500"), "z_lo", "o_hi");
         NSString *hit = B.bin("mul", SRT, B.bin("mul", SRT, B.bin("mul", SRT, gu, gv), B.bin("mul", SRT, guv, gt)), ga);
 
-        NSString *hitB = B.fresh("hb");
-        [mil appendFormat:@"        tensor<bool, %s> %@ = greater(x = %@, y = c_half)[name = string(\"%@\")];\n", SRT, hitB, hit, hitB];
-        NSString *tcand = B.fresh("tc");
-        [mil appendFormat:@"        tensor<fp16, %s> %@ = select(a = %@, b = c_miss, cond = %@)[name = string(\"%@\")];\n", SRT, tcand, t, hitB, tcand];
+        NSString *tcand = B.sel(SRT, t, @"c_miss", B.cmp("greater", SRT, hit, @"c_half"));
         NSString *tminC = B.rmin(SR1, tcand, "redT");
         NSString *closestT = B.rsh(SR, tminC, "shW");
         NSString *rayHit = B.rsh(SR, B.rmax(SR1, hit, "redT"), "shW");
@@ -1448,12 +1441,8 @@ ANEKernel *physics_compile_ccd_bullets_3d(int numSlots, float dt, float restitut
         NSString *dz = B.bin("mul", S1, @"vz", @"c_dt");
 
         auto safeInv = [&](NSString *v) -> NSString * {
-            NSString *ge0 = B.fresh("ge");
-            [mil appendFormat:@"        tensor<bool, %s> %@ = greater_equal(x = %@, y = c_zero)[name = string(\"%@\")];\n", S1, ge0, v, ge0];
-            NSString *sgn = B.fresh("sg");
-            [mil appendFormat:@"        tensor<fp16, %s> %@ = select(a = c_one, b = c_neg1, cond = %@)[name = string(\"%@\")];\n", S1, sgn, ge0, sgn];
-            NSString *den = B.bin("add", S1, v, B.bin("mul", S1, sgn, @"c_tiny"));
-            return B.bin("real_div", S1, @"c_one", den);
+            NSString *sgn = B.sel(S1, @"c_one", @"c_neg1", B.cmp("greater_equal", S1, v, @"c_zero"));
+            return B.bin("real_div", S1, @"c_one", B.bin("add", S1, v, B.bin("mul", S1, sgn, @"c_tiny")));
         };
         NSString *invDxC = B.rsh(SC, safeInv(dx), "shC");
         NSString *invDyC = B.rsh(SC, safeInv(dy), "shC");
@@ -1483,10 +1472,7 @@ ANEKernel *physics_compile_ccd_bullets_3d(int numSlots, float dt, float restitut
         NSString *wAct    = B.clip(S1,  B.bin("mul", S1,  B.un("relu", S1, @"hx"), @"c_100"), "z_lo", "o_hi");
         NSString *isHit   = B.bin("mul", SNN, B.bin("mul", SNN, okOrder, okLe1), B.bin("mul", SNN, okGt0, wAct));
 
-        NSString *hitB = B.fresh("hb");
-        [mil appendFormat:@"        tensor<bool, %s> %@ = greater(x = %@, y = c_half)[name = string(\"%@\")];\n", SNN, hitB, isHit, hitB];
-        NSString *tCand = B.fresh("tc");
-        [mil appendFormat:@"        tensor<fp16, %s> %@ = select(a = %@, b = c_two, cond = %@)[name = string(\"%@\")];\n", SNN, tCand, tEnt0, hitB, tCand];
+        NSString *tCand = B.sel(SNN, tEnt0, @"c_two", B.cmp("greater", SNN, isHit, @"c_half"));
         NSString *minT_C = @"ccd_minT";
         [mil appendFormat:@"        tensor<fp16, %s> %@ = reduce_min(axes = redAx, keep_dims = tru, x = %@)[name = string(\"%@\")];\n", SC, minT_C, tCand, minT_C];
         NSString *toi = B.rsh(S1, minT_C, "shW");

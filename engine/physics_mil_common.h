@@ -86,4 +86,14 @@ struct MilSSA {
         [s appendFormat:@"        tensor<fp16, %s> %@ = reshape(shape = %s, x = %@)[name = string(\"%@\")];\n", shp, v, shConst, a, v];
         return v;
     }
+    NSString *cmp(const char *op, const char *shp, NSString *a, NSString *b) {
+        NSString *v = fresh("cm");
+        [s appendFormat:@"        tensor<bool, %s> %@ = %s(x = %@, y = %@)[name = string(\"%@\")];\n", shp, v, op, a, b, v];
+        return v;
+    }
+    NSString *sel(const char *shp, NSString *tVal, NSString *fVal, NSString *cond) {
+        NSString *v = fresh("sl");
+        [s appendFormat:@"        tensor<fp16, %s> %@ = select(a = %@, b = %@, cond = %@)[name = string(\"%@\")];\n", shp, v, tVal, fVal, cond, v];
+        return v;
+    }
 };

@@ -765,18 +765,44 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     ane_unlock_state_fp16(_obbK, false);
 }
 
-- (void)fireOBBCubeAt:(NSPoint)pt {
-    [self flushAsyncLanesForEdit];
+- (float)effectiveCameraDistance {
+    if (_mode == MODE_TILED_4096) return fmaxf(_camDist, 18.5f);
+    if (_mode == MODE_CITY_1024) return _camDist;
+    return fminf(_camDist, 12.0f);
+}
+
+- (void)computeCameraRayFromPoint:(NSPoint)pt outOrigin:(simd_float3 *)outOrigin outDir:(simd_float3 *)outDir outDist:(float *)outDist {
     NSRect b = self.bounds;
-    float ndcX = (float)(pt.x / b.size.width) * 2.0f - 1.0f, ndcY = (float)(pt.y / b.size.height) * 2.0f - 1.0f;
-    float aspect = (float)(b.size.width / fmax(1.0, b.size.height));
-    float dist = fminf(_camDist, 12.0f);
-    simd_float3 camPos = {dist*cosf(_camPitch)*sinf(_camYaw), dist*sinf(_camPitch)-0.35f, dist*cosf(_camPitch)*cosf(_camYaw)};
+    float w = (float)fmax(1.0, b.size.width), h = (float)fmax(1.0, b.size.height);
+    float ndcX = (float)pt.x / w * 2.0f - 1.0f;
+    float ndcY = (float)pt.y / h * 2.0f - 1.0f;
+    float aspect = w / h;
+    float dist = [self effectiveCameraDistance];
+    simd_float3 camPos = {dist * cosf(_camPitch) * sinf(_camYaw), dist * sinf(_camPitch) - 0.35f, dist * cosf(_camPitch) * cosf(_camYaw)};
     simd_float3 fwd = simd_normalize(simd_make_float3(0, -0.55f, 0) - camPos);
     simd_float3 right = simd_normalize(simd_cross(fwd, simd_make_float3(0, 1, 0)));
     simd_float3 up = simd_cross(right, fwd);
-    float tanHalf = tanf(48.0f * (3.14159f/180.0f) * 0.5f);
+    float tanHalf = tanf(48.0f * (3.14159f / 180.0f) * 0.5f);
     simd_float3 rayD = simd_normalize(fwd + right * (ndcX * aspect * tanHalf) + up * (ndcY * tanHalf));
+    if (outOrigin) *outOrigin = camPos;
+    if (outDir) *outDir = rayD;
+    if (outDist) *outDist = dist;
+}
+
+- (void)encodeFloor3DPass:(id<MTLRenderCommandEncoder>)enc uniforms:(const Scene3DUniforms *)su bodyBuf:(id<MTLBuffer>)bodyBuf {
+    [enc setRenderPipelineState:_psoFloor3D];
+    [enc setVertexBytes:su length:sizeof(Scene3DUniforms) atIndex:0];
+    [enc setFragmentBuffer:bodyBuf offset:0 atIndex:0];
+    [enc setFragmentBuffer:_zcBlast.current(_blastK) offset:0 atIndex:1];
+    [enc setFragmentBytes:su length:sizeof(Scene3DUniforms) atIndex:2];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+}
+
+- (void)fireOBBCubeAt:(NSPoint)pt {
+    [self flushAsyncLanesForEdit];
+    simd_float3 camPos = {}, rayD = {};
+    float dist = 0.0f;
+    [self computeCameraRayFromPoint:pt outOrigin:&camPos outDir:&rayD outDist:&dist];
     simd_float3 sp = camPos + rayD * fmaxf(1.6f, dist - 4.5f);
     sp.x = clampf(sp.x, -4.6f, 4.6f); sp.y = clampf(sp.y, -1.8f, 3.8f); sp.z = clampf(sp.z, -4.6f, 4.6f);
 
@@ -1137,17 +1163,10 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 
 - (void)fireCityCannonballAt:(NSPoint)pt {
     [self flushAsyncLanesForEdit];
-    NSRect b = self.bounds;
-    float ndcX = (float)(pt.x / b.size.width) * 2.0f - 1.0f;
-    float ndcY = (float)(pt.y / b.size.height) * 2.0f - 1.0f;
-    float aspect = (float)(b.size.width / fmax(1.0, b.size.height));
-    simd_float3 camPos = {_camDist*cosf(_camPitch)*sinf(_camYaw), _camDist*sinf(_camPitch)-0.4f, _camDist*cosf(_camPitch)*cosf(_camYaw)};
-    simd_float3 fwd = simd_normalize(simd_make_float3(0, -0.6f, 0) - camPos);
-    simd_float3 right = simd_normalize(simd_cross(fwd, simd_make_float3(0, 1, 0)));
-    simd_float3 up = simd_cross(right, fwd);
-    float tanHalf = tanf(48.0f * (3.14159f / 180.0f) * 0.5f);
-    simd_float3 rayDir = simd_normalize(fwd + right * (ndcX * aspect * tanHalf) + up * (ndcY * tanHalf));
-    simd_float3 spawn = camPos + rayDir * fmaxf(1.8f, _camDist - 5.2f);
+    simd_float3 camPos = {}, rayDir = {};
+    float dist = 0.0f;
+    [self computeCameraRayFromPoint:pt outOrigin:&camPos outDir:&rayDir outDist:&dist];
+    simd_float3 spawn = camPos + rayDir * fmaxf(1.8f, dist - 5.2f);
     spawn.x = clampf(spawn.x, -4.9f, 4.9f); spawn.y = clampf(spawn.y, -1.8f, 4.4f); spawn.z = clampf(spawn.z, -4.9f, 4.9f);
 
     ANEKernel *rk = _cityK;
@@ -1530,38 +1549,8 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     _screenShake = 0.014f;
 }
 
-- (void)stepAndPresent {
-    uint64_t now = mach_absolute_time();
-    double frameMs = (double)(now - _lastFrameTime) * _tb.numer / _tb.denom / 1e6;
-    _lastFrameTime = now;
-    if (frameMs > 1.0 && frameMs < 200.0) _smoothedFps = _smoothedFps * 0.90 + (1000.0 / frameMs) * 0.10;
-    float timeSec = (float)((double)(now - _startTime) * _tb.numer / _tb.denom / 1e9);
-    if (_screenShake > 0.0004f) _screenShake *= 0.86f; else _screenShake = 0.0f;
-
-    if (![self isModeLoaded:_mode]) {
-        @autoreleasepool {
-            id<CAMetalDrawable> drawable = [_metalLayer nextDrawable];
-            if (drawable) {
-                MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-                rp.colorAttachments[0].texture = drawable.texture;
-                rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-                rp.colorAttachments[0].clearColor = MTLClearColorMake(0.032, 0.042, 0.072, 1.0);
-                id<MTLCommandBuffer> cb = [_cmdQ commandBuffer];
-                id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-                [enc endEncoding];
-                [cb presentDrawable:drawable];
-                [cb commit];
-            }
-        }
-        [CATransaction begin]; [CATransaction setDisableActions:YES];
-        _overlayTop.string = @"COMPILING SOLVER DIRECTLY ONTO APPLE NEURAL ENGINE SILICON (NON-BLOCKING BACKGROUND THREAD)...";
-        [CATransaction commit];
-        _frameCounter++;
-        return;
-    }
-
-    if (!_paused && _mode == MODE_FLUID_NS && (_frameCounter % 3 == 0)) {
+- (void)dispatchPhysicsFrame:(float)timeSec {
+    if (_mode == MODE_FLUID_NS && (_frameCounter % 3 == 0)) {
         [self flushAsyncLanesForEdit];
         __fp16 *fp = ane_lock_state_fp16(_fluidK, false);
         float ph = timeSec * 1.8f;
@@ -1576,217 +1565,216 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
         ane_unlock_state_fp16(_fluidK, false);
     }
 
-    if (!_paused) {
-        char err[128] = {0};
-        double u0 = 0, u1 = 0;
-        auto dispatchAsyncDual = [&](ANEKernel *k0, int s0, ANEKernel *k1, int s1) {
-            uint64_t a0 = mach_absolute_time();
-            void *gpuEv = (_gpuDoneSeq > 0) ? (__bridge void *)_evGpuDone : NULL;
-            uint64_t gpuVal = _gpuDoneSeq;
-            if (k0 && s0 > 0) {
-                ane_step_async_chain_multi(k0, s0, (__bridge void *)_evLane0, &_evSeq0, gpuEv, gpuVal, err, sizeof(err));
-            }
-            if (k1 && s1 > 0) {
-                ane_step_async_chain_multi(k1, s1, (__bridge void *)_evLane1, &_evSeq1, gpuEv, gpuVal, err, sizeof(err));
-            }
-            uint64_t a1 = mach_absolute_time();
-            _lastAneUs = (double)(a1 - a0) * _tb.numer / _tb.denom / 1000.0;
-            _lastDualOverlap = (k0 && k1) ? 2.0 : 1.0;
-        };
-
-        if (_mode == MODE_OBB_TORQUE) {
-            dispatchAsyncDual(_obbK, 3, NULL, 0);
-        } else if (_mode == MODE_TRIMESH_CAP) {
-            [self flushAsyncLanesForEdit];
-            __fp16 *cp = ane_lock_state_fp16(_triCapK, false);
-            simd_float3 pPos = {(float)cp[0], (float)cp[CAP_N], (float)cp[2*CAP_N]};
-            float gnd = (float)cp[9*CAP_N + 0];
-            _capGrounded = gnd;
-            simd_float3 camFwd = simd_normalize(simd_make_float3(-sinf(_camYaw), 0, -cosf(_camYaw)));
-            simd_float3 camRight = simd_make_float3(cosf(_camYaw), 0, -sinf(_camYaw));
-            simd_float3 move = {0, 0, 0};
-            if (_keyW) move += camFwd; if (_keyS) move -= camFwd;
-            if (_keyD) move += camRight; if (_keyA) move -= camRight;
-            if (simd_length(move) > 0.01f) {
-                move = simd_normalize(move) * 5.2f;
-                cp[3*CAP_N+0] = (__fp16)((float)cp[3*CAP_N+0] * 0.82f + move.x * 0.18f);
-                cp[5*CAP_N+0] = (__fp16)((float)cp[5*CAP_N+0] * 0.82f + move.z * 0.18f);
-            }
-            if (_keySpace && gnd > 0.45f) { cp[4*CAP_N+0] = (__fp16)7.8f; _keySpace = NO; }
-            ane_unlock_state_fp16(_triCapK, false);
-
-            __fp16 *rp = ane_lock_state_fp16(_rayTriK, false);
-            memset(rp, 0, ane_state_elem_count(_rayTriK) * sizeof(__fp16));
-            simd_float3 rOrg = pPos + simd_make_float3(0, 0.25f, 0);
-            rp[0*256+0]=(__fp16)rOrg.x; rp[1*256+0]=(__fp16)rOrg.y; rp[2*256+0]=(__fp16)rOrg.z;
-            rp[3*256+0]=(__fp16)_gameAimDir.x; rp[4*256+0]=(__fp16)_gameAimDir.y; rp[5*256+0]=(__fp16)_gameAimDir.z;
-            ane_unlock_state_fp16(_rayTriK, false);
-
-            double wall = ane_step_dual_multi(_triCapK, 2, _rayTriK, 1, &u0, &u1);
-            _lastAneUs = wall; _lastDualOverlap = (wall > 1.0) ? ((u0 + u1) / wall) : 1.0;
-
-            LaserSeg3D *ls = (LaserSeg3D *)_laserBuf.contents;
-            const __fp16 *ro = ane_lock_state_fp16(_rayTriK, true);
-            float t0 = (float)ro[0], h0 = (float)ro[256];
-            _triRayDist = t0; _triRayNY = (float)ro[6*256];
-            simd_float3 end0 = (h0 > 0.5f && t0 < 40.0f) ? simd_make_float3((float)ro[2*256], (float)ro[3*256], (float)ro[4*256])
-                                                         : (rOrg + _gameAimDir * 14.0f);
-            ls[0] = {{rOrg.x, rOrg.y, rOrg.z, 1}, {end0.x, end0.y, end0.z, 1}, (h0 > 0.5f) ? simd_make_float4(0.25f, 1.0f, 0.55f, 1) : simd_make_float4(0.35f, 0.85f, 1.0f, 1)};
-            int lc = 1;
-            if (h0 > 0.5f && t0 < 40.0f) {
-                simd_float3 nrm = {(float)ro[5*256], (float)ro[6*256], (float)ro[7*256]};
-                simd_float3 nEnd = end0 + nrm * 0.9f;
-                ls[lc++] = {{end0.x, end0.y, end0.z, 1}, {nEnd.x, nEnd.y, nEnd.z, 1}, {1.0f, 0.85f, 0.20f, 1}};
-            }
-            _gameLaserCount = lc;
-            ane_unlock_state_fp16(_rayTriK, true);
-        } else if (_mode == MODE_TILED_4096) {
-            dispatchAsyncDual(_tiled4096K, 2, _blastK, 1);
-        } else if (_mode == MODE_GAMEPLAY_3D) {
-            [self flushAsyncLanesForEdit];
-            __fp16 *gp = ane_lock_state_fp16(_gameK, false);
-            BodyMeta3D *meta = (BodyMeta3D *)_gameMetaBuf.contents;
-            simd_float3 pPos = {(float)gp[0], (float)gp[GAME_N], (float)gp[2*GAME_N]};
-            float gnd = (float)gp[9*GAME_N + 0];
-            _gamePlayerGrounded = gnd;
-
-            simd_float3 camFwd = simd_normalize(simd_make_float3(-sinf(_camYaw), 0, -cosf(_camYaw)));
-            simd_float3 camRight = simd_make_float3(cosf(_camYaw), 0, -sinf(_camYaw));
-            simd_float3 move = {0, 0, 0};
-            if (_keyW) move += camFwd; if (_keyS) move -= camFwd;
-            if (_keyD) move += camRight; if (_keyA) move -= camRight;
-            if (simd_length(move) > 0.01f) {
-                move = simd_normalize(move) * 6.2f;
-                gp[3*GAME_N+0] = (__fp16)((float)gp[3*GAME_N+0] * 0.72f + move.x * 0.28f);
-                gp[5*GAME_N+0] = (__fp16)((float)gp[5*GAME_N+0] * 0.72f + move.z * 0.28f);
-            }
-            if (_keySpace && gnd > 0.45f) {
-                gp[4*GAME_N+0] = (__fp16)8.2f;
-                _keySpace = NO;
-            }
-
-            int alive = 0;
-            for (int e = 112; e < 128; e++) {
-                float r = (float)gp[6*GAME_N + e], hp = (float)gp[8*GAME_N + e];
-                if (r > 0.01f) {
-                    if (hp <= 0.05f) {
-                        gp[1*GAME_N + e] = (__fp16)-50.0f; gp[6*GAME_N + e] = (__fp16)0.0f; gp[7*GAME_N + e] = (__fp16)0.0f;
-                        _gameScore += 100;
-                    } else {
-                        alive++;
-                        float patrol = sinf(timeSec * 1.4f + e * 0.9f) * 1.2f;
-                        gp[3*GAME_N + e] = (__fp16)((float)gp[3*GAME_N + e] * 0.94f + patrol * 0.06f);
-                        meta[e].glow = 0.5f + 0.5f * (1.0f - hp);
-                    }
-                }
-            }
-            _gameEnemiesLeft = alive;
-
-            __fp16 *rp = ane_lock_state_fp16(_rayK, false);
-            memset(rp, 0, ane_state_elem_count(_rayK) * sizeof(__fp16));
-            for (int i = 0; i < GAME_N; i++) {
-                rp[0*GAME_N+i] = gp[0*GAME_N+i]; rp[1*GAME_N+i] = gp[1*GAME_N+i];
-                rp[2*GAME_N+i] = gp[2*GAME_N+i]; rp[3*GAME_N+i] = gp[6*GAME_N+i];
-            }
-            simd_float3 r0Org = pPos + _gameAimDir * 0.44f;
-            rp[4*GAME_N+0] = (__fp16)r0Org.x; rp[5*GAME_N+0] = (__fp16)r0Org.y; rp[6*GAME_N+0] = (__fp16)r0Org.z;
-            rp[7*GAME_N+0] = (__fp16)_gameAimDir.x; rp[8*GAME_N+0] = (__fp16)_gameAimDir.y; rp[9*GAME_N+0] = (__fp16)_gameAimDir.z;
-
-            for (int e = 0; e < 16; e++) {
-                int ei = 112 + e;
-                if ((float)gp[6*GAME_N + ei] < 0.01f) continue;
-                simd_float3 ePos = {(float)gp[0*GAME_N+ei], (float)gp[1*GAME_N+ei], (float)gp[2*GAME_N+ei]};
-                simd_float3 toP = pPos - ePos;
-                float d = simd_length(toP);
-                if (d < 0.1f) continue;
-                simd_float3 dir = toP / d;
-                simd_float3 o = ePos + dir * 0.42f;
-                int rIdx = 1 + e;
-                rp[4*GAME_N+rIdx] = (__fp16)o.x; rp[5*GAME_N+rIdx] = (__fp16)o.y; rp[6*GAME_N+rIdx] = (__fp16)o.z;
-                rp[7*GAME_N+rIdx] = (__fp16)dir.x; rp[8*GAME_N+rIdx] = (__fp16)dir.y; rp[9*GAME_N+rIdx] = (__fp16)dir.z;
-            }
-            ane_unlock_state_fp16(_rayK, false);
-            ane_unlock_state_fp16(_gameK, false);
-
-            double wall = ane_step_dual_multi(_gameK, 2, _rayK, 1, &u0, &u1);
-            _lastAneUs = wall; _lastDualOverlap = (wall > 1.0) ? ((u0 + u1) / wall) : 1.0;
-
-            LaserSeg3D *ls = (LaserSeg3D *)_laserBuf.contents;
-            int lc = 0;
-            const __fp16 *rOut = ane_lock_state_fp16(_rayK, true);
-            const __fp16 *gOut = ane_lock_state_fp16(_gameK, true);
-            simd_float3 pNow = {(float)gOut[0], (float)gOut[GAME_N], (float)gOut[2*GAME_N]};
-            float t0 = (float)rOut[0*GAME_N + 0], hit0 = (float)rOut[1*GAME_N + 0];
-            _gameAimHitDist = t0;
-            simd_float3 end0 = (hit0 > 0.5f && t0 < 30.0f) ? simd_make_float3((float)rOut[3*GAME_N+0], (float)rOut[4*GAME_N+0], (float)rOut[5*GAME_N+0])
-                                                           : (pNow + _gameAimDir * 12.0f);
-            ls[lc++] = {{pNow.x, pNow.y, pNow.z, 1}, {end0.x, end0.y, end0.z, 1}, (hit0 > 0.5f) ? simd_make_float4(0.2f, 1.0f, 0.55f, 1) : simd_make_float4(0.2f, 0.85f, 1.0f, 1)};
-
-            int seeing = 0;
-            for (int e = 0; e < 16 && lc < 32; e++) {
-                int ei = 112 + e, rIdx = 1 + e;
-                if ((float)gOut[6*GAME_N + ei] < 0.01f) continue;
-                simd_float3 ePos = {(float)gOut[0*GAME_N+ei], (float)gOut[1*GAME_N+ei], (float)gOut[2*GAME_N+ei]};
-                float te = (float)rOut[0*GAME_N + rIdx], he = (float)rOut[1*GAME_N + rIdx];
-                simd_float3 hitPt = {(float)rOut[3*GAME_N+rIdx], (float)rOut[4*GAME_N+rIdx], (float)rOut[5*GAME_N+rIdx]};
-                BOOL seesPlayer = (he > 0.5f && simd_length(hitPt - pNow) < 0.65f);
-                if (seesPlayer) seeing++;
-                if (he > 0.5f && te < 20.0f) {
-                    ls[lc++] = {{ePos.x, ePos.y, ePos.z, 1}, {hitPt.x, hitPt.y, hitPt.z, 1},
-                                seesPlayer ? simd_make_float4(1.0f, 0.22f, 0.18f, 1) : simd_make_float4(0.45f, 0.20f, 0.25f, 1)};
-                }
-            }
-            _gameEnemiesSeeingPlayer = seeing;
-            _gameLaserCount = lc;
-            ane_unlock_state_fp16(_gameK, true);
-            ane_unlock_state_fp16(_rayK, true);
-        } else if (_mode == MODE_CITY_1024) {
-            if (_cityPulseFrames > 0) {
-                _cityPulseFrames--;
-                if (_cityPulseFrames == 0) {
-                    _cityCmd[5] = 0.0f;
-                    _cityCmd[7] = 0.0f;
-                    ane_write_cmd_f32(_cityK, _cityCmd, 16);
-                }
-            }
-            dispatchAsyncDual(_cityK, 2, _blastK, 1);
-        } else if (_mode == MODE_VFX_262K) {
-            dispatchAsyncDual(_part262kK, 1, _hair512K, 1);
-        } else if (_mode == MODE_RAGDOLLS_3D) {
-            dispatchAsyncDual(_ragdollK, 2, _blastK, 1);
-        } else if (_mode == MODE_NBODY_512) {
-            dispatchAsyncDual(_nbodyK, 2, NULL, 0);
-        } else if (_mode == MODE_FLUID_NS) {
-            dispatchAsyncDual(_fluidK, 1, NULL, 0);
-        } else if (_mode == MODE_SOFTBODY_3D) {
-            dispatchAsyncDual(_softBodyK, 1, NULL, 0);
-        } else if (_mode == MODE_CLOTH_3D) {
-            dispatchAsyncDual(_clothK, 1, NULL, 0);
-        } else if (_mode == MODE_WAVE_OPTICS) {
-            dispatchAsyncDual(_waveK, 1, NULL, 0);
-        } else if (_mode == MODE_VEHICLES_3D) {
-            float thr = (_keyW ? 1.0f : (_keyS ? -0.7f : 0.0f));
-            float str = (_keyA ? +0.95f : (_keyD ? -0.95f : 0.0f));
-            float brk = _keySpace ? 1.0f : 0.0f;
-            float ovr = (_keyW || _keyS || _keyA || _keyD || _keySpace) ? 1.0f : 0.0f;
-            if (ovr > 0.5f || _vehCmd[15] > 0.5f) {
-                _vehCmd[9] = thr; _vehCmd[10] = str; _vehCmd[11] = brk; _vehCmd[15] = ovr;
-                ane_write_cmd_f32(_vehK, _vehCmd, 16);
-            }
-            dispatchAsyncDual(_vehK, 2, NULL, 0);
-        } else if (_mode == MODE_JOINTS_3D) {
-            dispatchAsyncDual(_jointK, 2, NULL, 0);
-        } else if (_mode == MODE_NEURAL_SDF) {
-            dispatchAsyncDual(_nsdfK, 2, NULL, 0);
-        } else if (_mode == MODE_XPBD_DESTR) {
-            dispatchAsyncDual(_xpbdK, 3, _blastK, 1);
-            if ((_frameCounter % 60) == 0) [self refreshXPBDBondCounts];
-        } else {
-            dispatchAsyncDual(_shrap2DK, 2, _blastK, 1);
+    char err[128] = {0};
+    double u0 = 0, u1 = 0;
+    auto dispatchAsyncDual = [&](ANEKernel *k0, int s0, ANEKernel *k1, int s1) {
+        uint64_t a0 = mach_absolute_time();
+        void *gpuEv = (_gpuDoneSeq > 0) ? (__bridge void *)_evGpuDone : NULL;
+        uint64_t gpuVal = _gpuDoneSeq;
+        if (k0 && s0 > 0) {
+            ane_step_async_chain_multi(k0, s0, (__bridge void *)_evLane0, &_evSeq0, gpuEv, gpuVal, err, sizeof(err));
         }
-    }
+        if (k1 && s1 > 0) {
+            ane_step_async_chain_multi(k1, s1, (__bridge void *)_evLane1, &_evSeq1, gpuEv, gpuVal, err, sizeof(err));
+        }
+        uint64_t a1 = mach_absolute_time();
+        _lastAneUs = (double)(a1 - a0) * _tb.numer / _tb.denom / 1000.0;
+        _lastDualOverlap = (k0 && k1) ? 2.0 : 1.0;
+    };
 
-    uint64_t d0 = mach_absolute_time();
+    if (_mode == MODE_OBB_TORQUE) {
+        dispatchAsyncDual(_obbK, 3, NULL, 0);
+    } else if (_mode == MODE_TRIMESH_CAP) {
+        [self flushAsyncLanesForEdit];
+        __fp16 *cp = ane_lock_state_fp16(_triCapK, false);
+        simd_float3 pPos = {(float)cp[0], (float)cp[CAP_N], (float)cp[2*CAP_N]};
+        float gnd = (float)cp[9*CAP_N + 0];
+        _capGrounded = gnd;
+        simd_float3 camFwd = simd_normalize(simd_make_float3(-sinf(_camYaw), 0, -cosf(_camYaw)));
+        simd_float3 camRight = simd_make_float3(cosf(_camYaw), 0, -sinf(_camYaw));
+        simd_float3 move = {0, 0, 0};
+        if (_keyW) move += camFwd; if (_keyS) move -= camFwd;
+        if (_keyD) move += camRight; if (_keyA) move -= camRight;
+        if (simd_length(move) > 0.01f) {
+            move = simd_normalize(move) * 5.2f;
+            cp[3*CAP_N+0] = (__fp16)((float)cp[3*CAP_N+0] * 0.82f + move.x * 0.18f);
+            cp[5*CAP_N+0] = (__fp16)((float)cp[5*CAP_N+0] * 0.82f + move.z * 0.18f);
+        }
+        if (_keySpace && gnd > 0.45f) { cp[4*CAP_N+0] = (__fp16)7.8f; _keySpace = NO; }
+        ane_unlock_state_fp16(_triCapK, false);
+
+        __fp16 *rp = ane_lock_state_fp16(_rayTriK, false);
+        memset(rp, 0, ane_state_elem_count(_rayTriK) * sizeof(__fp16));
+        simd_float3 rOrg = pPos + simd_make_float3(0, 0.25f, 0);
+        rp[0*256+0]=(__fp16)rOrg.x; rp[1*256+0]=(__fp16)rOrg.y; rp[2*256+0]=(__fp16)rOrg.z;
+        rp[3*256+0]=(__fp16)_gameAimDir.x; rp[4*256+0]=(__fp16)_gameAimDir.y; rp[5*256+0]=(__fp16)_gameAimDir.z;
+        ane_unlock_state_fp16(_rayTriK, false);
+
+        double wall = ane_step_dual_multi(_triCapK, 2, _rayTriK, 1, &u0, &u1);
+        _lastAneUs = wall; _lastDualOverlap = (wall > 1.0) ? ((u0 + u1) / wall) : 1.0;
+
+        LaserSeg3D *ls = (LaserSeg3D *)_laserBuf.contents;
+        const __fp16 *ro = ane_lock_state_fp16(_rayTriK, true);
+        float t0 = (float)ro[0], h0 = (float)ro[256];
+        _triRayDist = t0; _triRayNY = (float)ro[6*256];
+        simd_float3 end0 = (h0 > 0.5f && t0 < 40.0f) ? simd_make_float3((float)ro[2*256], (float)ro[3*256], (float)ro[4*256])
+                                                     : (rOrg + _gameAimDir * 14.0f);
+        ls[0] = {{rOrg.x, rOrg.y, rOrg.z, 1}, {end0.x, end0.y, end0.z, 1}, (h0 > 0.5f) ? simd_make_float4(0.25f, 1.0f, 0.55f, 1) : simd_make_float4(0.35f, 0.85f, 1.0f, 1)};
+        int lc = 1;
+        if (h0 > 0.5f && t0 < 40.0f) {
+            simd_float3 nrm = {(float)ro[5*256], (float)ro[6*256], (float)ro[7*256]};
+            simd_float3 nEnd = end0 + nrm * 0.9f;
+            ls[lc++] = {{end0.x, end0.y, end0.z, 1}, {nEnd.x, nEnd.y, nEnd.z, 1}, {1.0f, 0.85f, 0.20f, 1}};
+        }
+        _gameLaserCount = lc;
+        ane_unlock_state_fp16(_rayTriK, true);
+    } else if (_mode == MODE_TILED_4096) {
+        dispatchAsyncDual(_tiled4096K, 2, _blastK, 1);
+    } else if (_mode == MODE_GAMEPLAY_3D) {
+        [self flushAsyncLanesForEdit];
+        __fp16 *gp = ane_lock_state_fp16(_gameK, false);
+        BodyMeta3D *meta = (BodyMeta3D *)_gameMetaBuf.contents;
+        simd_float3 pPos = {(float)gp[0], (float)gp[GAME_N], (float)gp[2*GAME_N]};
+        float gnd = (float)gp[9*GAME_N + 0];
+        _gamePlayerGrounded = gnd;
+
+        simd_float3 camFwd = simd_normalize(simd_make_float3(-sinf(_camYaw), 0, -cosf(_camYaw)));
+        simd_float3 camRight = simd_make_float3(cosf(_camYaw), 0, -sinf(_camYaw));
+        simd_float3 move = {0, 0, 0};
+        if (_keyW) move += camFwd; if (_keyS) move -= camFwd;
+        if (_keyD) move += camRight; if (_keyA) move -= camRight;
+        if (simd_length(move) > 0.01f) {
+            move = simd_normalize(move) * 6.2f;
+            gp[3*GAME_N+0] = (__fp16)((float)gp[3*GAME_N+0] * 0.72f + move.x * 0.28f);
+            gp[5*GAME_N+0] = (__fp16)((float)gp[5*GAME_N+0] * 0.72f + move.z * 0.28f);
+        }
+        if (_keySpace && gnd > 0.45f) {
+            gp[4*GAME_N+0] = (__fp16)8.2f;
+            _keySpace = NO;
+        }
+
+        int alive = 0;
+        for (int e = 112; e < 128; e++) {
+            float r = (float)gp[6*GAME_N + e], hp = (float)gp[8*GAME_N + e];
+            if (r > 0.01f) {
+                if (hp <= 0.05f) {
+                    gp[1*GAME_N + e] = (__fp16)-50.0f; gp[6*GAME_N + e] = (__fp16)0.0f; gp[7*GAME_N + e] = (__fp16)0.0f;
+                    _gameScore += 100;
+                } else {
+                    alive++;
+                    float patrol = sinf(timeSec * 1.4f + e * 0.9f) * 1.2f;
+                    gp[3*GAME_N + e] = (__fp16)((float)gp[3*GAME_N + e] * 0.94f + patrol * 0.06f);
+                    meta[e].glow = 0.5f + 0.5f * (1.0f - hp);
+                }
+            }
+        }
+        _gameEnemiesLeft = alive;
+
+        __fp16 *rp = ane_lock_state_fp16(_rayK, false);
+        memset(rp, 0, ane_state_elem_count(_rayK) * sizeof(__fp16));
+        for (int i = 0; i < GAME_N; i++) {
+            rp[0*GAME_N+i] = gp[0*GAME_N+i]; rp[1*GAME_N+i] = gp[1*GAME_N+i];
+            rp[2*GAME_N+i] = gp[2*GAME_N+i]; rp[3*GAME_N+i] = gp[6*GAME_N+i];
+        }
+        simd_float3 r0Org = pPos + _gameAimDir * 0.44f;
+        rp[4*GAME_N+0] = (__fp16)r0Org.x; rp[5*GAME_N+0] = (__fp16)r0Org.y; rp[6*GAME_N+0] = (__fp16)r0Org.z;
+        rp[7*GAME_N+0] = (__fp16)_gameAimDir.x; rp[8*GAME_N+0] = (__fp16)_gameAimDir.y; rp[9*GAME_N+0] = (__fp16)_gameAimDir.z;
+
+        for (int e = 0; e < 16; e++) {
+            int ei = 112 + e;
+            if ((float)gp[6*GAME_N + ei] < 0.01f) continue;
+            simd_float3 ePos = {(float)gp[0*GAME_N+ei], (float)gp[1*GAME_N+ei], (float)gp[2*GAME_N+ei]};
+            simd_float3 toP = pPos - ePos;
+            float d = simd_length(toP);
+            if (d < 0.1f) continue;
+            simd_float3 dir = toP / d;
+            simd_float3 o = ePos + dir * 0.42f;
+            int rIdx = 1 + e;
+            rp[4*GAME_N+rIdx] = (__fp16)o.x; rp[5*GAME_N+rIdx] = (__fp16)o.y; rp[6*GAME_N+rIdx] = (__fp16)o.z;
+            rp[7*GAME_N+rIdx] = (__fp16)dir.x; rp[8*GAME_N+rIdx] = (__fp16)dir.y; rp[9*GAME_N+rIdx] = (__fp16)dir.z;
+        }
+        ane_unlock_state_fp16(_rayK, false);
+        ane_unlock_state_fp16(_gameK, false);
+
+        double wall = ane_step_dual_multi(_gameK, 2, _rayK, 1, &u0, &u1);
+        _lastAneUs = wall; _lastDualOverlap = (wall > 1.0) ? ((u0 + u1) / wall) : 1.0;
+
+        LaserSeg3D *ls = (LaserSeg3D *)_laserBuf.contents;
+        int lc = 0;
+        const __fp16 *rOut = ane_lock_state_fp16(_rayK, true);
+        const __fp16 *gOut = ane_lock_state_fp16(_gameK, true);
+        simd_float3 pNow = {(float)gOut[0], (float)gOut[GAME_N], (float)gOut[2*GAME_N]};
+        float t0 = (float)rOut[0*GAME_N + 0], hit0 = (float)rOut[1*GAME_N + 0];
+        _gameAimHitDist = t0;
+        simd_float3 end0 = (hit0 > 0.5f && t0 < 30.0f) ? simd_make_float3((float)rOut[3*GAME_N+0], (float)rOut[4*GAME_N+0], (float)rOut[5*GAME_N+0])
+                                                       : (pNow + _gameAimDir * 12.0f);
+        ls[lc++] = {{pNow.x, pNow.y, pNow.z, 1}, {end0.x, end0.y, end0.z, 1}, (hit0 > 0.5f) ? simd_make_float4(0.2f, 1.0f, 0.55f, 1) : simd_make_float4(0.2f, 0.85f, 1.0f, 1)};
+
+        int seeing = 0;
+        for (int e = 0; e < 16 && lc < 32; e++) {
+            int ei = 112 + e, rIdx = 1 + e;
+            if ((float)gOut[6*GAME_N + ei] < 0.01f) continue;
+            simd_float3 ePos = {(float)gOut[0*GAME_N+ei], (float)gOut[1*GAME_N+ei], (float)gOut[2*GAME_N+ei]};
+            float te = (float)rOut[0*GAME_N + rIdx], he = (float)rOut[1*GAME_N + rIdx];
+            simd_float3 hitPt = {(float)rOut[3*GAME_N+rIdx], (float)rOut[4*GAME_N+rIdx], (float)rOut[5*GAME_N+rIdx]};
+            BOOL seesPlayer = (he > 0.5f && simd_length(hitPt - pNow) < 0.65f);
+            if (seesPlayer) seeing++;
+            if (he > 0.5f && te < 20.0f) {
+                ls[lc++] = {{ePos.x, ePos.y, ePos.z, 1}, {hitPt.x, hitPt.y, hitPt.z, 1},
+                            seesPlayer ? simd_make_float4(1.0f, 0.22f, 0.18f, 1) : simd_make_float4(0.45f, 0.20f, 0.25f, 1)};
+            }
+        }
+        _gameEnemiesSeeingPlayer = seeing;
+        _gameLaserCount = lc;
+        ane_unlock_state_fp16(_gameK, true);
+        ane_unlock_state_fp16(_rayK, true);
+    } else if (_mode == MODE_CITY_1024) {
+        if (_cityPulseFrames > 0) {
+            _cityPulseFrames--;
+            if (_cityPulseFrames == 0) {
+                _cityCmd[5] = 0.0f;
+                _cityCmd[7] = 0.0f;
+                ane_write_cmd_f32(_cityK, _cityCmd, 16);
+            }
+        }
+        dispatchAsyncDual(_cityK, 2, _blastK, 1);
+    } else if (_mode == MODE_VFX_262K) {
+        dispatchAsyncDual(_part262kK, 1, _hair512K, 1);
+    } else if (_mode == MODE_RAGDOLLS_3D) {
+        dispatchAsyncDual(_ragdollK, 2, _blastK, 1);
+    } else if (_mode == MODE_NBODY_512) {
+        dispatchAsyncDual(_nbodyK, 2, NULL, 0);
+    } else if (_mode == MODE_FLUID_NS) {
+        dispatchAsyncDual(_fluidK, 1, NULL, 0);
+    } else if (_mode == MODE_SOFTBODY_3D) {
+        dispatchAsyncDual(_softBodyK, 1, NULL, 0);
+    } else if (_mode == MODE_CLOTH_3D) {
+        dispatchAsyncDual(_clothK, 1, NULL, 0);
+    } else if (_mode == MODE_WAVE_OPTICS) {
+        dispatchAsyncDual(_waveK, 1, NULL, 0);
+    } else if (_mode == MODE_VEHICLES_3D) {
+        float thr = (_keyW ? 1.0f : (_keyS ? -0.7f : 0.0f));
+        float str = (_keyA ? +0.95f : (_keyD ? -0.95f : 0.0f));
+        float brk = _keySpace ? 1.0f : 0.0f;
+        float ovr = (_keyW || _keyS || _keyA || _keyD || _keySpace) ? 1.0f : 0.0f;
+        if (ovr > 0.5f || _vehCmd[15] > 0.5f) {
+            _vehCmd[9] = thr; _vehCmd[10] = str; _vehCmd[11] = brk; _vehCmd[15] = ovr;
+            ane_write_cmd_f32(_vehK, _vehCmd, 16);
+        }
+        dispatchAsyncDual(_vehK, 2, NULL, 0);
+    } else if (_mode == MODE_JOINTS_3D) {
+        dispatchAsyncDual(_jointK, 2, NULL, 0);
+    } else if (_mode == MODE_NEURAL_SDF) {
+        dispatchAsyncDual(_nsdfK, 2, NULL, 0);
+    } else if (_mode == MODE_XPBD_DESTR) {
+        dispatchAsyncDual(_xpbdK, 3, _blastK, 1);
+        if ((_frameCounter % 60) == 0) [self refreshXPBDBondCounts];
+    } else {
+        dispatchAsyncDual(_shrap2DK, 2, _blastK, 1);
+    }
+}
+
+- (void)renderSceneFrame:(float)timeSec {
     @autoreleasepool {
         id<CAMetalDrawable> drawable = [_metalLayer nextDrawable];
         if (!drawable) return;
@@ -1815,7 +1803,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
         if (is3D) {
             [enc setDepthStencilState:_depthState];
             float sh = (_screenShake > 0.0004f) ? sinf(timeSec * 55.0f) * _screenShake * 12.0f : 0.0f;
-            float dist = (_mode == MODE_TILED_4096) ? fmaxf(_camDist, 18.5f) : ((_mode == MODE_CITY_1024) ? _camDist : fminf(_camDist, 12.0f));
+            float dist = [self effectiveCameraDistance];
             simd_float3 camPos = {dist*cosf(_camPitch)*sinf(_camYaw) + sh, dist*sinf(_camPitch) - 0.35f + sh*0.5f, dist*cosf(_camPitch)*cosf(_camYaw)};
             simd_float4x4 vp = simd_mul(makePerspective(48.0f * (3.14159f/180.0f), aspect, 0.1f, 90.0f),
                                         makeLookAt(camPos, simd_make_float3(0, -0.55f, 0), simd_make_float3(0, 1, 0)));
@@ -1823,12 +1811,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
             if (_mode == MODE_OBB_TORQUE) {
                 Scene3DUniforms su = {vp, camPos, -2.5f, 5.2f, timeSec, 0, 0};
                 id<MTLBuffer> obbBuf = _zcOBB.current(_obbK);
-                [enc setRenderPipelineState:_psoFloor3D];
-                [enc setVertexBytes:&su length:sizeof(su) atIndex:0];
-                [enc setFragmentBuffer:obbBuf offset:0 atIndex:0];
-                [enc setFragmentBuffer:_zcBlast.current(_blastK) offset:0 atIndex:1];
-                [enc setFragmentBytes:&su length:sizeof(su) atIndex:2];
-                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                [self encodeFloor3DPass:enc uniforms:&su bodyBuf:obbBuf];
 
                 su.numBodies = OBB_N;
                 [enc setRenderPipelineState:_psoOBB3D];
@@ -1841,12 +1824,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
             } else if (_mode == MODE_TRIMESH_CAP) {
                 Scene3DUniforms su = {vp, camPos, -2.5f, 5.5f, timeSec, CAP_N, 0};
                 id<MTLBuffer> cBuf = _zcTriCap.current(_triCapK);
-                [enc setRenderPipelineState:_psoFloor3D];
-                [enc setVertexBytes:&su length:sizeof(su) atIndex:0];
-                [enc setFragmentBuffer:cBuf offset:0 atIndex:0];
-                [enc setFragmentBuffer:_zcBlast.current(_blastK) offset:0 atIndex:1];
-                [enc setFragmentBytes:&su length:sizeof(su) atIndex:2];
-                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                [self encodeFloor3DPass:enc uniforms:&su bodyBuf:cBuf];
 
                 [enc setRenderPipelineState:_psoTriMesh3D];
                 [enc setVertexBuffer:_triMeshVB offset:0 atIndex:0];
@@ -1870,12 +1848,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
             } else if (_mode == MODE_TILED_4096) {
                 Scene3DUniforms su = {vp, camPos, -2.5f, 8.0f, timeSec, 0, WS};
                 id<MTLBuffer> tBuf = _zcTiled.current(_tiled4096K);
-                [enc setRenderPipelineState:_psoFloor3D];
-                [enc setVertexBytes:&su length:sizeof(su) atIndex:0];
-                [enc setFragmentBuffer:tBuf offset:0 atIndex:0];
-                [enc setFragmentBuffer:_zcBlast.current(_blastK) offset:0 atIndex:1];
-                [enc setFragmentBytes:&su length:sizeof(su) atIndex:2];
-                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                [self encodeFloor3DPass:enc uniforms:&su bodyBuf:tBuf];
 
                 [enc setRenderPipelineState:_psoTiled4096];
                 [enc setVertexBuffer:_cubeVB offset:0 atIndex:0];
@@ -1886,12 +1859,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
             } else if (_mode == MODE_GAMEPLAY_3D) {
                 Scene3DUniforms su = {vp, camPos, -2.5f, 5.5f, timeSec, GAME_N, 0};
                 id<MTLBuffer> gBuf = _zcGame.current(_gameK);
-                [enc setRenderPipelineState:_psoFloor3D];
-                [enc setVertexBytes:&su length:sizeof(su) atIndex:0];
-                [enc setFragmentBuffer:gBuf offset:0 atIndex:0];
-                [enc setFragmentBuffer:_zcBlast.current(_blastK) offset:0 atIndex:1];
-                [enc setFragmentBytes:&su length:sizeof(su) atIndex:2];
-                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                [self encodeFloor3DPass:enc uniforms:&su bodyBuf:gBuf];
 
                 int shapeCube = 0, shapeRock = 1;
                 [enc setRenderPipelineState:_psoBody3D];
@@ -1921,12 +1889,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
                 id<MTLBuffer> rbBuf = isRag ? _zcRag.current(rk) : _zcCity.current(rk);
                 id<MTLBuffer> metaB = isRag ? _ragMetaBuf : _cityMetaBuf;
 
-                [enc setRenderPipelineState:_psoFloor3D];
-                [enc setVertexBytes:&su length:sizeof(su) atIndex:0];
-                [enc setFragmentBuffer:rbBuf offset:0 atIndex:0];
-                [enc setFragmentBuffer:_zcBlast.current(_blastK) offset:0 atIndex:1];
-                [enc setFragmentBytes:&su length:sizeof(su) atIndex:2];
-                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                [self encodeFloor3DPass:enc uniforms:&su bodyBuf:rbBuf];
 
                 int shapeCube = 0, shapeRock = 1;
                 [enc setRenderPipelineState:_psoBody3D];
@@ -1969,26 +1932,16 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
             } else if (_mode == MODE_SOFTBODY_3D) {
                 Scene3DUniforms su = {vp, camPos, -2.4f, 4.5f, timeSec, 0, 0};
                 id<MTLBuffer> sBuf = _zcSoft.current(_softBodyK);
-                [enc setRenderPipelineState:_psoFloor3D];
-                [enc setVertexBytes:&su length:sizeof(su) atIndex:0];
-                [enc setFragmentBuffer:sBuf offset:0 atIndex:0];
-                [enc setFragmentBuffer:_zcBlast.current(_blastK) offset:0 atIndex:1];
-                [enc setFragmentBytes:&su length:sizeof(su) atIndex:2];
-                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                [self encodeFloor3DPass:enc uniforms:&su bodyBuf:sBuf];
 
                 [enc setRenderPipelineState:_psoSoftBody];
                 [enc setVertexBuffer:sBuf offset:0 atIndex:0];
                 [enc setVertexBytes:&su length:sizeof(su) atIndex:1];
                 [enc drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:32 * 8 * 8];
             } else if (_mode == MODE_VEHICLES_3D) {
-                Scene3DUniforms su = {vp, camPos, -2.5f, 11.0f, timeSec, 0, WS};
+                Scene3DUniforms su = {vp, camPos, -2.5f, 11.0f, timeSec, 0, 0};
                 id<MTLBuffer> vBuf = _zcVeh.current(_vehK);
-                [enc setRenderPipelineState:_psoFloor3D];
-                [enc setVertexBytes:&su length:sizeof(su) atIndex:0];
-                [enc setFragmentBuffer:vBuf offset:0 atIndex:0];
-                [enc setFragmentBuffer:_zcBlast.current(_blastK) offset:0 atIndex:1];
-                [enc setFragmentBytes:&su length:sizeof(su) atIndex:2];
-                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                [self encodeFloor3DPass:enc uniforms:&su bodyBuf:vBuf];
 
                 [enc setRenderPipelineState:_psoTriMesh3D];
                 [enc setVertexBuffer:_rampVB offset:0 atIndex:0];
@@ -2006,12 +1959,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
             } else if (_mode == MODE_JOINTS_3D) {
                 Scene3DUniforms su = {vp, camPos, -2.5f, 5.5f, timeSec, JNT_N, 0};
                 id<MTLBuffer> jBuf = _zcJoint.current(_jointK);
-                [enc setRenderPipelineState:_psoFloor3D];
-                [enc setVertexBytes:&su length:sizeof(su) atIndex:0];
-                [enc setFragmentBuffer:jBuf offset:0 atIndex:0];
-                [enc setFragmentBuffer:_zcBlast.current(_blastK) offset:0 atIndex:1];
-                [enc setFragmentBytes:&su length:sizeof(su) atIndex:2];
-                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                [self encodeFloor3DPass:enc uniforms:&su bodyBuf:jBuf];
 
                 int shapeRock = 1;
                 [enc setRenderPipelineState:_psoBody3D];
@@ -2044,12 +1992,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
             } else if (_mode == MODE_XPBD_DESTR) {
                 Scene3DUniforms su = {vp, camPos, -2.5f, 6.0f, timeSec, XPBD_N, WS};
                 id<MTLBuffer> xBuf = _zcXPBD.current(_xpbdK);
-                [enc setRenderPipelineState:_psoFloor3D];
-                [enc setVertexBytes:&su length:sizeof(su) atIndex:0];
-                [enc setFragmentBuffer:xBuf offset:0 atIndex:0];
-                [enc setFragmentBuffer:_zcBlast.current(_blastK) offset:0 atIndex:1];
-                [enc setFragmentBytes:&su length:sizeof(su) atIndex:2];
-                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+                [self encodeFloor3DPass:enc uniforms:&su bodyBuf:xBuf];
 
                 int shapeCube = 0;
                 [enc setRenderPipelineState:_psoBody3D];
@@ -2106,44 +2049,81 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
         [cb presentDrawable:drawable];
         [cb commit];
     }
+}
 
-    if ((_frameCounter & 15) == 0) {
-        [CATransaction begin]; [CATransaction setDisableActions:YES];
-        switch (_mode) {
-            case MODE_OBB_TORQUE:
-                _overlayTop.string = @"PHASE 1: 128 TRUE 3D ORIENTED BOXES + REAL QUATERNION ROTATION & TORQUE (131k OBB Checks/Step on ANE!) · CLICK: Shoot Spinning Cube · RIGHT-DRAG: Orbit";
-                break;
-            case MODE_TRIMESH_CAP:
-                _overlayTop.string = [NSString stringWithFormat:@"PHASE 2+3: 1.6m 3D CAPSULE + REAL TRIANGLE-MESH LEVEL (WASD Walk Up Ramp · SPACE Jump) | GROUNDED: %s | RAY-TRI HIT: %.2fm (normal.y=%.2f)",
-                                      _capGrounded > 0.45f ? "YES" : "AIR", _triRayDist < 50.0f ? _triRayDist : 0.0f, _triRayNY];
-                break;
-            case MODE_TILED_4096:
-                _overlayTop.string = @"PHASE 4: SPATIAL-TILE BROADPHASE — 4,096 ACTIVE 3D RIGID BODIES (16 Towers x 256 in 521 us/step on ANE #0 + Blast Floor on ANE #1!) · CLICK/NUKE: Detonate!";
-                break;
-            case MODE_GAMEPLAY_3D:
-                _overlayTop.string = [NSString stringWithFormat:@"PLAYABLE NPU GAME (WASD Move · SPACE Jump · CLICK Shoot · RIGHT-DRAG Orbit) | SCORE: %d | ENEMIES: %d | ANE GROUNDED: %s | LASER HIT: %.2fm | AI LOS ON YOU: %d",
-                                      _gameScore, _gameEnemiesLeft, _gamePlayerGrounded > 0.45f ? "YES" : "AIR", _gameAimHitDist < 50.0f ? _gameAimHitDist : 0.0f, _gameEnemiesSeeingPlayer];
-                break;
-            case MODE_CITY_1024:   _overlayTop.string = @"1,024-BODY 3D DESTRUCTIBLE CITY (1.05M 3D PAIRS/STEP ON ANE #0 + LIVE BLAST FLOOR ON ANE #1) · CLICK: Cannonball · RIGHT-DRAG: Orbit"; break;
-            case MODE_VFX_262K:    _overlayTop.string = @"1,048,576 LIVE COLLIDING 3D PARTICLES (ANE #0 vs 4 3D Spheres) + 512 HAIR STRANDS (ANE #1) · HW MTLSharedEvent SYNC · CLICK: Wind Gust"; break;
-            case MODE_RAGDOLLS_3D: _overlayTop.string = @"32 ARTICULATED 8-JOINT 3D RAGDOLLS (256 JOINTED + COLLIDING BODIES ON ANE #0 + BLAST FLOOR ON ANE #1) · CLICK: Blast Ragdolls!"; break;
-            case MODE_NBODY_512:   _overlayTop.string = @"512-STAR 3D NEWTONIAN N-BODY GALAXY COLLISION (262,144 EXACT 1/r^2 GRAVITY PAIRS/STEP ON ANE!) · RIGHT-DRAG: Orbit 3D"; break;
-            case MODE_FLUID_NS:    _overlayTop.string = @"256x256 TURBULENT NAVIER-STOKES FLUID & RGB SMOKE (100% ANE!) · LEFT-DRAG: Inject Swirling Neon Ink Jets!"; break;
-            case MODE_SOFTBODY_3D: _overlayTop.string = @"32x8x8 (2,048-NODE) 3D VOLUMETRIC SQUISHY JELLY SOFT-BODY (26-NEIGHBOR 3D SPRINGS ON ANE!) · CLICK: Bounce/Twist Jelly!"; break;
-            case MODE_CLOTH_3D:    _overlayTop.string = @"64x64 (4,096-VERTEX, 24k SPRINGS) 3D ELASTIC CLOTH ON ANE · CLICK/DRAG: Poke & Gust Silk!"; break;
-            case MODE_WAVE_OPTICS: _overlayTop.string = @"256x256 ISOTROPIC WAVE OPTICS + SOLID OBSTACLES ON ANE · LEFT-DRAG: Ripples · RIGHT-DRAG: Paint Solid Walls!"; break;
-            case MODE_BLAST_2D:    _overlayTop.string = @"DUAL-ANE 256x256 DESTRUCTIBLE MASONRY WALLS + 256 SHRAPNEL · LEFT-CLICK: Detonate · RIGHT-DRAG: Build Walls!"; break;
-            case MODE_VEHICLES_3D: _overlayTop.string = @"32 LIVE 3D 4-WHEEL SUSPENSION VEHICLES ON ANE (WASD Drive/Steer Cyan Car #0 · SPACE Brake · CLICK Reset · RIGHT-DRAG Orbit)"; break;
-            case MODE_JOINTS_3D:   _overlayTop.string = @"ARBITRARY JOINT/CONSTRAINT SOLVER ON ANE: 12-Link Pinned Suspension Bridge + Twin Pendulums + Falling Boulders · CLICK: Reset"; break;
-            case MODE_NEURAL_SDF:  _overlayTop.string = @"NEURAL SDF CURVED TERRAIN: Embedded 3->32->32->4 MLP Neural Network + 512 Colliding 3D Rigid Bodies on ANE! · CLICK: Drop Again"; break;
-            case MODE_XPBD_DESTR:
-                _overlayTop.string = [NSString stringWithFormat:@"HARD 6-ITER XPBD BREAKABLE TWIN SKYSCRAPERS (LIVE IOSurface JOINTS · 0 us RECOMPILE!) | INTACT BEAMS: %d | SNAPPED: %d · CLICK: Blast Columns (R-CLICK: Orbit)",
-                                      _xpbdIntactBonds, _xpbdSnappedBonds];
-                break;
+- (void)updateOverlayBanner {
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    switch (_mode) {
+        case MODE_OBB_TORQUE:
+            _overlayTop.string = @"PHASE 1: 128 TRUE 3D ORIENTED BOXES + REAL QUATERNION ROTATION & TORQUE (131k OBB Checks/Step on ANE!) · CLICK: Shoot Spinning Cube · RIGHT-DRAG: Orbit";
+            break;
+        case MODE_TRIMESH_CAP:
+            _overlayTop.string = [NSString stringWithFormat:@"PHASE 2+3: 1.6m 3D CAPSULE + REAL TRIANGLE-MESH LEVEL (WASD Walk Up Ramp · SPACE Jump) | GROUNDED: %s | RAY-TRI HIT: %.2fm (normal.y=%.2f)",
+                                  _capGrounded > 0.45f ? "YES" : "AIR", _triRayDist < 50.0f ? _triRayDist : 0.0f, _triRayNY];
+            break;
+        case MODE_TILED_4096:
+            _overlayTop.string = @"PHASE 4: SPATIAL-TILE BROADPHASE — 4,096 ACTIVE 3D RIGID BODIES (16 Towers x 256 in 521 us/step on ANE #0 + Blast Floor on ANE #1!) · CLICK/NUKE: Detonate!";
+            break;
+        case MODE_GAMEPLAY_3D:
+            _overlayTop.string = [NSString stringWithFormat:@"PLAYABLE NPU GAME (WASD Move · SPACE Jump · CLICK Shoot · RIGHT-DRAG Orbit) | SCORE: %d | ENEMIES: %d | ANE GROUNDED: %s | LASER HIT: %.2fm | AI LOS ON YOU: %d",
+                                  _gameScore, _gameEnemiesLeft, _gamePlayerGrounded > 0.45f ? "YES" : "AIR", _gameAimHitDist < 50.0f ? _gameAimHitDist : 0.0f, _gameEnemiesSeeingPlayer];
+            break;
+        case MODE_CITY_1024:   _overlayTop.string = @"1,024-BODY 3D DESTRUCTIBLE CITY (1.05M 3D PAIRS/STEP ON ANE #0 + LIVE BLAST FLOOR ON ANE #1) · CLICK: Cannonball · RIGHT-DRAG: Orbit"; break;
+        case MODE_VFX_262K:    _overlayTop.string = @"1,048,576 LIVE COLLIDING 3D PARTICLES (ANE #0 vs 4 3D Spheres) + 512 HAIR STRANDS (ANE #1) · HW MTLSharedEvent SYNC · CLICK: Wind Gust"; break;
+        case MODE_RAGDOLLS_3D: _overlayTop.string = @"32 ARTICULATED 8-JOINT 3D RAGDOLLS (256 JOINTED + COLLIDING BODIES ON ANE #0 + BLAST FLOOR ON ANE #1) · CLICK: Blast Ragdolls!"; break;
+        case MODE_NBODY_512:   _overlayTop.string = @"512-STAR 3D NEWTONIAN N-BODY GALAXY COLLISION (262,144 EXACT 1/r^2 GRAVITY PAIRS/STEP ON ANE!) · RIGHT-DRAG: Orbit 3D"; break;
+        case MODE_FLUID_NS:    _overlayTop.string = @"256x256 TURBULENT NAVIER-STOKES FLUID & RGB SMOKE (100% ANE!) · LEFT-DRAG: Inject Swirling Neon Ink Jets!"; break;
+        case MODE_SOFTBODY_3D: _overlayTop.string = @"32x8x8 (2,048-NODE) 3D VOLUMETRIC SQUISHY JELLY SOFT-BODY (26-NEIGHBOR 3D SPRINGS ON ANE!) · CLICK: Bounce/Twist Jelly!"; break;
+        case MODE_CLOTH_3D:    _overlayTop.string = @"64x64 (4,096-VERTEX, 24k SPRINGS) 3D ELASTIC CLOTH ON ANE · CLICK/DRAG: Poke & Gust Silk!"; break;
+        case MODE_WAVE_OPTICS: _overlayTop.string = @"256x256 ISOTROPIC WAVE OPTICS + SOLID OBSTACLES ON ANE · LEFT-DRAG: Ripples · RIGHT-DRAG: Paint Solid Walls!"; break;
+        case MODE_BLAST_2D:    _overlayTop.string = @"DUAL-ANE 256x256 DESTRUCTIBLE MASONRY WALLS + 256 SHRAPNEL · LEFT-CLICK: Detonate · RIGHT-DRAG: Build Walls!"; break;
+        case MODE_VEHICLES_3D: _overlayTop.string = @"32 LIVE 3D 4-WHEEL SUSPENSION VEHICLES ON ANE (WASD Drive/Steer Cyan Car #0 · SPACE Brake · CLICK Reset · RIGHT-DRAG Orbit)"; break;
+        case MODE_JOINTS_3D:   _overlayTop.string = @"ARBITRARY JOINT/CONSTRAINT SOLVER ON ANE: 12-Link Pinned Suspension Bridge + Twin Pendulums + Falling Boulders · CLICK: Reset"; break;
+        case MODE_NEURAL_SDF:  _overlayTop.string = @"NEURAL SDF CURVED TERRAIN: Embedded 3->32->32->4 MLP Neural Network + 512 Colliding 3D Rigid Bodies on ANE! · CLICK: Drop Again"; break;
+        case MODE_XPBD_DESTR:
+            _overlayTop.string = [NSString stringWithFormat:@"HARD 6-ITER XPBD BREAKABLE TWIN SKYSCRAPERS (LIVE IOSurface JOINTS · 0 us RECOMPILE!) | INTACT BEAMS: %d | SNAPPED: %d · CLICK: Blast Columns (R-CLICK: Orbit)",
+                                  _xpbdIntactBonds, _xpbdSnappedBonds];
+            break;
+    }
+    [CATransaction commit];
+}
+
+- (void)stepAndPresent {
+    uint64_t now = mach_absolute_time();
+    double frameMs = (double)(now - _lastFrameTime) * _tb.numer / _tb.denom / 1e6;
+    _lastFrameTime = now;
+    if (frameMs > 1.0 && frameMs < 200.0) _smoothedFps = _smoothedFps * 0.90 + (1000.0 / frameMs) * 0.10;
+    float timeSec = (float)((double)(now - _startTime) * _tb.numer / _tb.denom / 1e9);
+    if (_screenShake > 0.0004f) _screenShake *= 0.86f; else _screenShake = 0.0f;
+
+    if (![self isModeLoaded:_mode]) {
+        @autoreleasepool {
+            id<CAMetalDrawable> drawable = [_metalLayer nextDrawable];
+            if (drawable) {
+                MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+                rp.colorAttachments[0].texture = drawable.texture;
+                rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                rp.colorAttachments[0].clearColor = MTLClearColorMake(0.032, 0.042, 0.072, 1.0);
+                id<MTLCommandBuffer> cb = [_cmdQ commandBuffer];
+                id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+                [enc endEncoding];
+                [cb presentDrawable:drawable];
+                [cb commit];
+            }
         }
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        _overlayTop.string = @"COMPILING SOLVER DIRECTLY ONTO APPLE NEURAL ENGINE SILICON (NON-BLOCKING BACKGROUND THREAD)...";
         [CATransaction commit];
+        _frameCounter++;
+        return;
     }
 
+    if (!_paused) [self dispatchPhysicsFrame:timeSec];
+
+    uint64_t d0 = mach_absolute_time();
+    [self renderSceneFrame:timeSec];
+    if ((_frameCounter & 15) == 0) [self updateOverlayBanner];
     uint64_t d1 = mach_absolute_time();
     _lastDisplayUs = (double)(d1 - d0) * _tb.numer / _tb.denom / 1000.0;
     _frameCounter++;
@@ -2228,17 +2208,8 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 }
 
 - (void)updateAimRayFromPt:(NSPoint)pt {
-    NSRect b = self.bounds;
-    float ndcX = (float)(pt.x / fmax(1.0, b.size.width)) * 2.0f - 1.0f;
-    float ndcY = (float)(pt.y / fmax(1.0, b.size.height)) * 2.0f - 1.0f;
-    float aspect = (float)(b.size.width / fmax(1.0, b.size.height));
-    float dist = fminf(_camDist, 12.0f);
-    simd_float3 camPos = {dist*cosf(_camPitch)*sinf(_camYaw), dist*sinf(_camPitch)-0.35f, dist*cosf(_camPitch)*cosf(_camYaw)};
-    simd_float3 fwd = simd_normalize(simd_make_float3(0, -0.55f, 0) - camPos);
-    simd_float3 right = simd_normalize(simd_cross(fwd, simd_make_float3(0, 1, 0)));
-    simd_float3 up = simd_cross(right, fwd);
-    float tanHalf = tanf(48.0f * (3.14159f/180.0f) * 0.5f);
-    simd_float3 rayD = simd_normalize(fwd + right * (ndcX * aspect * tanHalf) + up * (ndcY * tanHalf));
+    simd_float3 camPos = {}, rayD = {};
+    [self computeCameraRayFromPoint:pt outOrigin:&camPos outDir:&rayD outDist:NULL];
     ANEKernel *pk = (_mode == MODE_TRIMESH_CAP) ? _triCapK : _gameK;
     int pStride   = (_mode == MODE_TRIMESH_CAP) ? CAP_N    : GAME_N;
     const __fp16 *gp = ane_lock_state_fp16(pk, true);

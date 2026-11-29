@@ -116,51 +116,22 @@ ANEKernel *physics_compile_double_fp16_stack_3d(int numBodies, int xpbdIters, fl
             NSString *oy = B.un("relu", SNN, B.bin("sub", SNN, hySum, B.un("abs", SNN, dy)));
             NSString *oz = B.un("relu", SNN, B.bin("sub", SNN, hzSum, B.un("abs", SNN, dz)));
 
-            NSString *gOx = [NSString stringWithFormat:@"v%d", B.id++];
-            [mil appendFormat:@"        tensor<bool, %s> %@ = greater(x = %@, y = c_zero)[name = string(\"%@\")];\n", SNN, gOx, ox, gOx];
-            NSString *gOy = [NSString stringWithFormat:@"v%d", B.id++];
-            [mil appendFormat:@"        tensor<bool, %s> %@ = greater(x = %@, y = c_zero)[name = string(\"%@\")];\n", SNN, gOy, oy, gOy];
-            NSString *gOz = [NSString stringWithFormat:@"v%d", B.id++];
-            [mil appendFormat:@"        tensor<bool, %s> %@ = greater(x = %@, y = c_zero)[name = string(\"%@\")];\n", SNN, gOz, oz, gOz];
-            NSString *gOxy = [NSString stringWithFormat:@"v%d", B.id++];
-            [mil appendFormat:@"        tensor<bool, %s> %@ = logical_and(x = %@, y = %@)[name = string(\"%@\")];\n", SNN, gOxy, gOx, gOy, gOxy];
-            NSString *gOxyz = [NSString stringWithFormat:@"v%d", B.id++];
-            [mil appendFormat:@"        tensor<bool, %s> %@ = logical_and(x = %@, y = %@)[name = string(\"%@\")];\n", SNN, gOxyz, gOxy, gOz, gOxyz];
-            NSString *ovRaw = [NSString stringWithFormat:@"v%d", B.id++];
-            [mil appendFormat:@"        tensor<fp16, %s> %@ = select(a = c_one, b = c_zero, cond = %@)[name = string(\"%@\")];\n", SNN, ovRaw, gOxyz, ovRaw];
-            NSString *ovAll = B.bin("mul", SNN, ovRaw, @"m_ns");
+            NSString *gOxy  = B.cmp("logical_and", SNN, B.cmp("greater", SNN, ox, @"c_zero"), B.cmp("greater", SNN, oy, @"c_zero"));
+            NSString *gOxyz = B.cmp("logical_and", SNN, gOxy, B.cmp("greater", SNN, oz, @"c_zero"));
+            NSString *ovAll = B.bin("mul", SNN, B.sel(SNN, @"c_one", @"c_zero", gOxyz), @"m_ns");
 
-            NSString *cYleX = [NSString stringWithFormat:@"v%d", B.id++];
-            [mil appendFormat:@"        tensor<bool, %s> %@ = less_equal(x = %@, y = %@)[name = string(\"%@\")];\n", SNN, cYleX, oy, ox, cYleX];
-            NSString *cYleZ = [NSString stringWithFormat:@"v%d", B.id++];
-            [mil appendFormat:@"        tensor<bool, %s> %@ = less_equal(x = %@, y = %@)[name = string(\"%@\")];\n", SNN, cYleZ, oy, oz, cYleZ];
-            NSString *cYbest = [NSString stringWithFormat:@"v%d", B.id++];
-            [mil appendFormat:@"        tensor<bool, %s> %@ = logical_and(x = %@, y = %@)[name = string(\"%@\")];\n", SNN, cYbest, cYleX, cYleZ, cYbest];
-            NSString *cXleZ = [NSString stringWithFormat:@"v%d", B.id++];
-            [mil appendFormat:@"        tensor<bool, %s> %@ = less_equal(x = %@, y = %@)[name = string(\"%@\")];\n", SNN, cXleZ, ox, oz, cXleZ];
+            NSString *cYbest = B.cmp("logical_and", SNN, B.cmp("less_equal", SNN, oy, ox), B.cmp("less_equal", SNN, oy, oz));
+            NSString *cXleZ  = B.cmp("less_equal", SNN, ox, oz);
 
-            NSString *mY = [NSString stringWithFormat:@"v%d", B.id++];
-            [mil appendFormat:@"        tensor<fp16, %s> %@ = select(a = c_one, b = c_zero, cond = %@)[name = string(\"%@\")];\n", SNN, mY, cYbest, mY];
-            NSString *notY = B.bin("sub", SNN, @"c_one", mY);
-            NSString *mXraw = [NSString stringWithFormat:@"v%d", B.id++];
-            [mil appendFormat:@"        tensor<fp16, %s> %@ = select(a = c_one, b = c_zero, cond = %@)[name = string(\"%@\")];\n", SNN, mXraw, cXleZ, mXraw];
-            NSString *mX = B.bin("mul", SNN, notY, mXraw);
-            NSString *mZ = B.bin("mul", SNN, notY, B.bin("sub", SNN, @"c_one", mXraw));
+            NSString *mY    = B.sel(SNN, @"c_one", @"c_zero", cYbest);
+            NSString *notY  = B.bin("sub", SNN, @"c_one", mY);
+            NSString *mXraw = B.sel(SNN, @"c_one", @"c_zero", cXleZ);
+            NSString *mX    = B.bin("mul", SNN, notY, mXraw);
+            NSString *mZ    = B.bin("mul", SNN, notY, B.bin("sub", SNN, @"c_one", mXraw));
 
-            NSString *gDx = [NSString stringWithFormat:@"v%d", B.id++];
-            [mil appendFormat:@"        tensor<bool, %s> %@ = greater_equal(x = %@, y = c_zero)[name = string(\"%@\")];\n", SNN, gDx, dx, gDx];
-            NSString *sDx = [NSString stringWithFormat:@"v%d", B.id++];
-            [mil appendFormat:@"        tensor<fp16, %s> %@ = select(a = c_one, b = c_neg1, cond = %@)[name = string(\"%@\")];\n", SNN, sDx, gDx, sDx];
-
-            NSString *gDy = [NSString stringWithFormat:@"v%d", B.id++];
-            [mil appendFormat:@"        tensor<bool, %s> %@ = greater_equal(x = %@, y = c_zero)[name = string(\"%@\")];\n", SNN, gDy, dy, gDy];
-            NSString *isAbove = [NSString stringWithFormat:@"v%d", B.id++];
-            [mil appendFormat:@"        tensor<fp16, %s> %@ = select(a = c_sup, b = c_zero, cond = %@)[name = string(\"%@\")];\n", SNN, isAbove, gDy, isAbove];
-
-            NSString *gDz = [NSString stringWithFormat:@"v%d", B.id++];
-            [mil appendFormat:@"        tensor<bool, %s> %@ = greater_equal(x = %@, y = c_zero)[name = string(\"%@\")];\n", SNN, gDz, dz, gDz];
-            NSString *sDz = [NSString stringWithFormat:@"v%d", B.id++];
-            [mil appendFormat:@"        tensor<fp16, %s> %@ = select(a = c_one, b = c_neg1, cond = %@)[name = string(\"%@\")];\n", SNN, sDz, gDz, sDz];
+            NSString *sDx     = B.sel(SNN, @"c_one", @"c_neg1", B.cmp("greater_equal", SNN, dx, @"c_zero"));
+            NSString *isAbove = B.sel(SNN, @"c_sup", @"c_zero", B.cmp("greater_equal", SNN, dy, @"c_zero"));
+            NSString *sDz     = B.sel(SNN, @"c_one", @"c_neg1", B.cmp("greater_equal", SNN, dz, @"c_zero"));
 
             NSString *corX = B.rsum(SC, B.bin("mul", SNN, B.bin("mul", SNN, B.bin("mul", SNN, B.bin("mul", SNN, ovAll, mX), sDx), B.bin("mul", SNN, ox, wFrac)), @"c_latr"), "redAx");
             NSString *corYMat = B.bin("mul", SNN, B.bin("mul", SNN, B.bin("mul", SNN, ovAll, mY), oy), isAbove);
