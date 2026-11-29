@@ -77,6 +77,10 @@ verify-battlefield: tests/verify_battlefield_scale
 tests/verify_battlefield_scale: $(ENGINE_SRCS) tests/verify_battlefield_scale.mm
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) $(ENGINE_SRCS) tests/verify_battlefield_scale.mm -o tests/verify_battlefield_scale
 
+verify-zero-cpu: build/libstarphysics.a tests/verify_zero_cpu.mm
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) -framework Metal tests/verify_zero_cpu.mm build/libstarphysics.a -o tests/verify_zero_cpu
+	./tests/verify_zero_cpu
+
 app: ANEPhysics.app/Contents/MacOS/ANEPhysics
 
 ANEPhysics.app/Contents/MacOS/ANEPhysics: $(ENGINE_SRCS) app/ANEPhysicsApp.mm
@@ -98,6 +102,6 @@ install: app
 	mv ANEPhysics.app /Applications/ANEPhysics.app
 
 clean:
-	rm -rf build tests/verify_ane_only tests/verify_full_suite tests/verify_gameplay_ane tests/verify_obb_3d tests/verify_trimesh_capsule tests/verify_massive_particles tests/verify_star_sdk_solvers tests/verify_battlefield_scale tests/verify_c_sdk tests/bench_gpu_offload ANEPhysics.app
+	rm -rf build tests/verify_ane_only tests/verify_full_suite tests/verify_gameplay_ane tests/verify_obb_3d tests/verify_trimesh_capsule tests/verify_massive_particles tests/verify_star_sdk_solvers tests/verify_battlefield_scale tests/verify_zero_cpu tests/verify_c_sdk tests/bench_gpu_offload ANEPhysics.app
 
-.PHONY: all lib verify verify-sdk verify-particles verify-flagship verify-battlefield bench-offload verify-full verify-gameplay verify-obb verify-trimesh app install clean
+.PHONY: all lib verify verify-sdk verify-zero-cpu verify-particles verify-flagship verify-battlefield bench-offload verify-full verify-gameplay verify-obb verify-trimesh app install clean

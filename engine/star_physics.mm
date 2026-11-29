@@ -52,6 +52,16 @@ double sp_step_dual_multi(SPKernel *k0, int steps0, SPKernel *k1, int steps1, do
 bool sp_step_async_metal(SPKernel *k, void *signal_mtl_shared_event, uint64_t signal_value, void *wait_mtl_shared_event, uint64_t wait_value, char *err_buf, size_t err_size) {
     return ane_step_async_hw_sync(as_ane(k), signal_mtl_shared_event, signal_value, wait_mtl_shared_event, wait_value, err_buf, err_size);
 }
+bool sp_step_async_chain_metal(SPKernel *k, int steps, void *lane_mtl_shared_event, uint64_t *io_lane_seq, void *gpu_done_mtl_shared_event, uint64_t gpu_wait_value, char *err_buf, size_t err_size) {
+    return ane_step_async_chain_multi(as_ane(k), steps, lane_mtl_shared_event, io_lane_seq, gpu_done_mtl_shared_event, gpu_wait_value, err_buf, err_size);
+}
+void sp_write_cmd(SPKernel *k, const SPCommandPacket *cmd) {
+    if (!k || !cmd) return;
+    ane_write_cmd_f32(as_ane(k), &cmd->gravity_y, 16);
+}
+void sp_get_cache_stats(uint64_t *hits, uint64_t *misses) { ane_get_cache_stats(hits, misses); }
+uint64_t sp_get_cpu_state_lock_count(void) { return ane_get_cpu_state_lock_count(); }
+void sp_reset_cpu_state_lock_count(void) { ane_reset_cpu_state_lock_count(); }
 
 size_t sp_state_elem_count(SPKernel *k) { return ane_state_elem_count(as_ane(k)); }
 void *sp_lock_state_fp16(SPKernel *k, bool read_only) { return (void *)ane_lock_state_fp16(as_ane(k), read_only); }
@@ -104,6 +114,14 @@ SPKernel *sp_create_ccd_bullets_3d(int num_slots, float dt, float restitution, c
 
 SPKernel *sp_create_dynamic_trimesh_3d(int num_slots, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size) {
     return as_sp(physics_compile_dynamic_trimesh_3d(num_slots, dt, half_arena, floor_y, gravity, 3600.0f, 50.0f, 900.0f, 20.0f, 0.995f, err_buf, err_size));
+}
+
+SPKernel *sp_create_rigid_bodies_cmd_3d(int num_bodies, float dt, float half_arena, float floor_y, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_rigid_bodies_cmd_3d(num_bodies, dt, half_arena, floor_y, 920.0f, 15.0f, 520.0f, 0.995f, 0.055f, err_buf, err_size));
+}
+
+SPKernel *sp_create_vehicles_cmd_3d(int num_vehicles, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_vehicles_cmd_3d(num_vehicles, dt, half_arena, floor_y, gravity, 140.0f, 14.0f, 0.55f, 14.0f, 4.5f, 0.35f, 40.0f, err_buf, err_size));
 }
 
 SPKernel *sp_create_gameplay_3d(int num_bodies, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size) {
@@ -304,4 +322,199 @@ int sp_particle_stream_chunk_count(SPParticleStream *ps) {
 SPKernel *sp_particle_stream_chunk_kernel(SPParticleStream *ps, int chunk_idx) {
     if (!ps || chunk_idx < 0 || chunk_idx >= (int)ps->chunks.size()) return NULL;
     return as_sp(ps->chunks[chunk_idx]);
+}
+
+struct SPWorldBus {
+    SPSceneManifest manifest;
+    ANEKernel *kernels[SP_MOD_COUNT];
+    void *cmdRing[8];
+    int cmdRingIdx;
+    int numANEs;
+};
+
+SPSceneManifest sp_scene_manifest_default(uint32_t module_mask) {
+    SPSceneManifest m;
+    memset(&m, 0, sizeof(m));
+    m.module_mask = module_mask;
+    m.dt = 1.0f / 120.0f;
+    m.half_arena = 5.2f;
+    m.floor_y = -2.5f;
+    m.gravity = 9.8f;
+    m.rigid_bodies = 256;
+    m.xpbd_bodies = 64;
+    m.xpbd_iters = 2;
+    m.obb_boxes = 64;
+    m.vehicles = 32;
+    m.neural_bodies = 256;
+    m.particle_batch = 1;
+    m.particle_grid = 256;
+    m.hair_strands = 256;
+    m.hair_segments = 32;
+    m.fluid_size = 128;
+    m.blast_size = 128;
+    return m;
+}
+
+static ANEKernel *compile_bus_module(const SPSceneManifest &m, SPModuleKind mod, void *cmdSurf, char *err_buf, size_t err_size) {
+    ANEKernel *k = NULL;
+    switch (mod) {
+        case SP_MOD_RIGID_CMD:
+            k = physics_compile_rigid_bodies_cmd_3d(m.rigid_bodies, m.dt, m.half_arena, m.floor_y, 920.0f, 15.0f, 520.0f, 0.995f, 0.055f, err_buf, err_size);
+            if (k && cmdSurf) ane_bind_shared_cmd_surface(k, cmdSurf);
+            break;
+        case SP_MOD_XPBD_BREAKABLE:
+            k = physics_compile_xpbd_breakable_3d(m.xpbd_bodies, m.xpbd_iters, m.dt, m.half_arena, m.floor_y, m.gravity, 0.25f, 0.45f, 0.992f, err_buf, err_size);
+            break;
+        case SP_MOD_OBB:
+            k = physics_compile_obb_3d(m.obb_boxes, m.dt, m.half_arena, m.floor_y, m.gravity, 900.0f, 32.0f, 16.0f, 900.0f, 28.0f, 14.0f, 0.996f, 0.985f, err_buf, err_size);
+            break;
+        case SP_MOD_VEHICLES_CMD:
+            k = physics_compile_vehicles_cmd_3d(m.vehicles, m.dt, m.half_arena, m.floor_y, m.gravity, 140.0f, 14.0f, 0.55f, 14.0f, 4.5f, 0.35f, 40.0f, err_buf, err_size);
+            if (k && cmdSurf) ane_bind_shared_cmd_surface(k, cmdSurf);
+            break;
+        case SP_MOD_NEURAL_SDF:
+            k = physics_compile_neural_sdf_world_3d(m.neural_bodies, m.dt, m.half_arena, m.gravity, 650.0f, 18.0f, 700.0f, 14.0f, 0.994f, err_buf, err_size);
+            break;
+        case SP_MOD_PARTICLES:
+            k = physics_compile_particles_massive_3d(m.particle_batch, m.particle_grid, m.particle_grid, 4, m.dt, m.half_arena, m.floor_y, m.gravity, 4.5f, 0.9f, 7.5f, 0.992f, NULL, 0, err_buf, err_size);
+            break;
+        case SP_MOD_HAIR:
+            k = physics_compile_hair_strands(m.hair_segments, m.hair_strands, 8, m.dt, 38.0f, 8.0f, 0.990f, m.gravity, 0.45f, 0.30f, err_buf, err_size);
+            break;
+        case SP_MOD_FLUID:
+            k = physics_compile_fluid_navier_stokes(m.fluid_size, 4, m.dt, 0.025f, 0.995f, 0.16f, err_buf, err_size);
+            break;
+        case SP_MOD_BLAST:
+            k = physics_compile_destruction_blast(m.blast_size, 4, 0.72f, 0.85f, err_buf, err_size);
+            break;
+        case SP_MOD_CLOTH:
+            k = physics_compile_cloth_mesh(64, 6, m.dt, 42.0f, 0.991f, m.gravity, 0.28f, err_buf, err_size);
+            break;
+        case SP_MOD_SOFTBODY:
+            k = physics_compile_softbody_3d(6, m.dt, 34.0f, 0.991f, m.gravity, m.floor_y, err_buf, err_size);
+            break;
+        case SP_MOD_WAVE:
+            k = physics_compile_wave_tank(m.blast_size, 8, 0.996f, 0.22f, err_buf, err_size);
+            break;
+        case SP_MOD_NBODY:
+            k = physics_compile_nbody_gravity_3d(256, m.dt, 1.2f, 0.22f, 0.9996f, err_buf, err_size);
+            break;
+        case SP_MOD_RAGDOLLS:
+            k = physics_compile_ragdoll_swarm_3d(32, m.dt, m.half_arena, m.floor_y, m.gravity, 340.0f, 850.0f, 16.0f, 520.0f, err_buf, err_size);
+            break;
+        case SP_MOD_CCD_BULLETS:
+            k = physics_compile_ccd_bullets_3d(64, m.dt, 0.35f, err_buf, err_size);
+            break;
+        case SP_MOD_DYNAMIC_TRIMESH:
+            k = physics_compile_dynamic_trimesh_3d(64, m.dt, m.half_arena, m.floor_y, m.gravity, 3600.0f, 50.0f, 900.0f, 20.0f, 0.995f, err_buf, err_size);
+            break;
+        default:
+            break;
+    }
+    return k;
+}
+
+SPWorldBus *sp_bus_create(const SPSceneManifest *manifest, char *err_buf, size_t err_size) {
+    if (!ane_init_runtime()) return NULL;
+    SPWorldBus *bus = new SPWorldBus();
+    memset(bus->kernels, 0, sizeof(bus->kernels));
+    bus->manifest = manifest ? *manifest : sp_scene_manifest_default(0);
+    bus->cmdRingIdx = 0;
+    for (int r = 0; r < 8; r++) bus->cmdRing[r] = ane_create_cmd_surface(32);
+    ANEHardwareInfo hw = ane_query_hardware_info();
+    bus->numANEs = hw.numANEs > 0 ? hw.numANEs : 1;
+
+    SPCommandPacket defCmd;
+    memset(&defCmd, 0, sizeof(defCmd));
+    defCmd.gravity_y = -bus->manifest.gravity;
+    defCmd.dt_scale = 1.0f;
+    ane_write_cmd_surface_f32(bus->cmdRing[0], &defCmd.gravity_y, 16);
+
+    for (int i = 0; i < SP_MOD_COUNT; i++) {
+        if (bus->manifest.module_mask & (1u << i)) {
+            if (!sp_bus_load_module(bus, (SPModuleKind)i, err_buf, err_size)) {
+                sp_bus_destroy(bus);
+                return NULL;
+            }
+        }
+    }
+    return bus;
+}
+
+void sp_bus_destroy(SPWorldBus *bus) {
+    if (!bus) return;
+    for (int i = 0; i < SP_MOD_COUNT; i++) {
+        if (bus->kernels[i]) ane_destroy_kernel(bus->kernels[i]);
+    }
+    for (int r = 0; r < 8; r++) {
+        if (bus->cmdRing[r]) ane_release_cmd_surface(bus->cmdRing[r]);
+    }
+    delete bus;
+}
+
+bool sp_bus_load_module(SPWorldBus *bus, SPModuleKind mod, char *err_buf, size_t err_size) {
+    if (!bus || mod < 0 || mod >= SP_MOD_COUNT) return false;
+    if (bus->kernels[mod]) return true;
+    ANEKernel *k = compile_bus_module(bus->manifest, mod, bus->cmdRing[bus->cmdRingIdx], err_buf, err_size);
+    if (!k) return false;
+    bus->kernels[mod] = k;
+    return true;
+}
+
+void sp_bus_unload_module(SPWorldBus *bus, SPModuleKind mod) {
+    if (!bus || mod < 0 || mod >= SP_MOD_COUNT) return;
+    if (bus->kernels[mod]) {
+        ane_destroy_kernel(bus->kernels[mod]);
+        bus->kernels[mod] = NULL;
+    }
+}
+
+bool sp_bus_is_loaded(const SPWorldBus *bus, SPModuleKind mod) {
+    if (!bus || mod < 0 || mod >= SP_MOD_COUNT) return false;
+    return bus->kernels[mod] != NULL;
+}
+
+SPKernel *sp_bus_get_kernel(const SPWorldBus *bus, SPModuleKind mod) {
+    if (!bus || mod < 0 || mod >= SP_MOD_COUNT) return NULL;
+    return as_sp(bus->kernels[mod]);
+}
+
+int sp_bus_active_module_count(const SPWorldBus *bus) {
+    if (!bus) return 0;
+    int c = 0;
+    for (int i = 0; i < SP_MOD_COUNT; i++) if (bus->kernels[i]) c++;
+    return c;
+}
+
+void sp_bus_set_command(SPWorldBus *bus, const SPCommandPacket *cmd) {
+    if (!bus || !cmd) return;
+    bus->cmdRingIdx = (bus->cmdRingIdx + 1) & 7;
+    void *surf = bus->cmdRing[bus->cmdRingIdx];
+    ane_write_cmd_surface_f32(surf, &cmd->gravity_y, 16);
+    for (int i = 0; i < SP_MOD_COUNT; i++) {
+        if (bus->kernels[i]) ane_bind_shared_cmd_surface(bus->kernels[i], surf);
+    }
+}
+
+bool sp_bus_step_async_metal(
+    SPWorldBus *bus,
+    SPModuleKind mod_ane0, int steps0, void *ev0, uint64_t *seq0,
+    SPModuleKind mod_ane1, int steps1, void *ev1, uint64_t *seq1,
+    void *gpu_done_ev, uint64_t gpu_wait_val,
+    char *err_buf, size_t err_size
+) {
+    if (!bus) return false;
+    ANEKernel *k0 = (mod_ane0 >= 0 && mod_ane0 < SP_MOD_COUNT) ? bus->kernels[mod_ane0] : NULL;
+    ANEKernel *k1 = (mod_ane1 >= 0 && mod_ane1 < SP_MOD_COUNT) ? bus->kernels[mod_ane1] : NULL;
+    bool ok = true;
+    if (k0 && steps0 > 0 && ev0 && seq0) {
+        ok = ane_step_async_chain_multi(k0, steps0, ev0, seq0, gpu_done_ev, gpu_wait_val, err_buf, err_size);
+        if (!ok) return false;
+    }
+    if (k1 && steps1 > 0 && ev1 && seq1) {
+        void *depEv = (bus->numANEs < 2 && k0 && ev0 && seq0) ? ev0 : gpu_done_ev;
+        uint64_t depVal = (bus->numANEs < 2 && k0 && ev0 && seq0) ? *seq0 : gpu_wait_val;
+        ok = ane_step_async_chain_multi(k1, steps1, ev1, seq1, depEv, depVal, err_buf, err_size);
+    }
+    return ok;
 }

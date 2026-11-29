@@ -54,6 +54,7 @@ make verify-trimesh     # Möller–Trumbore ray-triangle, 30° ramp capsule cli
 make verify-particles   # 1M, 2.1M, 4.2M & 8.4M colliding 3D particle Dual-ANE benchmark
 make verify-flagship    # Arbitrary joints, 64 3D vehicles, 256 sweeps/overlaps, Neural SDF & 8,192 tiled
 make verify-battlefield # Hard breakable XPBD collapse, Mach-2 CCD, live dynamic TriMesh & Dual-ANE 1M debris
+make verify-zero-cpu    # Persistent ANE cache, modular SPWorldBus, 0-CPU-lock async HW chaining & aligned Neural SDF
 make bench-offload      # Zero-copy, MTLSharedEvent HW sync, GPU-offload & gameplay-latency benchmarks
 make install            # Build compressed lazy-loaded ANEPhysics.app (17 live tabs) -> /Applications/
 ```

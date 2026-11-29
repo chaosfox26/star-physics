@@ -73,6 +73,10 @@ ANEKernel *physics_compile_ccd_bullets_3d(int numSlots, float dt, float restitut
 
 ANEKernel *physics_compile_dynamic_trimesh_3d(int numSlots, float dt, float halfArena, float floorY, float gravity, float kTri, float dTri, float kCol, float colDamp, float airDamp, char *errBuf, size_t errBufSize);
 
+ANEKernel *physics_compile_rigid_bodies_cmd_3d(int numBodies, float dt, float halfArena, float floorY, float kCol, float colDamp, float kWall, float airDamp, float floorFric, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_vehicles_cmd_3d(int numVehicles, float dt, float halfArena, float floorY, float gravity, float kSusp, float dSusp, float restLen, float driveForce, float latGrip, float steerRate, float kCol, char *errBuf, size_t errBufSize);
+
 #ifdef __cplusplus
 }
 #endif

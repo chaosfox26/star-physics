@@ -39,10 +39,26 @@ ANEKernel *ane_compile_mil(
     size_t errBufSize
 );
 
+ANEKernel *ane_compile_mil_with_cmd(
+    const char *milText,
+    const ANEWeightBlob *weights,
+    size_t numWeights,
+    size_t stateElemsFP16,
+    size_t cmdElemsFP16,
+    char *errBuf,
+    size_t errBufSize
+);
+
 void ane_destroy_kernel(ANEKernel *k);
 
 void ane_write_state_f32(ANEKernel *k, const float *srcF32, size_t count);
 void ane_read_state_f32(ANEKernel *k, float *dstF32, size_t count);
+
+void ane_write_cmd_f32(ANEKernel *k, const float *cmdF32, size_t count);
+bool ane_bind_shared_cmd_surface(ANEKernel *k, void *ioSurfaceRef);
+void *ane_create_cmd_surface(size_t cmdElemsFP16);
+void ane_release_cmd_surface(void *ioSurfaceRef);
+void ane_write_cmd_surface_f32(void *ioSurfaceRef, const float *cmdF32, size_t count);
 
 __fp16 *ane_lock_state_fp16(ANEKernel *k, bool readOnly);
 void ane_unlock_state_fp16(ANEKernel *k, bool readOnly);
@@ -62,8 +78,35 @@ bool ane_step_async_hw_sync(
     size_t errBufSize
 );
 
+bool ane_step_async_hw_sync_ex(
+    ANEKernel *k,
+    void *signalMtlSharedEvent,
+    uint64_t signalValue,
+    void *waitMtlSharedEvent1,
+    uint64_t waitValue1,
+    void *waitMtlSharedEvent2,
+    uint64_t waitValue2,
+    char *errBuf,
+    size_t errBufSize
+);
+
+bool ane_step_async_chain_multi(
+    ANEKernel *k,
+    int steps,
+    void *laneMtlSharedEvent,
+    uint64_t *ioLaneSeq,
+    void *gpuDoneMtlSharedEvent,
+    uint64_t gpuWaitValue,
+    char *errBuf,
+    size_t errBufSize
+);
+
 double ane_step_dual(ANEKernel *k0, ANEKernel *k1, double *us0, double *us1);
 double ane_step_dual_multi(ANEKernel *k0, int steps0, ANEKernel *k1, int steps1, double *us0, double *us1);
+
+void ane_get_cache_stats(uint64_t *hits, uint64_t *misses);
+uint64_t ane_get_cpu_state_lock_count(void);
+void ane_reset_cpu_state_lock_count(void);
 
 bool ane_verify_fail_closed(char *msgBuf, size_t msgBufSize);
 

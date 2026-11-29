@@ -9,6 +9,7 @@
 #import <string.h>
 #import <stdlib.h>
 #import <unistd.h>
+#import <atomic>
 
 static bool g_aneLoaded = false;
 static Class g_DevInfo = nil;
@@ -20,6 +21,9 @@ static Class g_SigEvCls = nil;
 static Class g_WaitEvCls = nil;
 static Class g_SharedEvsCls = nil;
 static mach_timebase_info_data_t g_tb = {0, 0};
+static std::atomic<uint64_t> g_cacheHits{0};
+static std::atomic<uint64_t> g_cacheMisses{0};
+static std::atomic<uint64_t> g_cpuStateLocks{0};
 
 static inline uint16_t f32_to_f16(float f) {
     __fp16 h = (__fp16)f;
@@ -46,19 +50,70 @@ static IOSurfaceRef create_ane_surface(size_t bytes) {
     return IOSurfaceCreate((__bridge CFDictionaryRef)props);
 }
 
+static size_t align_page_bytes(size_t elemsFP16) {
+    size_t pageSz = (size_t)getpagesize();
+    size_t rawBytes = elemsFP16 * sizeof(uint16_t);
+    if (rawBytes < pageSz) rawBytes = pageSz;
+    return ((rawBytes + pageSz - 1) / pageSz) * pageSz;
+}
+
+#define ANE_CMD_RING_SIZE 8
+
 struct ANEKernel {
     void *modelPtr;
-    void *tmpDirPtr;
     IOSurfaceRef surfA;
     IOSurfaceRef surfB;
+    IOSurfaceRef cmdRing[ANE_CMD_RING_SIZE];
+    void *objCmdRing[ANE_CMD_RING_SIZE];
+    int cmdRingIdx;
+    IOSurfaceRef sharedCmdSurf;
+    void *objSharedCmdPtr;
     void *objAPtr;
     void *objBPtr;
     void *reqABPtr;
     void *reqBAPtr;
     size_t numElems;
     size_t numBytes;
+    size_t cmdElems;
     int currentIdx;
 };
+
+static inline void *active_cmd_obj(const ANEKernel *k) {
+    if (k->objSharedCmdPtr) return k->objSharedCmdPtr;
+    return k->objCmdRing[k->cmdRingIdx];
+}
+
+static void rebuild_sync_requests(ANEKernel *k) {
+    id model = (__bridge id)k->modelPtr;
+    id objA = (__bridge id)k->objAPtr;
+    id objB = (__bridge id)k->objBPtr;
+    if (k->reqABPtr) { (void)(__bridge_transfer id)k->reqABPtr; k->reqABPtr = NULL; }
+    if (k->reqBAPtr) { (void)(__bridge_transfer id)k->reqBAPtr; k->reqBAPtr = NULL; }
+
+    id reqAB = nil, reqBA = nil;
+    void *cmdObjPtr = active_cmd_obj(k);
+    if (cmdObjPtr) {
+        id objC = (__bridge id)cmdObjPtr;
+        reqAB = ((id(*)(id, SEL, id, id, id, id, id, id))objc_msgSend)(
+            g_ReqCls, @selector(requestWithInputs:inputIndices:outputs:outputIndices:perfStats:procedureIndex:),
+            @[objA, objC], @[@0, @1], @[objB], @[@0], nil, @0);
+        reqBA = ((id(*)(id, SEL, id, id, id, id, id, id))objc_msgSend)(
+            g_ReqCls, @selector(requestWithInputs:inputIndices:outputs:outputIndices:perfStats:procedureIndex:),
+            @[objB, objC], @[@0, @1], @[objA], @[@0], nil, @0);
+    } else {
+        reqAB = ((id(*)(id, SEL, id, id, id, id, id, id))objc_msgSend)(
+            g_ReqCls, @selector(requestWithInputs:inputIndices:outputs:outputIndices:perfStats:procedureIndex:),
+            @[objA], @[@0], @[objB], @[@0], nil, @0);
+        reqBA = ((id(*)(id, SEL, id, id, id, id, id, id))objc_msgSend)(
+            g_ReqCls, @selector(requestWithInputs:inputIndices:outputs:outputIndices:perfStats:procedureIndex:),
+            @[objB], @[@0], @[objA], @[@0], nil, @0);
+    }
+    NSError *err = nil;
+    ((BOOL(*)(id, SEL, id, BOOL, NSError **))objc_msgSend)(model, @selector(mapIOSurfacesWithRequest:cacheInference:error:), reqAB, YES, &err);
+    ((BOOL(*)(id, SEL, id, BOOL, NSError **))objc_msgSend)(model, @selector(mapIOSurfacesWithRequest:cacheInference:error:), reqBA, YES, &err);
+    k->reqABPtr = (void *)CFBridgingRetain(reqAB);
+    k->reqBAPtr = (void *)CFBridgingRetain(reqBA);
+}
 
 bool ane_init_runtime(void) {
     if (g_aneLoaded) return true;
@@ -136,11 +191,44 @@ uint8_t *ane_make_fp16_blob(const float *vals, size_t count, size_t *outBytes) {
     return p;
 }
 
-ANEKernel *ane_compile_mil(
+static bool stage_and_compile_model(
+    id model,
+    NSData *milData,
+    const ANEWeightBlob *weights,
+    size_t numWeights,
+    char *errBuf,
+    size_t errBufSize
+) {
+    NSString *hexId = ((id(*)(id, SEL))objc_msgSend)(model, @selector(hexStringIdentifier));
+    NSString *tmpDir = [NSTemporaryDirectory() stringByAppendingPathComponent:hexId];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:[tmpDir stringByAppendingPathComponent:@"weights"] withIntermediateDirectories:YES attributes:nil error:nil];
+    [milData writeToFile:[tmpDir stringByAppendingPathComponent:@"model.mil"] atomically:YES];
+    for (size_t i = 0; i < numWeights; i++) {
+        NSString *vp = [NSString stringWithUTF8String:weights[i].virtualPath];
+        NSString *rel = [vp stringByReplacingOccurrencesOfString:@"@model_path/" withString:@""];
+        NSString *fullPath = [tmpDir stringByAppendingPathComponent:rel];
+        [fm createDirectoryAtPath:[fullPath stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
+        NSData *wd = [NSData dataWithBytes:weights[i].data length:weights[i].size];
+        [wd writeToFile:fullPath atomically:YES];
+    }
+    NSError *err = nil;
+    BOOL ok = ((BOOL(*)(id, SEL, unsigned int, id, NSError **))objc_msgSend)(
+        model, @selector(compileWithQoS:options:error:), 21, @{}, &err);
+    [fm removeItemAtPath:tmpDir error:nil];
+    if (!ok) {
+        if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "ANE compile rejected: %s", err ? err.localizedDescription.UTF8String : "unknown");
+        return false;
+    }
+    return true;
+}
+
+ANEKernel *ane_compile_mil_with_cmd(
     const char *milText,
     const ANEWeightBlob *weights,
     size_t numWeights,
     size_t stateElemsFP16,
+    size_t cmdElemsFP16,
     char *errBuf,
     size_t errBufSize
 ) {
@@ -170,92 +258,152 @@ ANEKernel *ane_compile_mil(
             return NULL;
         }
 
-        NSString *hexId = ((id(*)(id, SEL))objc_msgSend)(model, @selector(hexStringIdentifier));
-        NSString *tmpDir = [NSTemporaryDirectory() stringByAppendingPathComponent:hexId];
-        NSFileManager *fm = [NSFileManager defaultManager];
-        [fm createDirectoryAtPath:[tmpDir stringByAppendingPathComponent:@"weights"] withIntermediateDirectories:YES attributes:nil error:nil];
-        [milData writeToFile:[tmpDir stringByAppendingPathComponent:@"model.mil"] atomically:YES];
-        for (size_t i = 0; i < numWeights; i++) {
-            NSString *vp = [NSString stringWithUTF8String:weights[i].virtualPath];
-            NSString *rel = [vp stringByReplacingOccurrencesOfString:@"@model_path/" withString:@""];
-            NSString *fullPath = [tmpDir stringByAppendingPathComponent:rel];
-            [fm createDirectoryAtPath:[fullPath stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
-            NSData *wd = [NSData dataWithBytes:weights[i].data length:weights[i].size];
-            [wd writeToFile:fullPath atomically:YES];
-        }
-
         NSError *err = nil;
-        BOOL ok = ((BOOL(*)(id, SEL, unsigned int, id, NSError **))objc_msgSend)(
-            model, @selector(compileWithQoS:options:error:), 21, @{}, &err);
-        if (!ok) {
-            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "ANE compile rejected: %s", err ? err.localizedDescription.UTF8String : "unknown");
-            [fm removeItemAtPath:tmpDir error:nil];
-            return NULL;
+        BOOL cached = ((BOOL(*)(id, SEL))objc_msgSend)(model, @selector(compiledModelExists));
+        BOOL loadOk = NO;
+        if (cached) {
+            loadOk = ((BOOL(*)(id, SEL, unsigned int, id, NSError **))objc_msgSend)(
+                model, @selector(loadWithQoS:options:error:), 21, @{}, &err);
+            if (loadOk) {
+                g_cacheHits.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                ((void(*)(id, SEL))objc_msgSend)(model, @selector(purgeCompiledModel));
+                cached = NO;
+            }
+        }
+        if (!cached) {
+            g_cacheMisses.fetch_add(1, std::memory_order_relaxed);
+            if (!stage_and_compile_model(model, milData, weights, numWeights, errBuf, errBufSize)) {
+                return NULL;
+            }
+            loadOk = ((BOOL(*)(id, SEL, unsigned int, id, NSError **))objc_msgSend)(
+                model, @selector(loadWithQoS:options:error:), 21, @{}, &err);
+            if (!loadOk) {
+                if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "ANE load failed: %s", err ? err.localizedDescription.UTF8String : "unknown");
+                return NULL;
+            }
         }
 
-        ok = ((BOOL(*)(id, SEL, unsigned int, id, NSError **))objc_msgSend)(
-            model, @selector(loadWithQoS:options:error:), 21, @{}, &err);
-        if (!ok) {
-            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "ANE load failed: %s", err ? err.localizedDescription.UTF8String : "unknown");
-            [fm removeItemAtPath:tmpDir error:nil];
-            return NULL;
-        }
-
-        size_t pageSz = (size_t)getpagesize();
-        size_t rawBytes = stateElemsFP16 * sizeof(uint16_t);
-        size_t nBytes = ((rawBytes + pageSz - 1) / pageSz) * pageSz;
+        size_t nBytes = align_page_bytes(stateElemsFP16);
         IOSurfaceRef surfA = create_ane_surface(nBytes);
         IOSurfaceRef surfB = create_ane_surface(nBytes);
-
         id objA = ((id(*)(id, SEL, IOSurfaceRef))objc_msgSend)(g_SurfCls, @selector(objectWithIOSurface:), surfA);
         id objB = ((id(*)(id, SEL, IOSurfaceRef))objc_msgSend)(g_SurfCls, @selector(objectWithIOSurface:), surfB);
 
-        id reqAB = ((id(*)(id, SEL, id, id, id, id, id, id))objc_msgSend)(
-            g_ReqCls, @selector(requestWithInputs:inputIndices:outputs:outputIndices:perfStats:procedureIndex:),
-            @[objA], @[@0], @[objB], @[@0], nil, @0);
-        id reqBA = ((id(*)(id, SEL, id, id, id, id, id, id))objc_msgSend)(
-            g_ReqCls, @selector(requestWithInputs:inputIndices:outputs:outputIndices:perfStats:procedureIndex:),
-            @[objB], @[@0], @[objA], @[@0], nil, @0);
-
-        ((BOOL(*)(id, SEL, id, BOOL, NSError **))objc_msgSend)(model, @selector(mapIOSurfacesWithRequest:cacheInference:error:), reqAB, YES, &err);
-        ((BOOL(*)(id, SEL, id, BOOL, NSError **))objc_msgSend)(model, @selector(mapIOSurfacesWithRequest:cacheInference:error:), reqBA, YES, &err);
-
         ANEKernel *k = (ANEKernel *)calloc(1, sizeof(ANEKernel));
         k->modelPtr = (void *)CFBridgingRetain(model);
-        k->tmpDirPtr = (void *)CFBridgingRetain(tmpDir);
         k->surfA = surfA;
         k->surfB = surfB;
         k->objAPtr = (void *)CFBridgingRetain(objA);
         k->objBPtr = (void *)CFBridgingRetain(objB);
-        k->reqABPtr = (void *)CFBridgingRetain(reqAB);
-        k->reqBAPtr = (void *)CFBridgingRetain(reqBA);
+        if (cmdElemsFP16 > 0) {
+            size_t cBytes = align_page_bytes(cmdElemsFP16);
+            for (int r = 0; r < ANE_CMD_RING_SIZE; r++) {
+                IOSurfaceRef cs = create_ane_surface(cBytes);
+                IOSurfaceLock(cs, 0, NULL);
+                memset(IOSurfaceGetBaseAddress(cs), 0, cBytes);
+                IOSurfaceUnlock(cs, 0, NULL);
+                id oc = ((id(*)(id, SEL, IOSurfaceRef))objc_msgSend)(g_SurfCls, @selector(objectWithIOSurface:), cs);
+                k->cmdRing[r] = cs;
+                k->objCmdRing[r] = (void *)CFBridgingRetain(oc);
+            }
+        }
         k->numElems = stateElemsFP16;
         k->numBytes = nBytes;
+        k->cmdElems = cmdElemsFP16;
         k->currentIdx = 0;
+        rebuild_sync_requests(k);
         return k;
     }
+}
+
+ANEKernel *ane_compile_mil(
+    const char *milText,
+    const ANEWeightBlob *weights,
+    size_t numWeights,
+    size_t stateElemsFP16,
+    char *errBuf,
+    size_t errBufSize
+) {
+    return ane_compile_mil_with_cmd(milText, weights, numWeights, stateElemsFP16, 0, errBuf, errBufSize);
 }
 
 void ane_destroy_kernel(ANEKernel *k) {
     if (!k) return;
     @autoreleasepool {
         id model = (__bridge_transfer id)k->modelPtr;
-        NSString *tmpDir = (__bridge_transfer NSString *)k->tmpDirPtr;
         (void)(__bridge_transfer id)k->objAPtr;
         (void)(__bridge_transfer id)k->objBPtr;
-        (void)(__bridge_transfer id)k->reqABPtr;
-        (void)(__bridge_transfer id)k->reqBAPtr;
+        for (int r = 0; r < ANE_CMD_RING_SIZE; r++) {
+            if (k->objCmdRing[r]) (void)(__bridge_transfer id)k->objCmdRing[r];
+            if (k->cmdRing[r]) CFRelease(k->cmdRing[r]);
+        }
+        if (k->objSharedCmdPtr) (void)(__bridge_transfer id)k->objSharedCmdPtr;
+        if (k->sharedCmdSurf) CFRelease(k->sharedCmdSurf);
+        if (k->reqABPtr) (void)(__bridge_transfer id)k->reqABPtr;
+        if (k->reqBAPtr) (void)(__bridge_transfer id)k->reqBAPtr;
         NSError *err = nil;
         ((BOOL(*)(id, SEL, unsigned int, NSError **))objc_msgSend)(model, @selector(unloadWithQoS:error:), 21, &err);
-        [[NSFileManager defaultManager] removeItemAtPath:tmpDir error:nil];
         if (k->surfA) CFRelease(k->surfA);
         if (k->surfB) CFRelease(k->surfB);
     }
     free(k);
 }
 
+void *ane_create_cmd_surface(size_t cmdElemsFP16) {
+    size_t cBytes = align_page_bytes(cmdElemsFP16 > 0 ? cmdElemsFP16 : 32);
+    IOSurfaceRef s = create_ane_surface(cBytes);
+    if (s) {
+        IOSurfaceLock(s, 0, NULL);
+        memset(IOSurfaceGetBaseAddress(s), 0, cBytes);
+        IOSurfaceUnlock(s, 0, NULL);
+    }
+    return (void *)s;
+}
+
+void ane_release_cmd_surface(void *ioSurfaceRef) {
+    if (ioSurfaceRef) CFRelease((IOSurfaceRef)ioSurfaceRef);
+}
+
+void ane_write_cmd_surface_f32(void *ioSurfaceRef, const float *cmdF32, size_t count) {
+    if (!ioSurfaceRef || !cmdF32 || count == 0) return;
+    IOSurfaceRef s = (IOSurfaceRef)ioSurfaceRef;
+    IOSurfaceLock(s, 0, NULL);
+    uint16_t *dst = (uint16_t *)IOSurfaceGetBaseAddress(s);
+    for (size_t i = 0; i < count; i++) dst[i] = f32_to_f16(cmdF32[i]);
+    IOSurfaceUnlock(s, 0, NULL);
+}
+
+void ane_write_cmd_f32(ANEKernel *k, const float *cmdF32, size_t count) {
+    if (!k || k->cmdElems == 0 || !cmdF32) return;
+    @autoreleasepool {
+        if (k->objSharedCmdPtr) { (void)(__bridge_transfer id)k->objSharedCmdPtr; k->objSharedCmdPtr = NULL; }
+        if (k->sharedCmdSurf) { CFRelease(k->sharedCmdSurf); k->sharedCmdSurf = NULL; }
+        k->cmdRingIdx = (k->cmdRingIdx + 1) % ANE_CMD_RING_SIZE;
+        size_t n = count < k->cmdElems ? count : k->cmdElems;
+        ane_write_cmd_surface_f32((void *)k->cmdRing[k->cmdRingIdx], cmdF32, n);
+        rebuild_sync_requests(k);
+    }
+}
+
+bool ane_bind_shared_cmd_surface(ANEKernel *k, void *ioSurfaceRef) {
+    if (!k || !ioSurfaceRef || k->cmdElems == 0) return false;
+    @autoreleasepool {
+        IOSurfaceRef newSurf = (IOSurfaceRef)ioSurfaceRef;
+        CFRetain(newSurf);
+        if (k->sharedCmdSurf) CFRelease(k->sharedCmdSurf);
+        k->sharedCmdSurf = newSurf;
+        if (k->objSharedCmdPtr) { (void)(__bridge_transfer id)k->objSharedCmdPtr; k->objSharedCmdPtr = NULL; }
+        id objCmd = ((id(*)(id, SEL, IOSurfaceRef))objc_msgSend)(g_SurfCls, @selector(objectWithIOSurface:), newSurf);
+        k->objSharedCmdPtr = (void *)CFBridgingRetain(objCmd);
+        rebuild_sync_requests(k);
+        return true;
+    }
+}
+
 void ane_write_state_f32(ANEKernel *k, const float *srcF32, size_t count) {
     if (!k || !srcF32) return;
+    g_cpuStateLocks.fetch_add(1, std::memory_order_relaxed);
     size_t n = count < k->numElems ? count : k->numElems;
     IOSurfaceRef surf = (k->currentIdx == 0) ? k->surfA : k->surfB;
     IOSurfaceLock(surf, 0, NULL);
@@ -266,6 +414,7 @@ void ane_write_state_f32(ANEKernel *k, const float *srcF32, size_t count) {
 
 void ane_read_state_f32(ANEKernel *k, float *dstF32, size_t count) {
     if (!k || !dstF32) return;
+    g_cpuStateLocks.fetch_add(1, std::memory_order_relaxed);
     size_t n = count < k->numElems ? count : k->numElems;
     IOSurfaceRef surf = (k->currentIdx == 0) ? k->surfA : k->surfB;
     IOSurfaceLock(surf, kIOSurfaceLockReadOnly, NULL);
@@ -276,6 +425,7 @@ void ane_read_state_f32(ANEKernel *k, float *dstF32, size_t count) {
 
 __fp16 *ane_lock_state_fp16(ANEKernel *k, bool readOnly) {
     if (!k) return NULL;
+    g_cpuStateLocks.fetch_add(1, std::memory_order_relaxed);
     IOSurfaceRef surf = (k->currentIdx == 0) ? k->surfA : k->surfB;
     IOSurfaceLock(surf, readOnly ? kIOSurfaceLockReadOnly : 0, NULL);
     return (__fp16 *)IOSurfaceGetBaseAddress(surf);
@@ -318,12 +468,14 @@ double ane_step(ANEKernel *k, char *errBuf, size_t errBufSize) {
     }
 }
 
-bool ane_step_async_hw_sync(
+bool ane_step_async_hw_sync_ex(
     ANEKernel *k,
     void *signalMtlSharedEvent,
     uint64_t signalValue,
-    void *waitMtlSharedEvent,
-    uint64_t waitValue,
+    void *waitMtlSharedEvent1,
+    uint64_t waitValue1,
+    void *waitMtlSharedEvent2,
+    uint64_t waitValue2,
     char *errBuf,
     size_t errBufSize
 ) {
@@ -346,21 +498,33 @@ bool ane_step_async_hw_sync(
             if (sEv) [sigArr addObject:sEv];
         }
 
-        NSMutableArray *waitArr = [NSMutableArray arrayWithCapacity:1];
-        if (waitMtlSharedEvent) {
-            id mtlWait = (__bridge id)waitMtlSharedEvent;
+        NSMutableArray *waitArr = [NSMutableArray arrayWithCapacity:2];
+        if (waitMtlSharedEvent1 && waitValue1 > 0) {
+            id mtlWait = (__bridge id)waitMtlSharedEvent1;
             id ioWait = ((id(*)(id, SEL))objc_msgSend)(mtlWait, @selector(IOSurfaceSharedEvent));
             id wEv = ((id(*)(id, SEL, uint64_t, id, uint64_t))objc_msgSend)(
                 g_WaitEvCls, @selector(waitEventWithValue:sharedEvent:eventType:),
-                waitValue, ioWait, (uint64_t)0);
+                waitValue1, ioWait, (uint64_t)0);
+            if (wEv) [waitArr addObject:wEv];
+        }
+        if (waitMtlSharedEvent2 && waitValue2 > 0) {
+            id mtlWait = (__bridge id)waitMtlSharedEvent2;
+            id ioWait = ((id(*)(id, SEL))objc_msgSend)(mtlWait, @selector(IOSurfaceSharedEvent));
+            id wEv = ((id(*)(id, SEL, uint64_t, id, uint64_t))objc_msgSend)(
+                g_WaitEvCls, @selector(waitEventWithValue:sharedEvent:eventType:),
+                waitValue2, ioWait, (uint64_t)0);
             if (wEv) [waitArr addObject:wEv];
         }
 
         id evs = ((id(*)(id, SEL, id, id))objc_msgSend)(
             g_SharedEvsCls, @selector(sharedEventsWithSignalEvents:waitEvents:), sigArr, waitArr);
+
+        void *cmdObjPtr = active_cmd_obj(k);
+        NSArray *inputs = cmdObjPtr ? @[objIn, (__bridge id)cmdObjPtr] : @[objIn];
+        NSArray *inIdx  = cmdObjPtr ? @[@0, @1] : @[@0];
         id req = ((id(*)(id, SEL, id, id, id, id, id, id, id, id))objc_msgSend)(
             g_ReqCls, @selector(requestWithInputs:inputIndices:outputs:outputIndices:weightsBuffer:perfStats:procedureIndex:sharedEvents:),
-            @[objIn], @[@0], @[objOut], @[@0], nil, nil, @0, evs);
+            inputs, inIdx, @[objOut], @[@0], nil, nil, @0, evs);
 
         void (^doneBlock)(BOOL, NSError *) = ^(BOOL success, NSError *e) {
             (void)evs; (void)sigArr; (void)waitArr; (void)success; (void)e;
@@ -386,6 +550,42 @@ bool ane_step_async_hw_sync(
         k->currentIdx ^= 1;
         return true;
     }
+}
+
+bool ane_step_async_hw_sync(
+    ANEKernel *k,
+    void *signalMtlSharedEvent,
+    uint64_t signalValue,
+    void *waitMtlSharedEvent,
+    uint64_t waitValue,
+    char *errBuf,
+    size_t errBufSize
+) {
+    return ane_step_async_hw_sync_ex(k, signalMtlSharedEvent, signalValue, waitMtlSharedEvent, waitValue, NULL, 0, errBuf, errBufSize);
+}
+
+bool ane_step_async_chain_multi(
+    ANEKernel *k,
+    int steps,
+    void *laneMtlSharedEvent,
+    uint64_t *ioLaneSeq,
+    void *gpuDoneMtlSharedEvent,
+    uint64_t gpuWaitValue,
+    char *errBuf,
+    size_t errBufSize
+) {
+    if (!k || !laneMtlSharedEvent || !ioLaneSeq || steps < 1) return false;
+    for (int i = 0; i < steps; i++) {
+        uint64_t prevSeq = *ioLaneSeq;
+        uint64_t nextSeq = prevSeq + 1;
+        void *w2 = (i == 0 && gpuDoneMtlSharedEvent && gpuWaitValue > 0) ? gpuDoneMtlSharedEvent : NULL;
+        uint64_t w2v = w2 ? gpuWaitValue : 0;
+        if (!ane_step_async_hw_sync_ex(k, laneMtlSharedEvent, nextSeq, laneMtlSharedEvent, prevSeq, w2, w2v, errBuf, errBufSize)) {
+            return false;
+        }
+        *ioLaneSeq = nextSeq;
+    }
+    return true;
 }
 
 double ane_step_dual_multi(ANEKernel *k0, int steps0, ANEKernel *k1, int steps1, double *us0, double *us1) {
@@ -421,6 +621,19 @@ double ane_step_dual_multi(ANEKernel *k0, int steps0, ANEKernel *k1, int steps1,
 
 double ane_step_dual(ANEKernel *k0, ANEKernel *k1, double *us0, double *us1) {
     return ane_step_dual_multi(k0, 1, k1, 1, us0, us1);
+}
+
+void ane_get_cache_stats(uint64_t *hits, uint64_t *misses) {
+    if (hits) *hits = g_cacheHits.load(std::memory_order_relaxed);
+    if (misses) *misses = g_cacheMisses.load(std::memory_order_relaxed);
+}
+
+uint64_t ane_get_cpu_state_lock_count(void) {
+    return g_cpuStateLocks.load(std::memory_order_relaxed);
+}
+
+void ane_reset_cpu_state_lock_count(void) {
+    g_cpuStateLocks.store(0, std::memory_order_relaxed);
 }
 
 bool ane_verify_fail_closed(char *msgBuf, size_t msgBufSize) {

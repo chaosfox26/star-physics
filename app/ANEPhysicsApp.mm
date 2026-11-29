@@ -271,7 +271,8 @@ vertex Body3DVSOut body3DVS(uint vid [[vertex_id]], uint iid [[instance_id]],
     float3x3 R = float3x3(1.0);
     if (invm > 0.001) {
         float3 ax = normalize(float3(0.4 + m.seed, 0.7 - m.seed * 0.5, 0.5 + sin(m.seed * 9.0) * 0.4));
-        R = rotAxis(ax, m.spinAngle);
+        float spin = m.spinAngle + (center.x - center.z) * 0.75 + length(vel) * 0.15;
+        R = rotAxis(ax, spin);
     }
     float3 scaleVec = (m.shapeType < 0.5) ? float3(rad * 1.10, rad * 0.98, rad * 1.08) : float3(rad);
     Vertex3D v = verts[vid];
@@ -417,6 +418,50 @@ vertex LineVSOut laserBeamVS(uint vid [[vertex_id]],
     float3 wp = ((vid & 1) == 0) ? s.p0.xyz : s.p1.xyz;
     LineVSOut o; o.pos = u.viewProj * float4(wp, 1.0); o.color = s.color.rgb; return o;
 }
+
+vertex LineVSOut xpbdGirderVS(uint vid [[vertex_id]], uint iid [[instance_id]],
+                              const device half *aneXPBD [[buffer(0)]],
+                              constant Scene3DUniforms &u [[buffer(1)]]) {
+    const int N = u.numBodies;
+    int a = int(iid / 48);
+    int b = int(iid % 48);
+    LineVSOut o;
+    if (b <= a) { o.pos = float4(0, 0, -2.0, 1.0); o.color = float3(0); return o; }
+    float restL = float(aneXPBD[(10 + a) * N + b]);
+    if (restL <= 0.05) { o.pos = float4(0, 0, -2.0, 1.0); o.color = float3(0); return o; }
+    float3 pa = float3(float(aneXPBD[0 * N + a]), float(aneXPBD[1 * N + a]), float(aneXPBD[2 * N + a]));
+    float3 pb = float3(float(aneXPBD[0 * N + b]), float(aneXPBD[1 * N + b]), float(aneXPBD[2 * N + b]));
+    float strain = abs(length(pa - pb) - restL);
+    float stress = clamp(strain / 0.20, 0.0, 1.0);
+    float3 wp = ((vid & 1) == 0) ? pa : pb;
+    o.pos = u.viewProj * float4(wp, 1.0);
+    o.color = mix(float3(0.28, 0.88, 1.0), float3(1.0, 0.22, 0.10), stress);
+    return o;
+}
+
+vertex LineVSOut jointLinkVS(uint vid [[vertex_id]], uint iid [[instance_id]],
+                             const device half *aneJnt [[buffer(0)]],
+                             constant Scene3DUniforms &u [[buffer(1)]]) {
+    const int N = u.numBodies;
+    int a = 0, b = 1;
+    float3 col = float3(1.0, 0.85, 0.30);
+    if (iid < 11) {
+        a = int(iid); b = a + 1;
+    } else if (iid < 18) {
+        a = 16 + int(iid - 11); b = a + 1;
+        col = float3(0.35, 0.90, 1.0);
+    } else {
+        a = 24 + int(iid - 18); b = a + 1;
+        col = float3(0.35, 0.90, 1.0);
+    }
+    int idx = ((vid & 1) == 0) ? a : b;
+    float3 wp = float3(float(aneJnt[0 * N + idx]), float(aneJnt[1 * N + idx]), float(aneJnt[2 * N + idx]));
+    LineVSOut o;
+    o.pos = u.viewProj * float4(wp, 1.0);
+    o.color = col;
+    return o;
+}
+
 fragment float4 lineFS(LineVSOut in [[stage_in]]) { return float4(in.color, 1.0); }
 
 struct PartVSOut { float4 pos [[position]]; float ptSize [[point_size]]; float3 color; float alpha; };
@@ -722,7 +767,6 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     ANEKernel *_gameK;
     ANEKernel *_rayK;
     ANEKernel *_cityK;
-    ANEKernel *_cityZGK;
     ANEKernel *_blastK;
     ANEKernel *_part262kK;
     ANEKernel *_hair512K;
@@ -738,11 +782,16 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     ANEKernel *_nsdfK;
     ANEKernel *_xpbdK;
 
-    ZeroCopyPair _zcOBB, _zcTriCap, _zcTiled, _zcGame, _zcCity, _zcCityZG, _zcBlast, _zcPart, _zcHair, _zcRag, _zcNBody, _zcFluid, _zcSoft, _zcCloth, _zcWave, _zcShrap, _zcVeh, _zcJoint, _zcNSDF, _zcXPBD;
+    ZeroCopyPair _zcOBB, _zcTriCap, _zcTiled, _zcGame, _zcCity, _zcBlast, _zcPart, _zcHair, _zcRag, _zcNBody, _zcFluid, _zcSoft, _zcCloth, _zcWave, _zcShrap, _zcVeh, _zcJoint, _zcNSDF, _zcXPBD;
     std::vector<PhysicsTri3D> _levelTris;
 
-    id<MTLSharedEvent> _evPart, _evHair;
-    uint64_t _partEvSeq, _hairEvSeq;
+    id<MTLSharedEvent> _evLane0, _evLane1, _evGpuDone;
+    uint64_t _evSeq0, _evSeq1, _gpuDoneSeq;
+    BOOL _frameWaitsLane0, _frameWaitsLane1;
+    float _cityCmd[16];
+    float _vehCmd[16];
+    int _cityPulseFrames;
+    int _nsdfDropSeed;
 
     id<MTLDevice> _dev;
     id<MTLCommandQueue> _cmdQ;
@@ -751,7 +800,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     id<MTLDepthStencilState> _depthState;
 
     id<MTLRenderPipelineState> _psoFloor3D, _psoBody3D, _psoOBB3D, _psoTriMesh3D, _psoCapsule3D, _psoTiled4096, _psoVehicle3D, _psoNSDFBody;
-    id<MTLRenderPipelineState> _psoRagBone, _psoLaser3D, _psoPart262k, _psoHair512;
+    id<MTLRenderPipelineState> _psoRagBone, _psoLaser3D, _psoXPBDGirder, _psoJointLink, _psoPart262k, _psoHair512;
     id<MTLRenderPipelineState> _psoNBody, _psoSoftBody, _psoFluid, _psoBlast, _psoWave, _psoShrap2D, _psoCloth;
 
     id<MTLBuffer> _cubeVB, _boulderVB, _triMeshVB, _rampVB, _canyonVB, _obbMetaBuf, _gameMetaBuf, _laserBuf, _cityMetaBuf, _ragMetaBuf, _jointMetaBuf, _xpbdMetaBuf, _glow2DBuf;
@@ -854,8 +903,14 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     _cmdQ = [_dev newCommandQueue];
     _metalLayer.device = _dev; _metalLayer.pixelFormat = MTLPixelFormatBGRA8Unorm; _metalLayer.framebufferOnly = YES;
 
-    _evPart = [_dev newSharedEvent]; _evHair = [_dev newSharedEvent];
-    _partEvSeq = _hairEvSeq = 0;
+    _evLane0 = [_dev newSharedEvent]; _evLane1 = [_dev newSharedEvent]; _evGpuDone = [_dev newSharedEvent];
+    _evSeq0 = _evSeq1 = _gpuDoneSeq = 0;
+    memset(_cityCmd, 0, sizeof(_cityCmd));
+    _cityCmd[0] = -9.8f; _cityCmd[1] = 1.0f;
+    memset(_vehCmd, 0, sizeof(_vehCmd));
+    _vehCmd[15] = 1.0f;
+    _cityPulseFrames = 0;
+    _nsdfDropSeed = 0;
 
     NSError *err = nil;
     id<MTLLibrary> lib = [_dev newLibraryWithSource:kFullSuiteShadersMSL options:nil error:&err];
@@ -885,6 +940,8 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     _psoNSDFBody = makePSO(@"nsdfBodyVS",     @"body3DFS",       YES, NO);
     _psoRagBone  = makePSO(@"ragdollBoneVS",  @"lineFS",         YES, NO);
     _psoLaser3D  = makePSO(@"laserBeamVS",    @"lineFS",         YES, NO);
+    _psoXPBDGirder = makePSO(@"xpbdGirderVS", @"lineFS",         YES, NO);
+    _psoJointLink  = makePSO(@"jointLinkVS",  @"lineFS",         YES, NO);
     _psoPart262k = makePSO(@"particle262kVS", @"particle262kFS", YES, YES);
     _psoHair512  = makePSO(@"hair512VS",      @"lineFS",         YES, NO);
     _psoNBody    = makePSO(@"nbody512VS",     @"particle262kFS", YES, YES);
@@ -894,7 +951,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     _psoWave     = makePSO(@"fsQuadVS",       @"waveFS",         NO,  NO);
     _psoShrap2D  = makePSO(@"shrapnel2DVS",   @"shrapnel2DFS",   NO,  YES);
     _psoCloth    = makePSO(@"clothVS",        @"clothFS",        NO,  NO);
-    if (!_psoFloor3D || !_psoBody3D || !_psoOBB3D || !_psoTriMesh3D || !_psoCapsule3D || !_psoTiled4096 || !_psoVehicle3D || !_psoNSDFBody || !_psoLaser3D || !_psoRagBone || !_psoPart262k || !_psoHair512 || !_psoNBody || !_psoSoftBody || !_psoFluid) {
+    if (!_psoFloor3D || !_psoBody3D || !_psoOBB3D || !_psoTriMesh3D || !_psoCapsule3D || !_psoTiled4096 || !_psoVehicle3D || !_psoNSDFBody || !_psoLaser3D || !_psoXPBDGirder || !_psoJointLink || !_psoRagBone || !_psoPart262k || !_psoHair512 || !_psoNBody || !_psoSoftBody || !_psoFluid) {
         snprintf(errBuf, errSize, "PSO creation failed: %s", err.localizedDescription.UTF8String); return NO;
     }
 
@@ -984,7 +1041,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
         case MODE_TRIMESH_CAP: return _triCapK != NULL && _rayTriK != NULL;
         case MODE_TILED_4096:  return _tiled4096K != NULL;
         case MODE_GAMEPLAY_3D: return _gameK != NULL && _rayK != NULL;
-        case MODE_CITY_1024:   return _cityK != NULL && _cityZGK != NULL;
+        case MODE_CITY_1024:   return _cityK != NULL;
         case MODE_VFX_262K:    return _part262kK != NULL && _hair512K != NULL;
         case MODE_RAGDOLLS_3D: return _ragdollK != NULL;
         case MODE_NBODY_512:   return _nbodyK != NULL;
@@ -1049,9 +1106,8 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
                 if (k0 && k1) z0 = wrapZeroCopy(dev, k0);
                 break;
             case MODE_CITY_1024:
-                k0 = physics_compile_rigid_bodies_3d(CITY_N, 1.0f/120.0f, 5.5f, -2.5f, 9.8f, 920.0f, 15.0f, 520.0f, 0.995f, 0.055f, err, sizeof(err));
-                if (k0) k1 = physics_compile_rigid_bodies_3d(CITY_N, 1.0f/120.0f, 5.5f, -2.5f, 0.0f, 920.0f, 6.0f, 520.0f, 0.998f, 0.005f, err, sizeof(err));
-                if (k0 && k1) { z0 = wrapZeroCopy(dev, k0); z1 = wrapZeroCopy(dev, k1); }
+                k0 = physics_compile_rigid_bodies_cmd_3d(CITY_N, 1.0f/120.0f, 5.5f, -2.5f, 920.0f, 15.0f, 520.0f, 0.995f, 0.055f, err, sizeof(err));
+                if (k0) z0 = wrapZeroCopy(dev, k0);
                 break;
             case MODE_VFX_262K: {
                 const PhysicsColliderSphere obs[4] = {{0,-0.5f,0,1.2f},{-2.4f,-1.0f,-1.6f,0.9f},{+2.4f,-1.0f,+1.6f,0.9f},{0,+1.2f,-2.0f,0.85f}};
@@ -1089,7 +1145,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
                 if (k0) z0 = wrapZeroCopy(dev, k0);
                 break;
             case MODE_VEHICLES_3D:
-                k0 = physics_compile_vehicles_3d(VEH_N, 1.0f/120.0f, 11.0f, -2.5f, 9.8f, 140.0f, 14.0f, 0.55f, 16.0f, 5.0f, 0.42f, 45.0f, err, sizeof(err));
+                k0 = physics_compile_vehicles_cmd_3d(VEH_N, 1.0f/120.0f, 11.0f, -2.5f, 9.8f, 140.0f, 14.0f, 0.55f, 16.0f, 5.0f, 0.42f, 45.0f, err, sizeof(err));
                 if (k0) z0 = wrapZeroCopy(dev, k0);
                 break;
             case MODE_JOINTS_3D: {
@@ -1123,7 +1179,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
                 case MODE_TRIMESH_CAP: if (k0 && k1 && !self->_triCapK) { self->_triCapK = k0; self->_rayTriK = k1; self->_zcTriCap = z0; [self resetTriMeshCapsuleScene]; } else { ok = NO; } break;
                 case MODE_TILED_4096:  if (k0 && !self->_tiled4096K) { self->_tiled4096K = k0; self->_zcTiled = z0; [self resetTiled4096Scene]; } else { ok = NO; } break;
                 case MODE_GAMEPLAY_3D: if (k0 && k1 && !self->_gameK) { self->_gameK = k0; self->_rayK = k1; self->_zcGame = z0; [self resetPlayableGame]; } else { ok = NO; } break;
-                case MODE_CITY_1024:   if (k0 && k1 && !self->_cityK) { self->_cityK = k0; self->_cityZGK = k1; self->_zcCity = z0; self->_zcCityZG = z1; [self load3DCityScene:0]; } else { ok = NO; } break;
+                case MODE_CITY_1024:   if (k0 && !self->_cityK) { self->_cityK = k0; self->_zcCity = z0; ane_write_cmd_f32(k0, self->_cityCmd, 16); [self load3DCityScene:0]; } else { ok = NO; } break;
                 case MODE_VFX_262K:    if (k0 && k1 && !self->_part262kK) { self->_part262kK = k0; self->_hair512K = k1; self->_zcPart = z0; self->_zcHair = z1; [self resetVFX262kAndHair]; } else { ok = NO; } break;
                 case MODE_RAGDOLLS_3D: if (k0 && !self->_ragdollK) { self->_ragdollK = k0; self->_zcRag = z0; [self resetRagdolls3D]; } else { ok = NO; } break;
                 case MODE_NBODY_512:   if (k0 && !self->_nbodyK) { self->_nbodyK = k0; self->_zcNBody = z0; [self resetNBodyGalaxies]; } else { ok = NO; } break;
@@ -1132,7 +1188,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
                 case MODE_CLOTH_3D:    if (k0 && !self->_clothK) { self->_clothK = k0; self->_zcCloth = z0; [self resetCloth:YES]; } else { ok = NO; } break;
                 case MODE_WAVE_OPTICS: if (k0 && !self->_waveK) { self->_waveK = k0; self->_zcWave = z0; [self applyWavePreset]; } else { ok = NO; } break;
                 case MODE_BLAST_2D:    if (k0 && !self->_shrap2DK) { self->_shrap2DK = k0; self->_zcShrap = z0; [self load2DBlastPreset]; } else { ok = NO; } break;
-                case MODE_VEHICLES_3D: if (k0 && !self->_vehK) { self->_vehK = k0; self->_zcVeh = z0; [self resetVehiclesScene]; } else { ok = NO; } break;
+                case MODE_VEHICLES_3D: if (k0 && !self->_vehK) { self->_vehK = k0; self->_zcVeh = z0; ane_write_cmd_f32(k0, self->_vehCmd, 16); [self resetVehiclesScene]; } else { ok = NO; } break;
                 case MODE_JOINTS_3D:   if (k0 && !self->_jointK) { self->_jointK = k0; self->_zcJoint = z0; [self resetJointBridgeScene]; } else { ok = NO; } break;
                 case MODE_NEURAL_SDF:  if (k0 && !self->_nsdfK) { self->_nsdfK = k0; self->_zcNSDF = z0; [self resetNeuralSDFScene]; } else { ok = NO; } break;
                 case MODE_XPBD_DESTR:  if (k0 && !self->_xpbdK) { self->_xpbdK = k0; self->_zcXPBD = z0; [self resetXPBDSkyscraper]; } else { ok = NO; } break;
@@ -1157,14 +1213,24 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     [self switchToMode:mode then:nil];
 }
 
+- (void)flushAsyncLanesForEdit {
+    if (_evSeq0 == 0 && _evSeq1 == 0) return;
+    id<MTLCommandBuffer> cb = [_cmdQ commandBuffer];
+    if (_evSeq0 > 0) [cb encodeWaitForEvent:_evLane0 value:_evSeq0];
+    if (_evSeq1 > 0) [cb encodeWaitForEvent:_evLane1 value:_evSeq1];
+    [cb commit];
+    [cb waitUntilCompleted];
+}
+
 - (void)shutdownEngines {
     _shuttingDown.store(true);
+    [self flushAsyncLanesForEdit];
     if (_powerPollTimer) { dispatch_source_cancel(_powerPollTimer); _powerPollTimer = nil; }
     if (_compileQ) dispatch_sync(_compileQ, ^{});
     for (int i = 0; i < 17; i++) _pendingPostLoad[i] = nil;
-    ANEKernel *ks[] = {_obbK, _triCapK, _rayTriK, _tiled4096K, _gameK, _rayK, _cityK, _cityZGK, _blastK, _part262kK, _hair512K, _ragdollK, _nbodyK, _fluidK, _softBodyK, _clothK, _waveK, _shrap2DK, _vehK, _jointK, _nsdfK, _xpbdK};
+    ANEKernel *ks[] = {_obbK, _triCapK, _rayTriK, _tiled4096K, _gameK, _rayK, _cityK, _blastK, _part262kK, _hair512K, _ragdollK, _nbodyK, _fluidK, _softBodyK, _clothK, _waveK, _shrap2DK, _vehK, _jointK, _nsdfK, _xpbdK};
     for (auto *k : ks) if (k) ane_destroy_kernel(k);
-    _obbK=_triCapK=_rayTriK=_tiled4096K=_gameK=_rayK=_cityK=_cityZGK=_blastK=_part262kK=_hair512K=_ragdollK=_nbodyK=_fluidK=_softBodyK=_clothK=_waveK=_shrap2DK=_vehK=_jointK=_nsdfK=_xpbdK=NULL;
+    _obbK=_triCapK=_rayTriK=_tiled4096K=_gameK=_rayK=_cityK=_blastK=_part262kK=_hair512K=_ragdollK=_nbodyK=_fluidK=_softBodyK=_clothK=_waveK=_shrap2DK=_vehK=_jointK=_nsdfK=_xpbdK=NULL;
 }
 
 - (void)resetOBBScene:(int)preset {
@@ -1428,8 +1494,9 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)load3DCityScene:(int)sceneId {
+    [self flushAsyncLanesForEdit];
     [self clearBlastFloor];
-    ANEKernel *rk = _zeroGravity ? _cityZGK : _cityK;
+    ANEKernel *rk = _cityK;
     __fp16 *p = ane_lock_state_fp16(rk, false);
     memset(p, 0, ane_state_elem_count(rk) * sizeof(__fp16));
     BodyMeta3D *meta = (BodyMeta3D *)_cityMetaBuf.contents;
@@ -1516,15 +1583,12 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     }
 
     _nextCityProjectileSlot = std::min(idx, CITY_N - 96);
-    ANEKernel *other = _zeroGravity ? _cityK : _cityZGK;
-    __fp16 *op = ane_lock_state_fp16(other, false);
-    memcpy(op, p, ane_state_elem_count(rk) * sizeof(__fp16));
-    ane_unlock_state_fp16(other, false);
     ane_unlock_state_fp16(rk, false);
 }
 
 - (void)triggerCityAirstrike {
-    ANEKernel *rk = _zeroGravity ? _cityZGK : _cityK;
+    [self flushAsyncLanesForEdit];
+    ANEKernel *rk = _cityK;
     __fp16 *p = ane_lock_state_fp16(rk, false);
     BodyMeta3D *meta = (BodyMeta3D *)_cityMetaBuf.contents;
     int avail = std::max(1, CITY_N - _nextCityProjectileSlot);
@@ -1544,10 +1608,22 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)triggerCityMegaNuke {
-    ANEKernel *rk = (_mode == MODE_RAGDOLLS_3D) ? _ragdollK : (_zeroGravity ? _cityZGK : _cityK);
-    int N = (_mode == MODE_RAGDOLLS_3D) ? RAG_N : CITY_N;
+    if (_mode == MODE_CITY_1024 && _cityK) {
+        _cityCmd[2] = 0.0f; _cityCmd[3] = -1.6f; _cityCmd[4] = 0.0f;
+        _cityCmd[5] = 42.0f; _cityCmd[6] = 0.5f;
+        _cityPulseFrames = 2;
+        ane_write_cmd_f32(_cityK, _cityCmd, 16);
+        [self flushAsyncLanesForEdit];
+        [self injectFloorBlastAtX:0.0f z:0.0f halfArena:5.5f power:10.0f radius:28];
+        _screenShake = 0.022f;
+        return;
+    }
+    [self flushAsyncLanesForEdit];
+    ANEKernel *rk = _ragdollK;
+    if (!rk) return;
+    int N = RAG_N;
     __fp16 *p = ane_lock_state_fp16(rk, false);
-    BodyMeta3D *meta = (BodyMeta3D *)((_mode == MODE_RAGDOLLS_3D) ? _ragMetaBuf.contents : _cityMetaBuf.contents);
+    BodyMeta3D *meta = (BodyMeta3D *)_ragMetaBuf.contents;
     simd_float3 center = {0.0f, -1.6f, 0.0f};
     for (int i = 0; i < N; i++) {
         float r = (float)p[6*N + i], invM = (float)p[7*N + i];
@@ -1568,21 +1644,16 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 }
 
 - (void)triggerCityEarthquake {
-    ANEKernel *rk = _zeroGravity ? _cityZGK : _cityK;
-    __fp16 *p = ane_lock_state_fp16(rk, false);
-    for (int i = 0; i < CITY_N; i++) {
-        float r = (float)p[6*CITY_N+i], invM = (float)p[7*CITY_N+i];
-        if (r < 0.01f || invM < 0.001f) continue;
-        float wave = sinf((float)p[0*CITY_N+i] * 1.4f + _frameCounter * 0.5f);
-        p[3*CITY_N+i] = (__fp16)clampf((float)p[3*CITY_N+i] + wave * 4.5f, -15.0f, 15.0f);
-        p[4*CITY_N+i] = (__fp16)clampf((float)p[4*CITY_N+i] + 3.2f + fabsf(wave) * 2.5f, -15.0f, 15.0f);
-        p[5*CITY_N+i] = (__fp16)clampf((float)p[5*CITY_N+i] + cosf((float)p[2*CITY_N+i] * 1.4f) * 4.5f, -15.0f, 15.0f);
-    }
-    ane_unlock_state_fp16(rk, false);
+    if (!_cityK) return;
+    _cityCmd[7] = 4.5f;
+    _cityCmd[8] = (float)_frameCounter * 0.5f;
+    _cityPulseFrames = 2;
+    ane_write_cmd_f32(_cityK, _cityCmd, 16);
     _screenShake = 0.020f;
 }
 
 - (void)fireCityCannonballAt:(NSPoint)pt {
+    [self flushAsyncLanesForEdit];
     NSRect b = self.bounds;
     float ndcX = (float)(pt.x / b.size.width) * 2.0f - 1.0f;
     float ndcY = (float)(pt.y / b.size.height) * 2.0f - 1.0f;
@@ -1596,7 +1667,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
     simd_float3 spawn = camPos + rayDir * fmaxf(1.8f, _camDist - 5.2f);
     spawn.x = clampf(spawn.x, -4.9f, 4.9f); spawn.y = clampf(spawn.y, -1.8f, 4.4f); spawn.z = clampf(spawn.z, -4.9f, 4.9f);
 
-    ANEKernel *rk = _zeroGravity ? _cityZGK : _cityK;
+    ANEKernel *rk = _cityK;
     __fp16 *p = ane_lock_state_fp16(rk, false);
     BodyMeta3D *meta = (BodyMeta3D *)_cityMetaBuf.contents;
     int i = _nextCityProjectileSlot + (_frameCounter % std::max(1, CITY_N - _nextCityProjectileSlot));
@@ -1610,12 +1681,9 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 
 - (void)toggleGravityMode {
     [self ensureModeLoaded:MODE_CITY_1024];
-    ANEKernel *fromK = _zeroGravity ? _cityZGK : _cityK;
-    ANEKernel *toK   = _zeroGravity ? _cityK   : _cityZGK;
-    __fp16 *src = ane_lock_state_fp16(fromK, true), *dst = ane_lock_state_fp16(toK, false);
-    memcpy(dst, src, ane_state_elem_count(fromK) * sizeof(__fp16));
-    ane_unlock_state_fp16(toK, false); ane_unlock_state_fp16(fromK, true);
     _zeroGravity = !_zeroGravity;
+    _cityCmd[0] = _zeroGravity ? 0.0f : -9.8f;
+    if (_cityK) ane_write_cmd_f32(_cityK, _cityCmd, 16);
 }
 
 - (void)resetVFX262kAndHair {
@@ -1835,14 +1903,22 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 
 - (void)resetNeuralSDFScene {
     if (!_nsdfK) return;
+    [self flushAsyncLanesForEdit];
+    _nsdfDropSeed++;
+    float phase = (float)_nsdfDropSeed * 1.13f;
     __fp16 *p = ane_lock_state_fp16(_nsdfK, false);
     memset(p, 0, ane_state_elem_count(_nsdfK) * sizeof(__fp16));
     for (int i = 0; i < NSDF_N; i++) {
-        float ang = (float)i * 2.39996f;
-        float rad = 0.8f + 3.8f * sqrtf((float)(i + 1) / (float)NSDF_N);
-        p[0*NSDF_N+i] = (__fp16)(cosf(ang) * rad);
-        p[1*NSDF_N+i] = (__fp16)(0.8f + (float)(i % 9) * 0.32f);
-        p[2*NSDF_N+i] = (__fp16)(sinf(ang) * rad);
+        float ang = (float)i * 2.39996f + phase;
+        float rad = 0.7f + 3.9f * sqrtf((float)(i + 1) / (float)NSDF_N);
+        float px = cosf(ang) * rad;
+        float pz = sinf(ang) * rad;
+        p[0*NSDF_N+i] = (__fp16)px;
+        p[1*NSDF_N+i] = (__fp16)(0.9f + (float)((i + _nsdfDropSeed * 3) % 9) * 0.34f);
+        p[2*NSDF_N+i] = (__fp16)pz;
+        p[3*NSDF_N+i] = (__fp16)(-sinf(ang) * 1.25f - px * 0.18f);
+        p[4*NSDF_N+i] = (__fp16)(-0.4f);
+        p[5*NSDF_N+i] = (__fp16)(cosf(ang) * 1.25f - pz * 0.18f);
         p[6*NSDF_N+i] = (__fp16)(0.16f + (float)(i % 3) * 0.03f);
         p[7*NSDF_N+i] = (__fp16)1.0f;
     }
@@ -1851,6 +1927,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 
 - (void)resetXPBDSkyscraper {
     if (!_xpbdK) return;
+    [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_xpbdK, false);
     memset(p, 0, ane_state_elem_count(_xpbdK) * sizeof(__fp16));
     BodyMeta3D *meta = (BodyMeta3D *)_xpbdMetaBuf.contents;
@@ -1911,6 +1988,7 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
 
 - (void)detonateXPBDTower:(float)bx z:(float)bz {
     if (!_xpbdK) return;
+    [self flushAsyncLanesForEdit];
     __fp16 *p = ane_lock_state_fp16(_xpbdK, false);
     BodyMeta3D *meta = (BodyMeta3D *)_xpbdMetaBuf.contents;
     for (int i = 0; i < 48; i++) {
@@ -1965,20 +2043,8 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
         return;
     }
 
-    if (!_paused && (_mode == MODE_CITY_1024 || _mode == MODE_RAGDOLLS_3D)) {
-        ANEKernel *rk = (_mode == MODE_RAGDOLLS_3D) ? _ragdollK : (_zeroGravity ? _cityZGK : _cityK);
-        int N = (_mode == MODE_RAGDOLLS_3D) ? RAG_N : CITY_N;
-        const __fp16 *rp = ane_lock_state_fp16(rk, true);
-        BodyMeta3D *meta = (BodyMeta3D *)((_mode == MODE_RAGDOLLS_3D) ? _ragMetaBuf.contents : _cityMetaBuf.contents);
-        for (int i = 0; i < N; i++) {
-            float vx = (float)rp[3*N+i], vy = (float)rp[4*N+i], vz = (float)rp[5*N+i];
-            meta[i].spinAngle += sqrtf(vx*vx + vy*vy + vz*vz) * 0.025f;
-            meta[i].glow *= 0.965f;
-        }
-        ane_unlock_state_fp16(rk, true);
-    }
-
     if (!_paused && _mode == MODE_FLUID_NS && (_frameCounter % 3 == 0)) {
+        [self flushAsyncLanesForEdit];
         __fp16 *fp = ane_lock_state_fp16(_fluidK, false);
         float ph = timeSec * 1.8f;
         int cy1 = 128 + (int)(sinf(ph) * 44.0f), cy2 = 128 - (int)(sinf(ph) * 44.0f);
@@ -1992,13 +2058,32 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
         ane_unlock_state_fp16(_fluidK, false);
     }
 
+    _frameWaitsLane0 = NO;
+    _frameWaitsLane1 = NO;
     if (!_paused) {
         char err[128] = {0};
         double u0 = 0, u1 = 0;
+        auto dispatchAsyncDual = [&](ANEKernel *k0, int s0, ANEKernel *k1, int s1) {
+            uint64_t a0 = mach_absolute_time();
+            void *gpuEv = (_gpuDoneSeq > 0) ? (__bridge void *)_evGpuDone : NULL;
+            uint64_t gpuVal = _gpuDoneSeq;
+            if (k0 && s0 > 0) {
+                if (ane_step_async_chain_multi(k0, s0, (__bridge void *)_evLane0, &_evSeq0, gpuEv, gpuVal, err, sizeof(err)))
+                    _frameWaitsLane0 = YES;
+            }
+            if (k1 && s1 > 0) {
+                if (ane_step_async_chain_multi(k1, s1, (__bridge void *)_evLane1, &_evSeq1, gpuEv, gpuVal, err, sizeof(err)))
+                    _frameWaitsLane1 = YES;
+            }
+            uint64_t a1 = mach_absolute_time();
+            _lastAneUs = (double)(a1 - a0) * _tb.numer / _tb.denom / 1000.0;
+            _lastDualOverlap = (k0 && k1) ? 2.0 : 1.0;
+        };
+
         if (_mode == MODE_OBB_TORQUE) {
-            double wall = ane_step_dual_multi(_obbK, 3, _blastK, 1, &u0, &u1);
-            _lastAneUs = wall; _lastDualOverlap = (wall > 1.0) ? ((u0 + u1) / wall) : 1.0;
+            dispatchAsyncDual(_obbK, 3, _blastK, 1);
         } else if (_mode == MODE_TRIMESH_CAP) {
+            [self flushAsyncLanesForEdit];
             __fp16 *cp = ane_lock_state_fp16(_triCapK, false);
             simd_float3 pPos = {(float)cp[0], (float)cp[CAP_N], (float)cp[2*CAP_N]};
             float gnd = (float)cp[9*CAP_N + 0];
@@ -2043,9 +2128,9 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
             _gameLaserCount = lc;
             ane_unlock_state_fp16(_rayTriK, true);
         } else if (_mode == MODE_TILED_4096) {
-            double wall = ane_step_dual_multi(_tiled4096K, 2, _blastK, 1, &u0, &u1);
-            _lastAneUs = wall; _lastDualOverlap = (wall > 1.0) ? ((u0 + u1) / wall) : 1.0;
+            dispatchAsyncDual(_tiled4096K, 2, _blastK, 1);
         } else if (_mode == MODE_GAMEPLAY_3D) {
+            [self flushAsyncLanesForEdit];
             __fp16 *gp = ane_lock_state_fp16(_gameK, false);
             BodyMeta3D *meta = (BodyMeta3D *)_gameMetaBuf.contents;
             simd_float3 pPos = {(float)gp[0], (float)gp[GAME_N], (float)gp[2*GAME_N]};
@@ -2145,90 +2230,47 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
             ane_unlock_state_fp16(_gameK, true);
             ane_unlock_state_fp16(_rayK, true);
         } else if (_mode == MODE_CITY_1024) {
-            ANEKernel *rk = _zeroGravity ? _cityZGK : _cityK;
-            double wall = ane_step_dual_multi(rk, 2, _blastK, 1, &u0, &u1);
-            _lastAneUs = wall; _lastDualOverlap = (wall > 1.0) ? ((u0 + u1) / wall) : 1.0;
+            if (_cityPulseFrames > 0) {
+                _cityPulseFrames--;
+                if (_cityPulseFrames == 0) {
+                    _cityCmd[5] = 0.0f;
+                    _cityCmd[7] = 0.0f;
+                    ane_write_cmd_f32(_cityK, _cityCmd, 16);
+                }
+            }
+            dispatchAsyncDual(_cityK, 2, _blastK, 1);
         } else if (_mode == MODE_VFX_262K) {
-            uint64_t a0 = mach_absolute_time();
-            _partEvSeq++; _hairEvSeq++;
-            ane_step_async_hw_sync(_part262kK, (__bridge void *)_evPart, _partEvSeq, NULL, 0, err, sizeof(err));
-            ane_step_async_hw_sync(_hair512K,  (__bridge void *)_evHair, _hairEvSeq, NULL, 0, err, sizeof(err));
-            uint64_t a1 = mach_absolute_time();
-            _lastAneUs = (double)(a1 - a0) * _tb.numer / _tb.denom / 1000.0;
-            _lastDualOverlap = 2.0;
+            dispatchAsyncDual(_part262kK, 1, _hair512K, 1);
         } else if (_mode == MODE_RAGDOLLS_3D) {
-            double wall = ane_step_dual_multi(_ragdollK, 2, _blastK, 1, &u0, &u1);
-            _lastAneUs = wall; _lastDualOverlap = (wall > 1.0) ? ((u0 + u1) / wall) : 1.0;
+            dispatchAsyncDual(_ragdollK, 2, _blastK, 1);
         } else if (_mode == MODE_NBODY_512) {
-            _lastAneUs = ane_step(_nbodyK, err, sizeof(err)) + ane_step(_nbodyK, err, sizeof(err));
-            _lastDualOverlap = 1.0;
+            dispatchAsyncDual(_nbodyK, 2, NULL, 0);
         } else if (_mode == MODE_FLUID_NS) {
-            _lastAneUs = ane_step(_fluidK, err, sizeof(err)); _lastDualOverlap = 1.0;
+            dispatchAsyncDual(_fluidK, 1, NULL, 0);
         } else if (_mode == MODE_SOFTBODY_3D) {
-            _lastAneUs = ane_step(_softBodyK, err, sizeof(err)); _lastDualOverlap = 1.0;
+            dispatchAsyncDual(_softBodyK, 1, NULL, 0);
         } else if (_mode == MODE_CLOTH_3D) {
-            _lastAneUs = ane_step(_clothK, err, sizeof(err)); _lastDualOverlap = 1.0;
+            dispatchAsyncDual(_clothK, 1, NULL, 0);
         } else if (_mode == MODE_WAVE_OPTICS) {
-            _lastAneUs = ane_step(_waveK, err, sizeof(err)); _lastDualOverlap = 1.0;
+            dispatchAsyncDual(_waveK, 1, NULL, 0);
         } else if (_mode == MODE_VEHICLES_3D) {
-            __fp16 *vp = ane_lock_state_fp16(_vehK, false);
             float thr = (_keyW ? 1.0f : (_keyS ? -0.7f : 0.0f));
             float str = (_keyA ? +0.95f : (_keyD ? -0.95f : 0.0f));
             float brk = _keySpace ? 1.0f : 0.0f;
-            if (_keyW || _keyS || _keyA || _keyD || _keySpace) {
-                vp[13*VEH_N+0] = (__fp16)thr; vp[14*VEH_N+0] = (__fp16)str; vp[15*VEH_N+0] = (__fp16)brk;
+            float ovr = (_keyW || _keyS || _keyA || _keyD || _keySpace) ? 1.0f : 0.0f;
+            if (ovr > 0.5f || _vehCmd[15] > 0.5f) {
+                _vehCmd[9] = thr; _vehCmd[10] = str; _vehCmd[11] = brk; _vehCmd[15] = ovr;
+                ane_write_cmd_f32(_vehK, _vehCmd, 16);
             }
-            ane_unlock_state_fp16(_vehK, false);
-            double wall = ane_step_dual_multi(_vehK, 2, _blastK, 1, &u0, &u1);
-            _lastAneUs = wall; _lastDualOverlap = (wall > 1.0) ? ((u0 + u1) / wall) : 1.0;
+            dispatchAsyncDual(_vehK, 2, _blastK, 1);
         } else if (_mode == MODE_JOINTS_3D) {
-            double wall = ane_step_dual_multi(_jointK, 2, _blastK, 1, &u0, &u1);
-            _lastAneUs = wall; _lastDualOverlap = (wall > 1.0) ? ((u0 + u1) / wall) : 1.0;
-            struct LaserSeg3D { simd_float4 p0, p1, col; };
-            LaserSeg3D *ls = (LaserSeg3D *)_laserBuf.contents;
-            const __fp16 *jp = ane_lock_state_fp16(_jointK, true);
-            int lc = 0;
-            auto addSeg = [&](int a, int b, simd_float4 c) {
-                if (lc >= 64) return;
-                ls[lc++] = {{(float)jp[0*JNT_N+a], (float)jp[1*JNT_N+a], (float)jp[2*JNT_N+a], 1},
-                            {(float)jp[0*JNT_N+b], (float)jp[1*JNT_N+b], (float)jp[2*JNT_N+b], 1}, c};
-            };
-            for (int i = 0; i < 11; i++) addSeg(i, i + 1, simd_make_float4(1.0f, 0.85f, 0.30f, 1));
-            for (int i = 16; i < 23; i++) addSeg(i, i + 1, simd_make_float4(0.35f, 0.90f, 1.0f, 1));
-            for (int i = 24; i < 31; i++) addSeg(i, i + 1, simd_make_float4(0.35f, 0.90f, 1.0f, 1));
-            _gameLaserCount = lc;
-            ane_unlock_state_fp16(_jointK, true);
+            dispatchAsyncDual(_jointK, 2, _blastK, 1);
         } else if (_mode == MODE_NEURAL_SDF) {
-            _lastAneUs = ane_step(_nsdfK, err, sizeof(err)) + ane_step(_nsdfK, err, sizeof(err));
-            _lastDualOverlap = 1.0;
+            dispatchAsyncDual(_nsdfK, 2, NULL, 0);
         } else if (_mode == MODE_XPBD_DESTR) {
-            double wall = ane_step_dual_multi(_xpbdK, 3, _blastK, 1, &u0, &u1);
-            _lastAneUs = wall; _lastDualOverlap = (wall > 1.0) ? ((u0 + u1) / wall) : 1.0;
-            struct LaserSeg3D { simd_float4 p0, p1, col; };
-            LaserSeg3D *ls = (LaserSeg3D *)_laserBuf.contents;
-            const __fp16 *xp = ane_lock_state_fp16(_xpbdK, true);
-            int lc = 0; float dmgSum = 0.0f;
-            for (int a = 0; a < 48; a++) {
-                dmgSum += (float)xp[8*XPBD_N + a];
-                simd_float3 pa = {(float)xp[0*XPBD_N+a], (float)xp[1*XPBD_N+a], (float)xp[2*XPBD_N+a]};
-                for (int b = a + 1; b < 48; b++) {
-                    float restL = (float)xp[(10 + a)*XPBD_N + b];
-                    if (restL > 0.05f && lc < 512) {
-                        simd_float3 pb = {(float)xp[0*XPBD_N+b], (float)xp[1*XPBD_N+b], (float)xp[2*XPBD_N+b]};
-                        float strain = fabsf(simd_length(pa - pb) - restL);
-                        float stress = clampf(strain / 0.20f, 0.0f, 1.0f);
-                        simd_float4 col = simd_mix(simd_make_float4(0.28f, 0.88f, 1.0f, 1.0f), simd_make_float4(1.0f, 0.22f, 0.10f, 1.0f), stress);
-                        ls[lc++] = {{pa.x, pa.y, pa.z, 1}, {pb.x, pb.y, pb.z, 1}, col};
-                    }
-                }
-            }
-            _gameLaserCount = lc;
-            _xpbdIntactBonds = lc;
-            _xpbdSnappedBonds = (int)(dmgSum * 0.5f + 0.5f);
-            ane_unlock_state_fp16(_xpbdK, true);
+            dispatchAsyncDual(_xpbdK, 3, _blastK, 1);
         } else {
-            double wall = ane_step_dual_multi(_blastK, 1, _shrap2DK, 2, &u0, &u1);
-            _lastAneUs = wall; _lastDualOverlap = (wall > 1.0) ? ((u0 + u1) / wall) : 1.0;
+            dispatchAsyncDual(_blastK, 1, _shrap2DK, 2);
         }
     }
 
@@ -2254,10 +2296,8 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
         }
 
         id<MTLCommandBuffer> cb = [_cmdQ commandBuffer];
-        if (_mode == MODE_VFX_262K && !_paused && _partEvSeq > 0) {
-            [cb encodeWaitForEvent:_evPart value:_partEvSeq];
-            [cb encodeWaitForEvent:_evHair value:_hairEvSeq];
-        }
+        if (_frameWaitsLane0 && _evSeq0 > 0) [cb encodeWaitForEvent:_evLane0 value:_evSeq0];
+        if (_frameWaitsLane1 && _evSeq1 > 0) [cb encodeWaitForEvent:_evLane1 value:_evSeq1];
         id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
 
         if (is3D) {
@@ -2365,8 +2405,8 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
                 int N = isRag ? RAG_N : CITY_N;
                 float ha = isRag ? 4.8f : 5.5f;
                 Scene3DUniforms su = {vp, camPos, -2.5f, ha, timeSec, N, WS};
-                ANEKernel *rk = isRag ? _ragdollK : (_zeroGravity ? _cityZGK : _cityK);
-                id<MTLBuffer> rbBuf = isRag ? _zcRag.current(rk) : (_zeroGravity ? _zcCityZG : _zcCity).current(rk);
+                ANEKernel *rk = isRag ? _ragdollK : _cityK;
+                id<MTLBuffer> rbBuf = isRag ? _zcRag.current(rk) : _zcCity.current(rk);
                 id<MTLBuffer> metaB = isRag ? _ragMetaBuf : _cityMetaBuf;
 
                 [enc setRenderPipelineState:_psoFloor3D];
@@ -2471,12 +2511,10 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
                 [enc setVertexBytes:&shapeRock length:sizeof(int) atIndex:4];
                 [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:_boulderVertCount instanceCount:JNT_N];
 
-                if (_gameLaserCount > 0) {
-                    [enc setRenderPipelineState:_psoLaser3D];
-                    [enc setVertexBuffer:_laserBuf offset:0 atIndex:0];
-                    [enc setVertexBytes:&su length:sizeof(su) atIndex:1];
-                    [enc drawPrimitives:MTLPrimitiveTypeLine vertexStart:0 vertexCount:_gameLaserCount * 2];
-                }
+                [enc setRenderPipelineState:_psoJointLink];
+                [enc setVertexBuffer:jBuf offset:0 atIndex:0];
+                [enc setVertexBytes:&su length:sizeof(su) atIndex:1];
+                [enc drawPrimitives:MTLPrimitiveTypeLine vertexStart:0 vertexCount:2 instanceCount:25];
             } else if (_mode == MODE_NEURAL_SDF) {
                 Scene3DUniforms su = {vp, camPos, -3.2f, 5.5f, timeSec, NSDF_N, 0};
                 [enc setRenderPipelineState:_psoTriMesh3D];
@@ -2511,12 +2549,10 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
                 [enc setVertexBytes:&shapeCube length:sizeof(int) atIndex:4];
                 [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:_cubeVertCount instanceCount:XPBD_N];
 
-                if (_gameLaserCount > 0) {
-                    [enc setRenderPipelineState:_psoLaser3D];
-                    [enc setVertexBuffer:_laserBuf offset:0 atIndex:0];
-                    [enc setVertexBytes:&su length:sizeof(su) atIndex:1];
-                    [enc drawPrimitives:MTLPrimitiveTypeLine vertexStart:0 vertexCount:_gameLaserCount * 2];
-                }
+                [enc setRenderPipelineState:_psoXPBDGirder];
+                [enc setVertexBuffer:xBuf offset:0 atIndex:0];
+                [enc setVertexBytes:&su length:sizeof(su) atIndex:1];
+                [enc drawPrimitives:MTLPrimitiveTypeLine vertexStart:0 vertexCount:2 instanceCount:(48 * 48)];
             }
         } else if (_mode == MODE_FLUID_NS) {
             GridUniforms gu = {0, WS, 0, 0, timeSec, 0, 0, 0};
@@ -2553,6 +2589,8 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
         }
 
         [enc endEncoding];
+        _gpuDoneSeq++;
+        [cb encodeSignalEvent:_evGpuDone value:_gpuDoneSeq];
         [cb presentDrawable:drawable];
         [cb commit];
     }
@@ -2828,15 +2866,18 @@ fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
                 _lastAneUs, _lastDisplayUs, _smoothedFps];
     }
     if (_mode == MODE_XPBD_DESTR) {
-        return [NSString stringWithFormat:@"Hard 6-Iter XPBD Breakable Skyscrapers (%d Intact · %d Snapped): %.0f µs (%.2fx Dual-ANE · 0 µs Recompile) · Draw: %.0f µs · %.0f FPS",
-                _xpbdIntactBonds, _xpbdSnappedBonds, _lastAneUs, _lastDualOverlap, _lastDisplayUs, _smoothedFps];
+        uint64_t ch = 0, cm = 0; ane_get_cache_stats(&ch, &cm);
+        return [NSString stringWithFormat:@"Async XPBD Skyscrapers (GPU Vertex-Pull Girders · 0 CPU Wait · Cache %llu hits): %.0f µs submit · Draw: %.0f µs · %.0f FPS",
+                (unsigned long long)ch, _lastAneUs, _lastDisplayUs, _smoothedFps];
     }
     if (_mode == MODE_CITY_1024 || _mode == MODE_RAGDOLLS_3D || _mode == MODE_BLAST_2D) {
-        return [NSString stringWithFormat:@"Dual-ANE Physics: %.0f µs (%.2fx Overlap · Zero-Copy IOSurface) · Draw: %.0f µs · %.0f FPS",
-                _lastAneUs, _lastDualOverlap, _lastDisplayUs, _smoothedFps];
+        uint64_t ch = 0, cm = 0; ane_get_cache_stats(&ch, &cm);
+        return [NSString stringWithFormat:@"Async Dual-ANE Submit: %.0f µs (HW MTLSharedEvent · 0 CPU Wait · Cache %llu hits) · Draw: %.0f µs · %.0f FPS",
+                _lastAneUs, (unsigned long long)ch, _lastDisplayUs, _smoothedFps];
     }
-    return [NSString stringWithFormat:@"Direct ANE Physics: %.0f µs (Zero-Copy IOSurface) · Draw: %.0f µs · %.0f FPS",
-            _lastAneUs, _lastDisplayUs, _smoothedFps];
+    uint64_t ch = 0, cm = 0; ane_get_cache_stats(&ch, &cm);
+    return [NSString stringWithFormat:@"Async Direct-ANE Submit: %.0f µs (HW MTLSharedEvent · 0 CPU Wait · Cache %llu hits) · Draw: %.0f µs · %.0f FPS",
+            _lastAneUs, (unsigned long long)ch, _lastDisplayUs, _smoothedFps];
 }
 @end
 

@@ -10,6 +10,66 @@ extern "C" {
 typedef struct SPKernel SPKernel;
 typedef struct SPTiledWorld SPTiledWorld;
 typedef struct SPParticleStream SPParticleStream;
+typedef struct SPWorldBus SPWorldBus;
+
+typedef struct {
+    float gravity_y;
+    float dt_scale;
+    float blast_x;
+    float blast_y;
+    float blast_z;
+    float blast_power;
+    float blast_radius;
+    float quake_amp;
+    float quake_phase;
+    float throttle;
+    float steer;
+    float brake;
+    float wind_x;
+    float wind_y;
+    float wind_z;
+    float flags;
+} SPCommandPacket;
+
+typedef enum {
+    SP_MOD_RIGID_CMD = 0,
+    SP_MOD_XPBD_BREAKABLE = 1,
+    SP_MOD_OBB = 2,
+    SP_MOD_VEHICLES_CMD = 3,
+    SP_MOD_NEURAL_SDF = 4,
+    SP_MOD_PARTICLES = 5,
+    SP_MOD_HAIR = 6,
+    SP_MOD_FLUID = 7,
+    SP_MOD_BLAST = 8,
+    SP_MOD_CLOTH = 9,
+    SP_MOD_SOFTBODY = 10,
+    SP_MOD_WAVE = 11,
+    SP_MOD_NBODY = 12,
+    SP_MOD_RAGDOLLS = 13,
+    SP_MOD_CCD_BULLETS = 14,
+    SP_MOD_DYNAMIC_TRIMESH = 15,
+    SP_MOD_COUNT = 16
+} SPModuleKind;
+
+typedef struct {
+    uint32_t module_mask;
+    float dt;
+    float half_arena;
+    float floor_y;
+    float gravity;
+    int rigid_bodies;
+    int xpbd_bodies;
+    int xpbd_iters;
+    int obb_boxes;
+    int vehicles;
+    int neural_bodies;
+    int particle_batch;
+    int particle_grid;
+    int hair_strands;
+    int hair_segments;
+    int fluid_size;
+    int blast_size;
+} SPSceneManifest;
 
 typedef struct {
     bool has_ane;
@@ -48,6 +108,11 @@ double sp_step(SPKernel *k, char *err_buf, size_t err_size);
 double sp_step_dual(SPKernel *k0, SPKernel *k1, double *us0, double *us1);
 double sp_step_dual_multi(SPKernel *k0, int steps0, SPKernel *k1, int steps1, double *us0, double *us1);
 bool sp_step_async_metal(SPKernel *k, void *signal_mtl_shared_event, uint64_t signal_value, void *wait_mtl_shared_event, uint64_t wait_value, char *err_buf, size_t err_size);
+bool sp_step_async_chain_metal(SPKernel *k, int steps, void *lane_mtl_shared_event, uint64_t *io_lane_seq, void *gpu_done_mtl_shared_event, uint64_t gpu_wait_value, char *err_buf, size_t err_size);
+void sp_write_cmd(SPKernel *k, const SPCommandPacket *cmd);
+void sp_get_cache_stats(uint64_t *hits, uint64_t *misses);
+uint64_t sp_get_cpu_state_lock_count(void);
+void sp_reset_cpu_state_lock_count(void);
 
 size_t sp_state_elem_count(SPKernel *k);
 void *sp_lock_state_fp16(SPKernel *k, bool read_only);
@@ -67,6 +132,8 @@ SPKernel *sp_create_neural_sdf_3d(int num_bodies, float dt, float half_arena, fl
 SPKernel *sp_create_xpbd_breakable_3d(int num_bodies, int xpbd_iters, float dt, float half_arena, float floor_y, float gravity, float break_strain, char *err_buf, size_t err_size);
 SPKernel *sp_create_ccd_bullets_3d(int num_slots, float dt, float restitution, char *err_buf, size_t err_size);
 SPKernel *sp_create_dynamic_trimesh_3d(int num_slots, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
+SPKernel *sp_create_rigid_bodies_cmd_3d(int num_bodies, float dt, float half_arena, float floor_y, char *err_buf, size_t err_size);
+SPKernel *sp_create_vehicles_cmd_3d(int num_vehicles, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
 SPKernel *sp_create_gameplay_3d(int num_bodies, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
 SPKernel *sp_create_rigid_bodies_3d(int num_bodies, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
 SPKernel *sp_create_particles_3d(int batch_tiles, int grid_h, int grid_w, int substeps, float dt, float half_arena, float floor_y, float gravity, const SPColliderSphere *obstacles, int num_obstacles, char *err_buf, size_t err_size);
@@ -92,6 +159,23 @@ double sp_particle_stream_step(SPParticleStream *ps, char *err_buf, size_t err_s
 size_t sp_particle_stream_total_count(SPParticleStream *ps);
 int sp_particle_stream_chunk_count(SPParticleStream *ps);
 SPKernel *sp_particle_stream_chunk_kernel(SPParticleStream *ps, int chunk_idx);
+
+SPSceneManifest sp_scene_manifest_default(uint32_t module_mask);
+SPWorldBus *sp_bus_create(const SPSceneManifest *manifest, char *err_buf, size_t err_size);
+void sp_bus_destroy(SPWorldBus *bus);
+bool sp_bus_load_module(SPWorldBus *bus, SPModuleKind mod, char *err_buf, size_t err_size);
+void sp_bus_unload_module(SPWorldBus *bus, SPModuleKind mod);
+bool sp_bus_is_loaded(const SPWorldBus *bus, SPModuleKind mod);
+SPKernel *sp_bus_get_kernel(const SPWorldBus *bus, SPModuleKind mod);
+int sp_bus_active_module_count(const SPWorldBus *bus);
+void sp_bus_set_command(SPWorldBus *bus, const SPCommandPacket *cmd);
+bool sp_bus_step_async_metal(
+    SPWorldBus *bus,
+    SPModuleKind mod_ane0, int steps0, void *ev0, uint64_t *seq0,
+    SPModuleKind mod_ane1, int steps1, void *ev1, uint64_t *seq1,
+    void *gpu_done_ev, uint64_t gpu_wait_val,
+    char *err_buf, size_t err_size
+);
 
 #ifdef __cplusplus
 }
