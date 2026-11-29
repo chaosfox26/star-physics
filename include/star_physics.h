@@ -50,7 +50,12 @@ typedef enum {
     SP_MOD_DYNAMIC_TRIMESH = 15,
     SP_MOD_DOUBLE_FP16_STACK = 16,
     SP_MOD_BITONIC_BROADPHASE = 17,
-    SP_MOD_COUNT = 18
+    SP_MOD_CONTINUUM_25D = 18,
+    SP_MOD_MATERIAL_FRACTURE = 19,
+    SP_MOD_PERIDYNAMIC_SHELL = 20,
+    SP_MOD_VOLUMETRIC_FOG_3D = 21,
+    SP_MOD_SHOCKWAVE_EULER_3D = 22,
+    SP_MOD_COUNT = 23
 } SPModuleKind;
 
 typedef struct {
@@ -138,6 +143,11 @@ SPKernel *sp_create_rigid_bodies_cmd_3d(int num_bodies, float dt, float half_are
 SPKernel *sp_create_vehicles_cmd_3d(int num_vehicles, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
 SPKernel *sp_create_double_fp16_stack_3d(int num_bodies, int xpbd_iters, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
 SPKernel *sp_create_bitonic_broadphase_3d(int num_bodies, int window_radius, float dt, float half_world, float floor_y, float gravity, char *err_buf, size_t err_size);
+SPKernel *sp_create_continuum_25d(int grid_size, int substeps, float dt, float repose_tan, char *err_buf, size_t err_size);
+SPKernel *sp_create_material_fracture_3d(int num_bodies, int xpbd_iters, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
+SPKernel *sp_create_peridynamic_shell_25d(int grid_size, int substeps, float break_thresh, char *err_buf, size_t err_size);
+SPKernel *sp_create_volumetric_fog_3d(int grid_xy, int grid_z, float tau, float buoyancy, char *err_buf, size_t err_size);
+SPKernel *sp_create_shockwave_euler_3d(int grid_xy, int grid_z, int substeps, float cfl, char *err_buf, size_t err_size);
 SPKernel *sp_create_gameplay_3d(int num_bodies, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
 SPKernel *sp_create_rigid_bodies_3d(int num_bodies, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
 SPKernel *sp_create_particles_3d(int batch_tiles, int grid_h, int grid_w, int substeps, float dt, float half_arena, float floor_y, float gravity, const SPColliderSphere *obstacles, int num_obstacles, char *err_buf, size_t err_size);

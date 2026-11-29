@@ -132,6 +132,26 @@ SPKernel *sp_create_bitonic_broadphase_3d(int num_bodies, int window_radius, flo
     return as_sp(physics_compile_bitonic_broadphase_3d(num_bodies, window_radius, dt, half_world, floor_y, gravity, 920.0f, 14.0f, 500.0f, 0.995f, err_buf, err_size));
 }
 
+SPKernel *sp_create_continuum_25d(int grid_size, int substeps, float dt, float repose_tan, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_continuum_25d(grid_size, substeps, dt, repose_tan, 0.22f, 0.24f, err_buf, err_size));
+}
+
+SPKernel *sp_create_material_fracture_3d(int num_bodies, int xpbd_iters, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_material_fracture_3d(num_bodies, xpbd_iters, dt, half_arena, floor_y, gravity, 0.994f, err_buf, err_size));
+}
+
+SPKernel *sp_create_peridynamic_shell_25d(int grid_size, int substeps, float break_thresh, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_peridynamic_shell_25d(grid_size, substeps, 0.16f, 0.992f, break_thresh, err_buf, err_size));
+}
+
+SPKernel *sp_create_volumetric_fog_3d(int grid_xy, int grid_z, float tau, float buoyancy, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_volumetric_fog_3d(grid_xy, grid_z, tau, buoyancy, 0.997f, err_buf, err_size));
+}
+
+SPKernel *sp_create_shockwave_euler_3d(int grid_xy, int grid_z, int substeps, float cfl, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_shockwave_euler_3d(grid_xy, grid_z, substeps, cfl, 1.4f, err_buf, err_size));
+}
+
 SPKernel *sp_create_gameplay_3d(int num_bodies, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size) {
     return as_sp(physics_compile_gameplay_world_3d(num_bodies, dt, half_arena, floor_y, gravity, 950.0f, 34.0f, 520.0f, 0.994f, 0.07f, 18.0f, 0.016f, err_buf, err_size));
 }
@@ -421,6 +441,23 @@ static ANEKernel *compile_bus_module(const SPSceneManifest &m, SPModuleKind mod,
             break;
         case SP_MOD_BITONIC_BROADPHASE:
             k = physics_compile_bitonic_broadphase_3d(256, 16, m.dt, 16.0f, m.floor_y, m.gravity, 920.0f, 14.0f, 500.0f, 0.995f, err_buf, err_size);
+            break;
+        case SP_MOD_CONTINUUM_25D:
+            k = physics_compile_continuum_25d(128, 4, m.dt, 0.6745f, 0.22f, 0.24f, err_buf, err_size);
+            if (k && cmdSurf) ane_bind_shared_cmd_surface(k, cmdSurf);
+            break;
+        case SP_MOD_MATERIAL_FRACTURE:
+            k = physics_compile_material_fracture_3d(64, 2, m.dt, m.half_arena, m.floor_y, m.gravity, 0.994f, err_buf, err_size);
+            break;
+        case SP_MOD_PERIDYNAMIC_SHELL:
+            k = physics_compile_peridynamic_shell_25d(64, 6, 0.16f, 0.992f, 0.35f, err_buf, err_size);
+            break;
+        case SP_MOD_VOLUMETRIC_FOG_3D:
+            k = physics_compile_volumetric_fog_3d(64, 8, 0.72f, 0.04f, 0.997f, err_buf, err_size);
+            if (k && cmdSurf) ane_bind_shared_cmd_surface(k, cmdSurf);
+            break;
+        case SP_MOD_SHOCKWAVE_EULER_3D:
+            k = physics_compile_shockwave_euler_3d(64, 8, 4, 0.28f, 1.4f, err_buf, err_size);
             break;
         default:
             break;

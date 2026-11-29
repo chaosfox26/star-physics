@@ -81,6 +81,16 @@ ANEKernel *physics_compile_double_fp16_stack_3d(int numBodies, int xpbdIters, fl
 
 ANEKernel *physics_compile_bitonic_broadphase_3d(int numBodies, int windowRadius, float dt, float halfWorld, float floorY, float gravity, float kCol, float colDamp, float kWall, float airDamp, char *errBuf, size_t errBufSize);
 
+ANEKernel *physics_compile_continuum_25d(int gridSize, int substeps, float dt, float reposeTan, float sandRate, float slurryRate, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_material_fracture_3d(int numBodies, int xpbdIters, float dt, float halfArena, float floorY, float gravity, float airDamp, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_peridynamic_shell_25d(int gridSize, int substeps, float c2, float damping, float breakThresh, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_volumetric_fog_3d(int gridXY, int gridZ, float tau, float buoyancy, float fogDecay, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_shockwave_euler_3d(int gridXY, int gridZ, int substeps, float cfl, float gammaGas, char *errBuf, size_t errBufSize);
+
 #ifdef __cplusplus
 }
 #endif
