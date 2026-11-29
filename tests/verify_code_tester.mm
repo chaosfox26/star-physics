@@ -118,7 +118,7 @@ int main() {
                 } else {
                     printf("PASS [BUG-07]: ccd_bullets_3d finite (px=%.3f py=%.3f) with distant wall\n", px, py);
                 }
-            }
+            } else { printf("FAIL [BUG-07]: compile failed (%s)\n", err); fails++; }
         }
 
         {
@@ -141,7 +141,7 @@ int main() {
                 } else {
                     printf("PASS [BUG-08]: nbody_gravity_3d finite (x0=%.3f vx0=%.3f) at eps2=0.0004\n", x0, vx0);
                 }
-            }
+            } else { printf("FAIL [BUG-08]: compile failed (%s)\n", err); fails++; }
         }
 
         {
@@ -167,7 +167,7 @@ int main() {
                 } else {
                     printf("PASS [BUG-09]: wet_cloth_3d dynamic invm=0.5 sag=%.3f vs invm=1.0 sag=%.3f\n", sagHalf, sag1);
                 }
-            }
+            } else { printf("FAIL [BUG-09]: compile failed (%s)\n", err); fails++; }
         }
 
         {
@@ -191,7 +191,7 @@ int main() {
                 } else {
                     printf("PASS [BUG-10b]: acoustic_diffraction_25d absb=1.5 clamped cleanly (pOut=%.3f)\n", pOut);
                 }
-            }
+            } else { printf("FAIL [BUG-10b]: compile failed (%s)\n", err); fails++; }
         }
 
         {
@@ -232,7 +232,7 @@ int main() {
                 } else {
                     printf("PASS [BUG-10a]: material_fracture_3d at temp=2.0 melted cleanly without negative-k explosion (dist=%.3f)\n", dist);
                 }
-            }
+            } else { printf("FAIL [BUG-10a]: compile failed (%s)\n", err); fails++; }
         }
 
         {
@@ -291,7 +291,7 @@ int main() {
                 } else {
                     printf("PASS [P2-BIGTRI]: raycast_trimesh_3d hit 40m triangle accurately (t=%.3f)\n", tHit);
                 }
-            }
+            } else { printf("FAIL [P2-BIGTRI]: compile failed (%s)\n", err); fails++; }
         }
 
         {
@@ -315,7 +315,7 @@ int main() {
                 } else {
                     printf("PASS [P2-QTT]: qtt_diffusion_128 high-amplitude uX=10.0 stayed finite/non-zero (maxQ=%.4f)\n", maxQ);
                 }
-            }
+            } else { printf("FAIL [P2-QTT]: compile failed (%s)\n", err); fails++; }
         }
 
         {
@@ -340,7 +340,7 @@ int main() {
                 } else {
                     printf("PASS [P2-KOOP]: koopman_phnn_coupler preserved energy at ps=64 ims=16 (ps=%.3f)\n", psOut);
                 }
-            }
+            } else { printf("FAIL [P2-KOOP]: compile failed (%s)\n", err); fails++; }
         }
 
         {
@@ -356,7 +356,7 @@ int main() {
                 for (int it = 0; it < 2000; it++) {
                     pkt.blast_x = (float)(it & 7) * 0.05f;
                     sp_write_cmd(kCmd, &pkt);
-                    if ((it & 15) == 0 && !sp_step(kCmd, err, sizeof(err))) {
+                    if ((it & 15) == 0 && sp_step(kCmd, err, sizeof(err)) < 0.0) {
                         stepFails++;
                         break;
                     }
@@ -391,7 +391,7 @@ int main() {
                 } else {
                     printf("PASS [P2-GHOST]: bitonic_broadphase_3d zero ghost collision near origin (vx=%.4f)\n", vx0);
                 }
-            }
+            } else { printf("FAIL [P2-GHOST]: compile failed (%s)\n", err); fails++; }
         }
 
         {
@@ -416,7 +416,7 @@ int main() {
                 } else {
                     printf("PASS [P2-D8]: double_fp16_stack_3d exact carry at x=+8.0m (xEnd=%.4f)\n", xEnd);
                 }
-            }
+            } else { printf("FAIL [P2-D8]: compile failed (%s)\n", err); fails++; }
         }
 
         {
@@ -953,7 +953,7 @@ int main() {
         }
 
         {
-            bool b1 = (sp_tiled_create(8, 8, 32, 1e38f, 0.0f, 1.0f / 60.0f, 9.81f, err, sizeof(err)) == NULL);
+            bool b1 = (sp_tiled_create(8, 8, 32, 1e38f, 1.0f / 60.0f, 0.0f, 9.81f, err, sizeof(err)) == NULL);
             bool b2 = (sp_particle_stream_create(1, 1, 32, 32, 1, 1.0f / 60.0f, NAN, 0.0f, 9.81f, NULL, 0, err, sizeof(err)) == NULL);
             bool b3 = (physics_compile_xpbd_breakable_3d(-10, 2, 1.0f / 60.0f, 8.0f, 0.0f, 9.81f, 0.5f, 0.5f, 0.99f, err, sizeof(err)) == NULL);
             bool b4 = (physics_compile_volumetric_fog_3d(6720, 16, 0.8f, 0.05f, 0.99f, err, sizeof(err)) == NULL);
@@ -1002,6 +1002,207 @@ int main() {
             }
             if (kSlow) ane_destroy_kernel(kSlow);
             if (kFast) ane_destroy_kernel(kFast);
+        }
+
+        {
+            SPKernel *k = sp_create_obb_3d(32, 1.0f / 120.0f, 12.0f, -2.5f, 9.81f, err, sizeof(err));
+            if (!k) {
+                printf("FAIL [QP2-OBB80]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                const int N = 32;
+                float st[17 * 32] = {0};
+                for (int i = 0; i < N; i++) {
+                    st[1 * N + i] = (i == 0) ? -80.0f : 1.0f;
+                    st[0 * N + i] = -4.0f + (float)i * 0.25f;
+                    st[9 * N + i] = 1.0f;
+                    st[13 * N + i] = 0.5f; st[14 * N + i] = 0.5f; st[15 * N + i] = 0.5f;
+                    st[16 * N + i] = (i == 0) ? 0.0f : 1.0f;
+                }
+                sp_write_state_f32(k, st, 17 * N);
+                sp_step(k, err, sizeof(err));
+                sp_step(k, err, sizeof(err));
+                sp_read_state_f32(k, st, 17 * N);
+                int bad = 0;
+                for (int i = 0; i < 17 * N; i++) if (!isfinite(st[i])) bad++;
+                if (bad > 0) {
+                    printf("FAIL [QP2-OBB80]: deep floor OBB produced %d NaN/Inf values\n", bad);
+                    fails++;
+                } else {
+                    printf("PASS [QP2-OBB80]: obb_3d clipped floor force stayed 100%% finite at py=-80m\n");
+                }
+                sp_destroy_kernel(k);
+            }
+        }
+
+        {
+            SPTriangle3D tris[3] = {
+                {{0.0f, 0.0f, 0.0f}, {1e-5f, 0.0f, 0.0f}, {0.0f, 1e-5f, 0.0f}},
+                {{1e5f, 0.0f, 0.0f}, {1e5f + 1.0f, 0.0f, 0.0f}, {1e5f, 1.0f, 0.0f}},
+                {{0.0f, 0.0f, 0.0f}, {0.02f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.02f}}
+            };
+            SPKernel *k = sp_create_raycast_trimesh_3d(32, tris, 3, err, sizeof(err));
+            if (!k) {
+                printf("FAIL [QP2-RAYTRI]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                const int R = 32;
+                float st[8 * 32] = {0};
+                st[0 * R + 0] = 20.0f; st[1 * R + 0] = 20.0f; st[2 * R + 0] = 0.0f;
+                st[3 * R + 0] = 0.9999f; st[4 * R + 0] = -0.003f; st[5 * R + 0] = -0.5f;
+                sp_write_state_f32(k, st, 8 * R);
+                sp_step(k, err, sizeof(err));
+                sp_read_state_f32(k, st, 8 * R);
+                int bad = 0;
+                for (int i = 0; i < 8 * R; i++) if (!isfinite(st[i])) bad++;
+                if (bad > 0) {
+                    printf("FAIL [QP2-RAYTRI]: grazing/tiny/extreme triangles produced %d NaN/Inf\n", bad);
+                    fails++;
+                } else {
+                    printf("PASS [QP2-RAYTRI]: raycast_trimesh_3d stayed 100%% finite on tiny/extreme tris & grazing ray\n");
+                }
+                sp_destroy_kernel(k);
+            }
+        }
+
+        {
+            const int S = 512;
+            SPKernel *k = sp_create_continuum_25d(S, 1, 1.0f / 120.0f, 0.6745f, err, sizeof(err));
+            if (!k) {
+                printf("FAIL [QP2-CONT512]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                size_t plane = (size_t)S * S;
+                size_t tot = 12 * plane;
+                float *st = (float *)calloc(tot, sizeof(float));
+                for (size_t i = 0; i < plane; i++) st[plane + i] = 2.0f;
+                sp_write_state_f32(k, st, tot);
+                SPCommandPacket pkt;
+                memset(&pkt, 0, sizeof(pkt));
+                pkt.blast_power = 2.0f;
+                pkt.blast_radius = 0.8f;
+                sp_write_cmd(k, &pkt);
+                sp_step(k, err, sizeof(err));
+                sp_read_state_f32(k, st, tot);
+                int bad = 0;
+                double massAfter = 0.0;
+                for (size_t i = 0; i < plane; i++) {
+                    float v = st[plane + i];
+                    if (!isfinite(v)) bad++;
+                    else massAfter += v;
+                }
+                double massBefore = 2.0 * (double)plane;
+                double relErr = fabs(massAfter - massBefore) / massBefore;
+                if (bad > 0 || relErr > 0.01) {
+                    printf("FAIL [QP2-CONT512]: bad=%d massBefore=%.1f massAfter=%.1f relErr=%.4f\n", bad, massBefore, massAfter, relErr);
+                    fails++;
+                } else {
+                    printf("PASS [QP2-CONT512]: continuum_25d 512x512 reduce_mean crater finite & conserved (relErr=%.4f%%)\n", relErr * 100.0);
+                }
+                free(st);
+                sp_destroy_kernel(k);
+            }
+        }
+
+        {
+            bool rejFloor = (sp_tiled_create(2, 2, 32, 10.0f, 1.0f / 120.0f, 20000.0f, 9.81f, err, sizeof(err)) == NULL);
+            bool rejDt = (sp_tiled_create(2, 2, 32, 10.0f, 3.0f, -2.5f, 9.81f, err, sizeof(err)) == NULL);
+            SPTiledWorld *tw = sp_tiled_create(2, 2, 32, 10.0f, 1.0f / 120.0f, 500.0f, 9.81f, err, sizeof(err));
+            if (!rejFloor || !rejDt || !tw) {
+                printf("FAIL [QP2-TILED-PARK]: rejFloor=%d rejDt=%d tw=%p (%s)\n", rejFloor, rejDt, tw, err);
+                fails++;
+            } else {
+                sp_tiled_set_body(tw, 0, 0, 0.0f, 502.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.25f, 1.0f);
+                int mig = 0;
+                for (int s = 0; s < 3; s++) sp_tiled_step(tw, &mig, err, sizeof(err));
+                float pos[3] = {0}, vel[3] = {0}, rad = 0, invm = 0;
+                sp_tiled_get_body(tw, 0, 0, pos, vel, &rad, &invm);
+                bool ok = isfinite(pos[0]) && isfinite(pos[1]) && isfinite(pos[2]) && isfinite(vel[1]);
+                if (!ok) {
+                    printf("FAIL [QP2-TILED-PARK]: body became non-finite pos=(%.3f,%.3f,%.3f)\n", pos[0], pos[1], pos[2]);
+                    fails++;
+                } else {
+                    printf("PASS [QP2-TILED-PARK]: SPTiledWorld high floor_y=500m stayed finite & rejected extreme floor_y/dt\n");
+                }
+                sp_tiled_destroy(tw);
+            }
+        }
+
+        {
+            SPJoint3D badJ1 = {0, 1, NAN, 100.0f, 1.0f};
+            SPJoint3D badJ2 = {0, 1, 1.0f, 1e7f, 1.0f};
+            SPColliderSphere badO1 = {NAN, 0.0f, 0.0f, 1.0f};
+            SPColliderSphere badO2 = {0.0f, 0.0f, 0.0f, -2.0f};
+            SPColliderSphere badO3 = {0.0f, 0.0f, 0.0f, 300.0f};
+            bool r1 = (sp_create_joints_3d(32, &badJ1, 1, 1.0f / 60.0f, 8.0f, -2.5f, 9.81f, err, sizeof(err)) == NULL);
+            bool r2 = (sp_create_joints_3d(32, &badJ2, 1, 1.0f / 60.0f, 8.0f, -2.5f, 9.81f, err, sizeof(err)) == NULL);
+            bool r3 = (sp_create_particles_3d(1, 32, 32, 1, 1.0f / 60.0f, 8.0f, -2.5f, 9.81f, &badO1, 1, err, sizeof(err)) == NULL);
+            bool r4 = (sp_create_particles_3d(1, 32, 32, 1, 1.0f / 60.0f, 8.0f, -2.5f, 9.81f, &badO2, 1, err, sizeof(err)) == NULL);
+            bool r5 = (sp_create_particles_3d(1, 32, 32, 1, 1.0f / 60.0f, 8.0f, -2.5f, 9.81f, &badO3, 1, err, sizeof(err)) == NULL);
+            if (!(r1 && r2 && r3 && r4 && r5)) {
+                printf("FAIL [QP2-JNT-OBS]: %d/%d/%d/%d/%d\n", r1, r2, r3, r4, r5);
+                fails++;
+            } else {
+                printf("PASS [QP2-JNT-OBS]: rejected invalid/NaN/overflow SPJoint3D and SPColliderSphere payloads (5/5)\n");
+            }
+        }
+
+        {
+            SPKernel *k = sp_create_koopman_phnn_coupler(32, 2, 1.0f / 120.0f, err, sizeof(err));
+            if (!k) {
+                printf("FAIL [QP2-KOOP-INF]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                const int N = 32;
+                float st[16 * 32] = {0};
+                st[1 * N + 0] = 64.0f;
+                st[3 * N + 0] = 128.0f;
+                st[5 * N + 0] = 0.0f;
+                st[7 * N + 0] = 0.0f;
+                st[12 * N + 0] = 1600.0f;
+                sp_write_state_f32(k, st, 16 * N);
+                SPCommandPacket zc; memset(&zc, 0, sizeof(zc)); sp_write_cmd(k, &zc);
+                sp_step(k, err, sizeof(err));
+                sp_read_state_f32(k, st, 16 * N);
+                int bad = 0;
+                for (int i = 0; i < 16 * N; i++) if (!isfinite(st[i])) bad++;
+                if (bad > 0) {
+                    printf("FAIL [QP2-KOOP-INF]: produced %d NaN/Inf on imf=0 high-coupling rotation\n", bad);
+                    fails++;
+                } else {
+                    printf("PASS [QP2-KOOP-INF]: koopman_phnn_coupler stayed 100%% finite with imf=0 high-coupling rotation\n");
+                }
+                sp_destroy_kernel(k);
+            }
+        }
+
+        {
+            SPKernel *k = sp_create_double_fp16_stack_3d(32, 2, 1.0f / 120.0f, 8.0f, -2.5f, 0.0f, err, sizeof(err));
+            if (!k) {
+                printf("FAIL [QP2-D8-EXACT]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                const int N = 32;
+                __fp16 *p = (__fp16 *)sp_lock_state_fp16(k, false);
+                memset(p, 0, sp_state_elem_count(k) * sizeof(__fp16));
+                for (int i = 1; i < N; i++) p[1 * N + i] = (__fp16)-40.0f;
+                p[1 * N + 0] = (__fp16)8.0f;
+                p[7 * N + 0] = (__fp16)0.20f;
+                p[9 * N + 0] = (__fp16)0.25f; p[10 * N + 0] = (__fp16)0.25f; p[11 * N + 0] = (__fp16)0.25f;
+                p[12 * N + 0] = (__fp16)1.0f; p[13 * N + 0] = (__fp16)1.0f;
+                sp_unlock_state_fp16(k, false);
+                for (int s = 0; s < 120; s++) sp_step(k, err, sizeof(err));
+                const __fp16 *r = (const __fp16 *)sp_lock_state_fp16(k, true);
+                float yEnd = (float)r[1 * N + 0] + (float)r[4 * N + 0] / 256.0f;
+                sp_unlock_state_fp16(k, true);
+                sp_destroy_kernel(k);
+                if (!isfinite(yEnd) || fabsf(yEnd - 8.155f) > 0.03f) {
+                    printf("FAIL [QP2-D8-EXACT]: carry at exact halfArena=8.0m lost precision (yEnd=%.4f, exp ~8.155)\n", yEnd);
+                    fails++;
+                } else {
+                    printf("PASS [QP2-D8-EXACT]: double_fp16_stack_3d exact carry at power-of-2 halfArena=8.0m (yEnd=%.4f)\n", yEnd);
+                }
+            }
         }
 
         printf("=== REPRODUCTION SUMMARY: %d FAILED CHECKS ===\n", fails);

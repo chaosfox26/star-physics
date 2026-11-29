@@ -280,8 +280,8 @@ SPKernel *sp_create_blast_2d(int size, int substeps, char *err_buf, size_t err_s
 
 SPTiledWorld *sp_tiled_create(int grid_x, int grid_z, int bodies_per_tile, float tile_span, float dt, float floor_y, float gravity, char *err_buf, size_t err_size) {
     if (grid_x < 1 || grid_z < 1 || bodies_per_tile < 1 || !isfinite(tile_span) || tile_span <= 0.0f ||
-        !isfinite(dt) || dt <= 0.0f || !isfinite(floor_y) || !isfinite(gravity) ||
-        fabsf(floor_y) > 30000.0f || fabsf(gravity) > 1000.0f) {
+        !isfinite(dt) || dt <= 0.0f || dt > 0.25f || !isfinite(floor_y) || !isfinite(gravity) ||
+        fabsf(floor_y) > 1000.0f || fabsf(gravity) > 1000.0f) {
         if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid SPTiledWorld parameters");
         return NULL;
     }
@@ -299,7 +299,7 @@ SPTiledWorld *sp_tiled_create(int grid_x, int grid_z, int bodies_per_tile, float
         if (err_buf && err_size) snprintf(err_buf, err_size, "SPTiledWorld world span exceeds FP16 range");
         return NULL;
     }
-    float parkY = fmaxf(fminf(floor_y - 50.0f, -50.0f), -2000.0f);
+    float parkY = floor_y - 50.0f;
     ANEKernel *kern = physics_compile_spatial_tiled_3d(k, b, dt, halfArena, floor_y, gravity, 920.0f, 14.0f, 500.0f, 0.995f, 0.055f, err_buf, err_size);
     if (!kern) return NULL;
     __fp16 *p = ane_lock_state_fp16(kern, false);
@@ -852,8 +852,15 @@ bool sp_bus_step_lanes_async_metal(
         }
         if (slot < 0) {
             slot = nextSlot++ % hwLanes;
-            eventSlots.push_back({lanes[i].signal_event, slot});
         }
+        bool evTracked = false;
+        for (const auto &es : eventSlots) {
+            if (es.ev == lanes[i].signal_event) {
+                evTracked = true;
+                break;
+            }
+        }
+        if (!evTracked) eventSlots.push_back({lanes[i].signal_event, slot});
         modSlot[mod] = slot;
 
         void *depEv = gpu_done_ev;

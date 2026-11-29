@@ -128,6 +128,11 @@ struct MilSSA {
         [s appendFormat:@"        tensor<fp16, %s> %@ = reduce_sum(axes = %s, keep_dims = tru, x = %@)[name = string(\"%@\")];\n", shp, v, ax, a, v];
         return v;
     }
+    NSString *rmean(const char *shp, NSString *a, const char *ax) {
+        NSString *v = fresh("rm");
+        [s appendFormat:@"        tensor<fp16, %s> %@ = reduce_mean(axes = %s, keep_dims = tru, x = %@)[name = string(\"%@\")];\n", shp, v, ax, a, v];
+        return v;
+    }
     NSString *rmin(const char *shp, NSString *a, const char *ax) {
         NSString *v = fresh("rmn");
         [s appendFormat:@"        tensor<fp16, %s> %@ = reduce_min(axes = %s, keep_dims = tru, x = %@)[name = string(\"%@\")];\n", shp, v, ax, a, v];

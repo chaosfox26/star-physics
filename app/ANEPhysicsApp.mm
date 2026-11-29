@@ -334,7 +334,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     if (_dev) [self ensureDepthTexture:ds];
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     _overlayTop.contentsScale = scale;
-    _overlayTop.frame = NSMakeRect(16, self.bounds.size.height - 28, self.bounds.size.width - 32, 22);
+    _overlayTop.frame = NSMakeRect(16, self.bounds.size.height - 28, fmax(0.0, self.bounds.size.width - 32.0), 22);
     [CATransaction commit];
 }
 - (void)setFrameSize:(NSSize)newSize { [super setFrameSize:newSize]; [self updateDrawableSize]; }
@@ -470,6 +470,12 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
     _jointMetaBuf= [_dev newBufferWithLength:JNT_N  * sizeof(BodyMeta3D) options:MTLResourceStorageModeShared];
     _xpbdMetaBuf = [_dev newBufferWithLength:XPBD_N * sizeof(BodyMeta3D) options:MTLResourceStorageModeShared];
     _glow2DBuf   = [_dev newBufferWithLength:SHRAP_N * sizeof(float)     options:MTLResourceStorageModeShared];
+    if (!_depthState || !_cubeVB || !_boulderVB || !_triMeshVB || !_rampVB || !_canyonVB ||
+        !_obbMetaBuf || !_gameMetaBuf || !_laserBuf || !_cityMetaBuf || !_ragMetaBuf ||
+        !_jointMetaBuf || !_xpbdMetaBuf || !_glow2DBuf) {
+        snprintf(errBuf, errSize, "Failed to allocate static Metal buffers or depth state");
+        return NO;
+    }
 
     if (!(_blastK = physics_compile_destruction_blast(WS, 6, 0.72f, 0.85f, errBuf, errSize))) return NO;
     _zcBlast = wrapZeroCopy(_dev, _blastK);
@@ -678,7 +684,10 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 - (void)switchToMode:(SimMode)m then:(void (^)(void))postAction {
     [self flushAsyncLanesForEdit];
     [self clearKeyState];
-    if (_mode == MODE_BLAST_2D && m != MODE_BLAST_2D) _blastFloorDirty = YES;
+    _gameLaserCount = 0;
+    _screenShake = 0.0f;
+    BOOL oldUsesBlast = (_mode == MODE_BLAST_2D || _mode == MODE_TILED_4096 || _mode == MODE_CITY_1024 || _mode == MODE_RAGDOLLS_3D || _mode == MODE_XPBD_DESTR);
+    if (oldUsesBlast && m != _mode) _blastFloorDirty = YES;
     _mode = m;
     if (m == MODE_BLAST_2D) {
         _blastFloorDirty = YES;
@@ -696,6 +705,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
 - (void)flushAsyncLanesForEdit {
     if (_evSeq0 == 0 && _evSeq1 == 0 && _gpuDoneSeq == 0) return;
     id<MTLCommandBuffer> cb = [_cmdQ commandBuffer];
+    if (!cb) return;
     if (_evSeq0 > 0) [cb encodeWaitForEvent:_evLane0 value:_evSeq0];
     if (_evSeq1 > 0) [cb encodeWaitForEvent:_evLane1 value:_evSeq1];
     if (_gpuDoneSeq > 0) [cb encodeWaitForEvent:_evGpuDone value:_gpuDoneSeq];
@@ -1855,6 +1865,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
         float aspect = (float)tw / (float)th;
 
         BOOL is3D = is3DMode(_mode);
+        if (is3D && !_depthTex) return;
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture = drawable.texture;
         rp.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -1868,9 +1879,15 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
         }
 
         id<MTLCommandBuffer> cb = [_cmdQ commandBuffer];
-        if (_evSeq0 > _gpuWaitedSeq0) { [cb encodeWaitForEvent:_evLane0 value:_evSeq0]; _gpuWaitedSeq0 = _evSeq0; }
-        if (_evSeq1 > _gpuWaitedSeq1) { [cb encodeWaitForEvent:_evLane1 value:_evSeq1]; _gpuWaitedSeq1 = _evSeq1; }
+        if (!cb) return;
+        BOOL wait0 = (_evSeq0 > _gpuWaitedSeq0);
+        BOOL wait1 = (_evSeq1 > _gpuWaitedSeq1);
+        if (wait0) [cb encodeWaitForEvent:_evLane0 value:_evSeq0];
+        if (wait1) [cb encodeWaitForEvent:_evLane1 value:_evSeq1];
         id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+        if (!enc) return;
+        if (wait0) _gpuWaitedSeq0 = _evSeq0;
+        if (wait1) _gpuWaitedSeq1 = _evSeq1;
 
         if (is3D) {
             [enc setDepthStencilState:_depthState];
@@ -2153,7 +2170,7 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
         case MODE_JOINTS_3D:   _overlayTop.string = @"ARBITRARY JOINT/CONSTRAINT SOLVER ON ANE: 12-Link Pinned Suspension Bridge + Twin Pendulums + Falling Boulders · CLICK: Reset"; break;
         case MODE_NEURAL_SDF:  _overlayTop.string = @"NEURAL SDF CURVED TERRAIN: Embedded 3->32->32->4 MLP Neural Network + 512 Colliding 3D Rigid Bodies on ANE! · CLICK: Drop Again"; break;
         case MODE_XPBD_DESTR:
-            _overlayTop.string = [NSString stringWithFormat:@"HARD 6-ITER XPBD BREAKABLE TWIN SKYSCRAPERS (LIVE IOSurface JOINTS · 0 us RECOMPILE!) | INTACT BEAMS: %d | SNAPPED: %d · CLICK: Blast Columns (R-CLICK: Orbit)",
+            _overlayTop.string = [NSString stringWithFormat:@"HARD 2-ITER XPBD BREAKABLE TWIN SKYSCRAPERS (LIVE IOSurface JOINTS · 0 us RECOMPILE!) | INTACT BEAMS: %d | SNAPPED: %d · CLICK: Blast Columns (R-CLICK: Orbit)",
                                   _xpbdIntactBonds, _xpbdSnappedBonds];
             break;
     }
@@ -2178,10 +2195,14 @@ struct LaserSeg3D { simd_float4 p0, p1, col; };
                 rp.colorAttachments[0].storeAction = MTLStoreActionStore;
                 rp.colorAttachments[0].clearColor = MTLClearColorMake(0.032, 0.042, 0.072, 1.0);
                 id<MTLCommandBuffer> cb = [_cmdQ commandBuffer];
-                id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-                [enc endEncoding];
-                [cb presentDrawable:drawable];
-                [cb commit];
+                if (cb) {
+                    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+                    if (enc) {
+                        [enc endEncoding];
+                        [cb presentDrawable:drawable];
+                        [cb commit];
+                    }
+                }
             }
         }
         [CATransaction begin]; [CATransaction setDisableActions:YES];

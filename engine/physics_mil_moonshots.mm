@@ -379,8 +379,8 @@ ANEKernel *physics_compile_koopman_phnn_coupler(int numPorts, int substeps, floa
             NSString *pScale = B.clip(SN, B.un("sqrt", SN, B.bin("real_div", SN, B.bin("add", SN, ek0, @"c_eps"), B.bin("add", SN, ek1, @"c_eps"))), "d_lo", "d_hi");
             NSString *wsN = B.bin("mul", SN, B.bin("mul", SN, wsR, pScale), wScale);
             NSString *wfN = B.bin("mul", SN, B.bin("mul", SN, wfR, pScale), wScale);
-            ps = B.bin("mul", SN, B.bin("mul", SN, wsN, invSqMs), dmpF);
-            pf = B.bin("mul", SN, B.bin("mul", SN, wfN, invSqMf), dmpF);
+            ps = B.clip(SN, B.bin("mul", SN, B.bin("mul", SN, wsN, invSqMs), dmpF), "s_lo", "s_hi");
+            pf = B.clip(SN, B.bin("mul", SN, B.bin("mul", SN, wfN, invSqMf), dmpF), "s_lo", "s_hi");
 
             NSString *sTu = B.un("sin", SN, tu), *sTv = B.un("sin", SN, tv);
             NSString *sTt = B.un("sin", SN, tt), *sTw = B.un("sin", SN, tw);

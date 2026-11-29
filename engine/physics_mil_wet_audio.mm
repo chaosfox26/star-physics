@@ -58,14 +58,13 @@ ANEKernel *physics_compile_wet_body_film_3d(int gridSize, int substeps, float gr
         addC("c_mudry", 0.85f);
         addC("c_mudrp", 0.71f);
         addC("c_muks", 8.0f);
-        addC("c_one", 1.0f);
         addC("c_zero", 0.0f);
         [mil appendString:@"        fp16 z_lo = const()[name = string(\"z_lo\"), val = fp16(0.0)];\n"];
         [mil appendString:@"        fp16 o_hi = const()[name = string(\"o_hi\"), val = fp16(1.0)];\n"];
         [mil appendString:@"        fp16 h_hi = const()[name = string(\"h_hi\"), val = fp16(4.0)];\n"];
 
-        const char *cNames[8] = {"hf","vxf","vyf","slope","rough","temps","drip","muf"};
-        for (int c = 0; c < 8; c++)
+        const char *cNames[6] = {"hf","vxf","vyf","slope","rough","temps"};
+        for (int c = 0; c < 6; c++)
             [mil appendFormat:@"        tensor<fp16, %s> %s = slice_by_size(begin = b%d, size = szS, x = s_in)[name = string(\"s_%s\")];\n", SS, cNames[c], c, cNames[c]];
 
         MilSSA B(mil);
@@ -187,8 +186,9 @@ ANEKernel *physics_compile_wet_cloth_3d(int gridN, int substeps, float dt, float
         [mil appendString:@"        int32 gr3 = const()[name = string(\"gr3\"), val = int32(3)];\n"];
         [mil appendFormat:@"        tensor<int32, [4]> sz1 = const()[name = string(\"sz1\"), val = tensor<int32, [4]>([1, 1, %d, %d])];\n", S, S];
         [mil appendFormat:@"        tensor<int32, [4]> sz3 = const()[name = string(\"sz3\"), val = tensor<int32, [4]>([1, 3, %d, %d])];\n", S, S];
-        for (int c = 0; c < 10; c++)
-            [mil appendFormat:@"        tensor<int32, [4]> b%d = const()[name = string(\"b%d\"), val = tensor<int32, [4]>([0, %d, 0, 0])];\n", c, c, c];
+        const int wcBIdx[5] = {0, 3, 6, 7, 8};
+        for (int k = 0; k < 5; k++)
+            [mil appendFormat:@"        tensor<int32, [4]> b%d = const()[name = string(\"b%d\"), val = tensor<int32, [4]>([0, %d, 0, 0])];\n", wcBIdx[k], wcBIdx[k], wcBIdx[k]];
 
         [mil appendFormat:@"        tensor<fp16, [3, 1, 3, 3]> lw = const()[name = string(\"lw\"), val = tensor<fp16, [3, 1, 3, 3]>(BLOBFILE(path = string(\"@model_path/weights/wetcloth.bin\"), offset = uint64(%llu)))];\n", (unsigned long long)offsets[0]];
         [mil appendFormat:@"        tensor<fp16, [3]> lb = const()[name = string(\"lb\"), val = tensor<fp16, [3]>(BLOBFILE(path = string(\"@model_path/weights/wetcloth.bin\"), offset = uint64(%llu)))];\n", (unsigned long long)offsets[1]];

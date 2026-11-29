@@ -1060,6 +1060,25 @@ Two additional full Code Tester + Clean Code passes hardened the engine, all 44 
 - **Runtime, SDK, Showcase App & Shader Hardening:**
   - `engine/ane_direct.mm`: `ane_write_cmd_f32` now locks `nextIdx` before updating `cmdRingIdx` / `syncReqDirty`.
   - `engine/star_physics.mm`: `validate_bus_lane_batch` now rejects aliased `io_seq` across distinct `signal_event` handles and cumulative per-`io_seq` `UINT64_MAX` overflow; `sp_tiled_create` / `sp_particle_stream_create` validate FP16 parameter finiteness/bounds; added `static_assert` layout parity checks for `SPTriangle3D`, `SPColliderSphere`, and `SPJoint3D`.
-  - `app/ANEPhysicsApp.mm`: switched `shutdownEngines` zero-copy cleanup to `__block ZeroCopyPair z0, z1` cleared before `ane_destroy_kernel`; guarded all 28 `ane_lock_state_fp16` call sites against `NULL`; added `_blastFloorDirty` so switching through intermediate modes still clears `_blastK`; clamped `vz` in `MODE_CLOTH_3D` drag; cleared WASD key state on mode switch and `resignFirstResponder`.
+  - `app/ANEPhysicsApp.mm`: switched `loadModeAsync:then:` zero-copy cleanup to `__block ZeroCopyPair z0, z1` cleared before `ane_destroy_kernel` (matching `shutdownEngines`, which clears member `_zc*` pairs before kernel teardown); guarded all 28 `ane_lock_state_fp16` call sites against `NULL`; added `_blastFloorDirty` so switching through intermediate modes still clears `_blastK`; clamped `vz` in `MODE_CLOTH_3D` drag; cleared WASD key state on mode switch and `resignFirstResponder`.
   - `app/ANEPhysicsShaders.h`: guarded `sampleANE` boundary (`max(0.0, float(S - 1) - 0.001)`) and `clothVS` perspective denominator (`max(0.25, 2.4 - P.z * 0.55)`).
   - `Makefile`: added `CC = clang`, `rm -f build/libstarphysics.a` before `ar rcs`, and `$(CC)` in `verify-sdk`.
+
+## Quality Pass 2 — Adversarial Deep Audit & `CODE_MAP.md` Verification
+
+- **MIL & Runtime Numerics/Bounds Hardening:**
+  - `physics_compile_obb_3d`: clipped vertical floor force `ffyc` to `[0, cf_hi]` (`200.0`) before multiplying by `fhit`, preventing FP16 `(+Inf) + (-Inf) = NaN` torque explosion on deep-floor/parked OBBs.
+  - `physics_compile_raycast_trimesh_3d`: validated triangle vertex finiteness, `|coord| <= 16000`, and `s1, s2 >= 1e-3f` (so `invS1/invS2 <= 1000`); clipped intermediate `uDot/vDot` (`[-4096, 4096]`), `u/v` (`[-4, 4]`), and `t` (`[-4, 200]`) to eliminate grazing-angle `(+Inf) + (-Inf) = NaN`.
+  - `physics_compile_trimesh_capsule_world_3d`: validated triangle vertex/edge finiteness & `<= 4096`, tightened `maxB <= 250`, and clipped projected `qx/qy/qz` to `[-64, 64]` before barycentric dot products.
+  - `physics_compile_continuum_25d`: added `MilSSA::rmean` (`reduce_mean`) and switched crater mass redistribution (`remMass` / `rimSum`) from `reduce_sum` to `reduce_mean` (`c_meps = 0.00006f`), eliminating `(+Inf)/(+Inf) = NaN` overflow on `S >= 384` grids while preserving exact mass ratios up to `2048×2048`.
+  - `physics_compile_spatial_tiled_3d` & `sp_tiled_create`: masked wall/floor forces by `isDyn` before multiplying by `c_kwd` (also applied to `joint_constraints_3d`), bounded `sp_tiled_create` to `dt <= 0.25f` and `|floor_y| <= 1000.0f`, and aligned `parkY = floor_y - 50.0f`.
+  - `physics_compile_joint_constraints_3d`, `physics_compile_xpbd_breakable_3d`, `physics_compile_material_fracture_3d`: validated all `PhysicsJoint3D` fields against `NaN`/negatives/FP16 overflow and clipped pairwise `d2` to `[0, 60000]` prior to `sqrt`.
+  - `physics_compile_particles_massive_3d`: validated all `PhysicsColliderSphere` obstacle centers (`|coord| <= 16000`) and radii (`0 <= radius <= 250`) prior to MIL emission.
+  - `physics_compile_koopman_phnn_coupler`: clipped post-rotation `ps`/`pf` to `[s_lo, s_hi]` (`[-64, 64]`) after multiplying by `invSqMs`/`invSqMf`, preventing `0 * (+Inf) = NaN` when `ims == 0` or `imf == 0`.
+  - `physics_compile_double_fp16_stack_3d`: fixed off-by-one `maxCoord >= 8.0f * carryQ` so exact power-of-2 arena sizes (`8.0`, `16.0`, `32.0`) scale `carryQ` properly.
+  - `engine/star_physics.mm` (`sp_bus_step_lanes_async_metal`): registered `signal_event` in `eventSlots` even when `slot` is inherited from `modSlot`.
+  - Clean Code pass: stripped remaining dead MIL constants/slices (`c_one`, `drip`, `muf` in `wet_body_film_3d`; unused `b1,b2,b4,b5,b9` in `wet_cloth_3d`; unused `c_zero` in `dynamic_trimesh_3d`).
+- **Showcase App (`app/ANEPhysicsApp.mm`) & Docs Sync:**
+  - Guarded `_depthTex`, `[_cmdQ commandBuffer]`, and `[cb renderCommandEncoderWithDescriptor:]` before advancing `_gpuWaitedSeq0/_gpuWaitedSeq1/_gpuDoneSeq` (preventing sync deadlock on `nil` Metal handles); added `nil` checks for `_depthState` and all 13 static Metal buffers; reset `_gameLaserCount = 0`, `_screenShake = 0.0f`, and cross-3D `_blastFloorDirty` on mode switch; clamped `_overlayTop.frame` width `>= 0` and corrected the XPBD banner iteration label (`2-ITER`).
+  - Audited and synchronized every symbol, count, tensor shape, and parameter bound in `CODE_MAP.md` against the codebase.
+  - Hardened `tests/verify_code_tester.mm` (`sp_step(...) < 0.0` check in `P2-DMA2K`, fixed swapped `dt`/`floor_y` in `QP1-BOUNDS`, added `else { fails++; }` to all 10 previously unguarded `if (k)` blocks, and added 7 new live-silicon QP2 regression gates).

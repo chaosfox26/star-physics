@@ -47,7 +47,7 @@ ANEKernel *physics_compile_double_fp16_stack_3d(int numBodies, int xpbdIters, fl
         addC("c_dt256", safeDt * 256.0f);
         float maxCoord = fmaxf(fabsf(halfArena), fabsf(floorY));
         float carryQ = 1.0f;
-        while (carryQ < 128.0f && maxCoord > 8.0f * carryQ) carryQ *= 2.0f;
+        while (carryQ < 128.0f && maxCoord >= 8.0f * carryQ) carryQ *= 2.0f;
         addC("c_s256", 256.0f);
         addC("c_inv256", 0.00390625f);
         addC("c_invq", 1.0f / carryQ);
@@ -484,6 +484,7 @@ ANEKernel *physics_compile_continuum_25d(int gridSize, int substeps, float dt, f
         addC("c_one", 1.0f);
         addC("c_zero", 0.0f);
         addC("c_eps", 0.001f);
+        addC("c_meps", 0.00006f);
         addC("c_vdec", 0.92f);
         addC("c_vjam", 0.94f);
         addC("c_rimr", 1.35f);
@@ -528,8 +529,8 @@ ANEKernel *physics_compile_continuum_25d(int gridSize, int substeps, float dt, f
         NSString *dispWant = B.bin("mul", SS, B.un("relu", "[1, 1, 1, 1]", @"c_df"), mIn);
         NSString *dispCap = B.bin("mul", SS, sandC, @"c_half");
         NSString *disp = B.bin("minimum", SS, dispWant, dispCap);
-        NSString *remMass = B.rsum("[1, 1, 1, 1]", disp, "redHW");
-        NSString *rimSum = B.bin("add", "[1, 1, 1, 1]", B.rsum("[1, 1, 1, 1]", mRim, "redHW"), @"c_eps");
+        NSString *remMass = B.rmean("[1, 1, 1, 1]", disp, "redHW");
+        NSString *rimSum = B.bin("add", "[1, 1, 1, 1]", B.rmean("[1, 1, 1, 1]", mRim, "redHW"), @"c_meps");
         NSString *bermAdd = B.bin("mul", SS, mRim, B.bin("real_div", "[1, 1, 1, 1]", remMass, rimSum));
         sandC = B.bin("add", SS, B.bin("sub", SS, sandC, disp), bermAdd);
         dustC = B.bin("add", SS, B.bin("mul", SS, dustC, @"c_ddec"), B.bin("mul", SS, disp, @"c_dkick"));
@@ -673,6 +674,7 @@ ANEKernel *physics_compile_material_fracture_3d(int numBodies, int xpbdIters, fl
         [mil appendString:@"        fp16 o_hi = const()[name = string(\"o_hi\"), val = fp16(1.0)];\n"];
         [mil appendString:@"        fp16 v_lo = const()[name = string(\"v_lo\"), val = fp16(-20.0)];\n"];
         [mil appendString:@"        fp16 v_hi = const()[name = string(\"v_hi\"), val = fp16(20.0)];\n"];
+        [mil appendString:@"        fp16 d2_hi = const()[name = string(\"d2_hi\"), val = fp16(60000.0)];\n"];
 
         const char *cNames[12] = {"x0","y0","z0","vx0","vy0","vz0","rad","invm","dmg","temp","myld","mcmp"};
         for (int c = 0; c < 12; c++)
@@ -709,7 +711,7 @@ ANEKernel *physics_compile_material_fracture_3d(int numBodies, int xpbdIters, fl
         for (int it = 0; it < iters; it++) {
             NSString *pxW = B.rsh(S1, px, "shW"), *pyW = B.rsh(S1, py, "shW"), *pzW = B.rsh(S1, pz, "shW");
             NSString *dx = B.bin("sub", SNN, px, pxW), *dy = B.bin("sub", SNN, py, pyW), *dz = B.bin("sub", SNN, pz, pzW);
-            NSString *d2 = B.bin("add", SNN, B.bin("add", SNN, B.bin("mul", SNN, dx, dx), B.bin("mul", SNN, dy, dy)), B.bin("mul", SNN, dz, dz));
+            NSString *d2 = B.clip(SNN, B.bin("add", SNN, B.bin("add", SNN, B.bin("mul", SNN, dx, dx), B.bin("mul", SNN, dy, dy)), B.bin("mul", SNN, dz, dz)), "z_lo", "d2_hi");
             NSString *dist = B.un("sqrt", SNN, B.bin("add", SNN, d2, @"c_eps"));
 
             NSString *hasBond = B.clip(SNN, B.bin("mul", SNN, B.un("relu", SNN, Kcur), @"c_200"), "z_lo", "o_hi");
