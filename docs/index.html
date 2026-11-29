@@ -777,6 +777,7 @@ svg#starmapSvg {
       <div class="splash-status">
         <div class="splash-line" id="splashLine">Acquiring dual-ANE star-chart satellites…</div>
         <div class="splash-bar"><div class="splash-bar-fill" id="splashFill"></div></div>
+        <div id="splashAudioHint" style="margin-top:6px;font-size:11px;color:#ff8bc5;font-family:var(--mono)">✨ Tip: Click anywhere during boot to unlock Celestial Audio &amp; GPS Voice</div>
       </div>
       <button id="btnEnterSplash" class="btn mag">🚀 Enter Starmap Quest</button>
     </div>
@@ -792,7 +793,7 @@ svg#starmapSvg {
     </div>
   </div>
   <div class="top-controls">
-    <button id="btnVoice" class="btn" title="Deadpan browser GPS voice guidance">🔇 GPS Voice: OFF</button>
+    <button id="btnVoice" class="btn active" title="Deadpan browser GPS voice guidance">🔊 GPS Voice: ON</button>
     <button id="btnInstant" class="btn" title="Skip the 500ms cosmic radar loading screen">📡 Radar Delay: ON</button>
     <button id="btnLocalFolder" class="btn" title="Attach your local Star Physics folder to view every full file offline">📂 Attach Local Repo</button>
     <input id="folderPicker" type="file" webkitdirectory multiple style="display:none" />
@@ -1025,13 +1026,100 @@ let state = {
   query: "",
   selected: CATALOG.items.find(x => x.id === "sp_create_obb_3d") || CATALOG.items[0],
   turnIdx: 0,
-  voice: false,
+  voice: true,
   radarDelay: true,
   localFiles: new Map(),
   rawCache: new Map(),
   activeFile: "",
   activeLine: 1
 };
+
+// Synthesized Celestial Boot Soundscape (0 KB Web Audio API — shimmering cosmic pad + star arpeggio)
+let celestialPlayed = false;
+let welcomeSpoken = false;
+let audioCtx = null;
+
+function startCelestialNotes() {
+  if (celestialPlayed || !audioCtx || audioCtx.state !== "running") return;
+  celestialPlayed = true;
+  const hint = document.getElementById("splashAudioHint");
+  if (hint) hint.textContent = "🎵 Celestial audio online · GPS Voice armed";
+
+  const now = audioCtx.currentTime;
+  const master = audioCtx.createGain();
+  master.gain.setValueAtTime(0.0001, now);
+  master.gain.exponentialRampToValueAtTime(0.18, now + 0.9);
+  master.gain.setValueAtTime(0.18, now + 3.2);
+  master.gain.exponentialRampToValueAtTime(0.0001, now + 5.4);
+
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = "lowpass";
+  filter.frequency.setValueAtTime(320, now);
+  filter.frequency.exponentialRampToValueAtTime(3200, now + 2.6);
+  filter.frequency.exponentialRampToValueAtTime(900, now + 5.2);
+  filter.Q.value = 2.2;
+
+  filter.connect(master);
+  master.connect(audioCtx.destination);
+
+  // Warm celestial major-9th nebula pad (C3, G3, D4, E4, B4)
+  const padFreqs = [130.81, 196.0, 293.66, 329.63, 493.88];
+  padFreqs.forEach((f, idx) => {
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = idx % 2 === 0 ? "sine" : "triangle";
+    osc.frequency.setValueAtTime(f, now);
+    osc.detune.setValueAtTime((idx - 2) * 5.5, now);
+    g.gain.setValueAtTime(idx === 0 ? 0.24 : 0.13, now);
+    osc.connect(g);
+    g.connect(filter);
+    osc.start(now);
+    osc.stop(now + 5.5);
+  });
+
+  // Sparkling ascending starlight arpeggio chimes
+  const chimeNotes = [523.25, 659.25, 783.99, 987.77, 1174.66, 1567.98];
+  chimeNotes.forEach((f, idx) => {
+    const t = now + 0.45 + idx * 0.38;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(f, t);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.10, t + 0.06);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 1.45);
+    osc.connect(g);
+    g.connect(master);
+    osc.start(t);
+    osc.stop(t + 1.5);
+  });
+}
+
+function playCelestialSoundscape() {
+  if (celestialPlayed) return true;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return false;
+  try {
+    if (!audioCtx) audioCtx = new AC();
+    if (audioCtx.state === "running") {
+      startCelestialNotes();
+      return true;
+    }
+    audioCtx.resume().then(() => startCelestialNotes()).catch(() => {});
+    return false;
+  } catch (_) {
+    return false;
+  }
+}
+
+function speakWelcome(isGuidedMode) {
+  if (welcomeSpoken || !state.voice) return;
+  welcomeSpoken = true;
+  const line = isGuidedMode
+    ? "Welcome to Starmap Quest. Preparing turn-by-turn directions so you don't get lost."
+    : "Welcome to Starmap Quest. Satellite lock confirmed. Please keep your eyes on the code.";
+  speak(line);
+}
 
 // Twinkling cosmic starfield
 (function initStars() {
@@ -1354,11 +1442,13 @@ function goToTurn(idx, animate) {
   const finish = () => {
     openRepoFile(st.file, st.line, useSnap);
     const isLast = state.turnIdx === it.route.length - 1;
-    const spoken = isLast
-      ? `You have arrived at ${st.file}, line ${st.line}. Zero wrong turns.`
-      : `${st.turn}. Continuing to ${st.file}, line ${st.line}.`;
-    speak(spoken);
-    if (isLast) toast(`🏁 You have arrived at ${st.file}:${st.line} — zero wrong turns.`);
+    if (animate) {
+      const spoken = isLast
+        ? `You have arrived at ${st.file}, line ${st.line}. Zero wrong turns.`
+        : `${st.turn}. Continuing to ${st.file}, line ${st.line}.`;
+      speak(spoken);
+    }
+    if (isLast && animate) toast(`🏁 You have arrived at ${st.file}:${st.line} — zero wrong turns.`);
   };
   if (animate) runRadarTransition(st.file, finish);
   else finish();
@@ -1493,24 +1583,33 @@ function runLMSTFY(targetId) {
   return true;
 }
 
-// Celestial Splash Screen boot sequence
+// Celestial 5.5-Second Splash Screen + Audio/Voice Boot Sequence
 const splashEl = document.getElementById("splashScreen");
 const splashLine = document.getElementById("splashLine");
 const splashFill = document.getElementById("splashFill");
 let splashDone = false;
+let splashTimers = [];
+
+function unlockAudioOnGesture() {
+  if (!celestialPlayed && !splashDone) {
+    playCelestialSoundscape();
+  }
+  if (splashDone && !welcomeSpoken && state.voice) {
+    speakWelcome(isGuided);
+  }
+}
+
 function dismissSplash(onClosed) {
   if (splashDone) return;
   splashDone = true;
+  splashTimers.forEach(t => clearTimeout(t));
   splashEl.classList.add("hidden");
-  if (onClosed) setTimeout(onClosed, 280);
+  playCelestialSoundscape();
+  setTimeout(() => {
+    speakWelcome(isGuided);
+    if (onClosed) onClosed();
+  }, 260);
 }
-document.getElementById("btnEnterSplash").onclick = () => dismissSplash(window._pendingPostSplash);
-splashEl.addEventListener("click", e => { if (e.target === splashEl) dismissSplash(window._pendingPostSplash); });
-window.addEventListener("keydown", e => {
-  if (!splashDone && (e.key === "Enter" || e.key === "Escape" || e.key === " ")) {
-    dismissSplash(window._pendingPostSplash);
-  }
-});
 
 // Initial boot
 renderResults();
@@ -1522,11 +1621,42 @@ window._pendingPostSplash = () => {
   if (state.selected) selectItem(state.selected, false);
 };
 
-// Animate cosmic GPS satellite lock progress then smoothly reveal the Starmap
-setTimeout(() => { splashFill.style.width = "35%"; splashLine.textContent = "Mapping 87 C11 APIs · 44 MIL 1.3 compilers · 28 Metal shaders…"; }, 260);
-setTimeout(() => { splashFill.style.width = "74%"; splashLine.textContent = isGuided ? "Incoming guided destination! Preparing hand-holding route…" : "Avoiding CPU fallback toll roads… 0 CPU locks confirmed."; }, 980);
-setTimeout(() => { splashFill.style.width = "100%"; splashLine.textContent = "★ Satellite lock acquired — welcome to Starmap Quest."; }, 1750);
-setTimeout(() => dismissSplash(window._pendingPostSplash), isGuided ? 2350 : 2850);
+// Attempt immediate celestial boot chime (plays immediately when browser permits; unlocks on first click/key otherwise)
+playCelestialSoundscape();
+window.addEventListener("pointerdown", unlockAudioOnGesture, { passive: true });
+window.addEventListener("keydown", unlockAudioOnGesture, { passive: true });
+
+document.getElementById("btnEnterSplash").onclick = () => dismissSplash(window._pendingPostSplash);
+splashEl.addEventListener("click", e => {
+  playCelestialSoundscape();
+  if (e.target === splashEl) dismissSplash(window._pendingPostSplash);
+});
+window.addEventListener("keydown", e => {
+  if (!splashDone && (e.key === "Enter" || e.key === "Escape")) {
+    dismissSplash(window._pendingPostSplash);
+  }
+});
+
+// 5.5-second staged cosmic GPS boot sequence
+splashTimers.push(setTimeout(() => {
+  splashFill.style.width = "22%";
+  splashLine.textContent = "Acquiring dual-ANE star-chart satellites…";
+}, 350));
+splashTimers.push(setTimeout(() => {
+  splashFill.style.width = "52%";
+  splashLine.textContent = "Mapping 13 types · 87 C11 APIs · 44 MIL 1.3 compilers · 28 Metal shaders…";
+}, 1650));
+splashTimers.push(setTimeout(() => {
+  splashFill.style.width = "82%";
+  splashLine.textContent = isGuided
+    ? "Incoming guided link! Preparing turn-by-turn hand-holding directions…"
+    : "Avoiding CPU fallback toll roads… 0 CPU locks confirmed.";
+}, 3200));
+splashTimers.push(setTimeout(() => {
+  splashFill.style.width = "100%";
+  splashLine.textContent = "★ Satellite lock acquired — welcome to Starmap Quest.";
+}, 4600));
+splashTimers.push(setTimeout(() => dismissSplash(window._pendingPostSplash), 5500));
 </script>
 </body>
 </html>
