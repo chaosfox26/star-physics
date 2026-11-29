@@ -1204,7 +1204,7 @@ ANEKernel *physics_compile_shape_sweeps_3d(int numSlots, char *errBuf, size_t er
         NSString *dMax = B.bin("add", SC, B.bin("maximum", SC, B.un("abs", SC, dxC), B.bin("maximum", SC, B.un("abs", SC, dyC), B.un("abs", SC, dzC))), @"c_eps");
         NSString *qxC = B.bin("real_div", SC, dxC, dMax), *qyC = B.bin("real_div", SC, dyC, dMax), *qzC = B.bin("real_div", SC, dzC, dMax);
         NSString *qLen = B.un("sqrt", SC, B.bin("add", SC, B.bin("add", SC, B.bin("add", SC, B.bin("mul", SC, qxC, qxC), B.bin("mul", SC, qyC, qyC)), B.bin("mul", SC, qzC, qzC)), @"c_eps"));
-        NSString *dLen = B.bin("mul", SC, dMax, qLen);
+        NSString *dLen = B.bin("maximum", SC, B.bin("mul", SC, dMax, qLen), @"c_eps");
         NSString *uxC = B.bin("real_div", SC, qxC, qLen), *uyC = B.bin("real_div", SC, qyC, qLen), *uzC = B.bin("real_div", SC, qzC, qLen);
         NSString *proj = B.bin("add", SNN, B.bin("add", SNN, B.bin("mul", SNN, mx, uxC), B.bin("mul", SNN, my, uyC)), B.bin("mul", SNN, mz, uzC));
         NSString *ppx = B.bin("sub", SNN, mx, B.bin("mul", SNN, proj, uxC));

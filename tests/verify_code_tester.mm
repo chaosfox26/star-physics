@@ -1514,26 +1514,37 @@ int main() {
                 for (size_t i = 0; i < 64 * 64; i++) wv[2 * 64 * 64 + i] = 1.0f;
                 wv[0 * 64 * 64 + 32 * 64 + 32] = 4.0f;
                 sp_write_state_f32(kWv, wv.data(), wv.size());
-                for (int s = 0; s < 4; s++) sp_step(kWv, err, sizeof(err));
+                bool wvStepOk = true;
+                for (int s = 0; s < 4; s++) {
+                    if (sp_step(kWv, err, sizeof(err)) < 0.0) wvStepOk = false;
+                }
                 sp_read_state_f32(kWv, wv.data(), wv.size());
                 float uL = wv[32 * 64 + 28], uR = wv[32 * 64 + 36], uU = wv[28 * 64 + 32], uD = wv[36 * 64 + 32];
-                bool symWv = fabsf(uL - uR) < 1e-3f && fabsf(uL - uU) < 1e-3f && fabsf(uU - uD) < 1e-3f;
+                bool symWv = wvStepOk && fabsf(uL) > 1e-3f &&
+                             fabsf(uL - uR) < 1e-3f && fabsf(uL - uU) < 1e-3f && fabsf(uU - uD) < 1e-3f;
 
                 float d8[14 * 32] = {0};
                 for (int i = 2; i < 32; i++) d8[1 * 32 + i] = -40.0f;
-                d8[0 * 32 + 0] = 0.0f; d8[1 * 32 + 0] = 0.0f; d8[9 * 32 + 0] = 0.5f; d8[10 * 32 + 0] = 0.5f; d8[11 * 32 + 0] = 0.5f; d8[12 * 32 + 0] = 1.0f; d8[13 * 32 + 0] = 1.0f;
-                d8[0 * 32 + 1] = 0.0f; d8[1 * 32 + 1] = 0.2f; d8[9 * 32 + 1] = 0.5f; d8[10 * 32 + 1] = 0.5f; d8[11 * 32 + 1] = 0.5f; d8[12 * 32 + 1] = 1.0f; d8[13 * 32 + 1] = 1.0f;
+                d8[0 * 32 + 0] = 0.0f; d8[1 * 32 + 0] = 0.0f; d8[2 * 32 + 0] = 0.0f;
+                d8[9 * 32 + 0] = 0.3f; d8[10 * 32 + 0] = 0.8f; d8[11 * 32 + 0] = 0.5f; d8[12 * 32 + 0] = 1.0f; d8[13 * 32 + 0] = 1.0f;
+                d8[0 * 32 + 1] = 0.0f; d8[1 * 32 + 1] = 0.0f; d8[2 * 32 + 1] = 0.0f;
+                d8[9 * 32 + 1] = 0.3f; d8[10 * 32 + 1] = 0.8f; d8[11 * 32 + 1] = 0.5f; d8[12 * 32 + 1] = 1.0f; d8[13 * 32 + 1] = 1.0f;
                 sp_write_state_f32(kD8, d8, 14 * 32);
-                sp_step(kD8, err, sizeof(err));
+                bool d8StepOk = sp_step(kD8, err, sizeof(err)) >= 0.0;
                 sp_read_state_f32(kD8, d8, 14 * 32);
-                bool symD8 = fabsf(d8[0 * 32 + 0]) < 1e-3f && fabsf(d8[0 * 32 + 1]) < 1e-3f;
+                float x0Full = d8[0 * 32 + 0] + d8[3 * 32 + 0] / 256.0f;
+                float x1Full = d8[0 * 32 + 1] + d8[3 * 32 + 1] / 256.0f;
+                float z0Full = d8[2 * 32 + 0] + d8[5 * 32 + 0] / 256.0f;
+                float z1Full = d8[2 * 32 + 1] + d8[5 * 32 + 1] / 256.0f;
+                bool symD8 = d8StepOk && fabsf(x0Full) < 1e-3f && fabsf(x1Full) < 1e-3f &&
+                             fabsf(z0Full) < 1e-3f && fabsf(z1Full) < 1e-3f;
 
                 if (!symRB || !symWv || !symD8) {
-                    printf("FAIL [PE-SYMMETRY]: symRB=%d symWv=%d(%.4f/%.4f/%.4f/%.4f) symD8=%d(x0=%.4f x1=%.4f)\n",
-                        symRB, symWv, uL, uR, uU, uD, symD8, d8[0 * 32 + 0], d8[0 * 32 + 1]);
+                    printf("FAIL [PE-SYMMETRY]: symRB=%d symWv=%d(%.4f/%.4f/%.4f/%.4f) symD8=%d(x0=%.4f x1=%.4f z0=%.4f z1=%.4f)\n",
+                        symRB, symWv, uL, uR, uU, uD, symD8, x0Full, x1Full, z0Full, z1Full);
                     fails++;
                 } else {
-                    printf("PASS [PE-SYMMETRY]: mirrored rigid3D, 4-way wave reflection, and dx==0 double-FP16 symmetry verified\n");
+                    printf("PASS [PE-SYMMETRY]: mirrored rigid3D, 4-way wave reflection, and mX-active dx==0 double-FP16 symmetry verified\n");
                 }
             }
             if (kRB) sp_destroy_kernel(kRB);
@@ -1562,27 +1573,39 @@ int main() {
                 }
                 sp_write_state_f32(kA, init.data(), init.size());
                 sp_write_state_f32(kB, init.data(), init.size());
-                for (int s = 0; s < 60; s++) sp_step(kA, err, sizeof(err));
-                for (int s = 0; s < 30; s++) sp_step(kB, err, sizeof(err));
+                bool stepOk = true;
+                for (int s = 0; s < 60; s++) {
+                    if (sp_step(kA, err, sizeof(err)) < 0.0) stepOk = false;
+                }
+                for (int s = 0; s < 30; s++) {
+                    if (sp_step(kB, err, sizeof(err)) < 0.0) stepOk = false;
+                }
                 std::vector<float> mid(10 * N, 0.0f);
                 sp_read_state_f32(kB, mid.data(), mid.size());
                 sp_write_state_f32(kC, mid.data(), mid.size());
-                for (int s = 0; s < 30; s++) sp_step(kC, err, sizeof(err));
-                for (int s = 0; s < 30; s++) sp_step(kB, err, sizeof(err));
+                for (int s = 0; s < 30; s++) {
+                    if (sp_step(kC, err, sizeof(err)) < 0.0) stepOk = false;
+                }
+                for (int s = 0; s < 30; s++) {
+                    if (sp_step(kB, err, sizeof(err)) < 0.0) stepOk = false;
+                }
 
                 const uint16_t *pA = (const uint16_t *)sp_lock_state_fp16(kA, true);
                 const uint16_t *pB = (const uint16_t *)sp_lock_state_fp16(kB, true);
                 const uint16_t *pC = (const uint16_t *)sp_lock_state_fp16(kC, true);
                 int diffAB = 0, diffAC = 0;
-                for (size_t i = 0; i < 10 * N; i++) {
-                    if (pA[i] != pB[i]) diffAB++;
-                    if (pA[i] != pC[i]) diffAC++;
+                bool lockOk = (pA != NULL && pB != NULL && pC != NULL);
+                if (lockOk) {
+                    for (size_t i = 0; i < 10 * N; i++) {
+                        if (pA[i] != pB[i]) diffAB++;
+                        if (pA[i] != pC[i]) diffAC++;
+                    }
                 }
-                sp_unlock_state_fp16(kA, true);
-                sp_unlock_state_fp16(kB, true);
-                sp_unlock_state_fp16(kC, true);
-                if (diffAB != 0 || diffAC != 0) {
-                    printf("FAIL [PE-DET-RT]: determinism/roundtrip mismatch (diffAB=%d diffAC=%d)\n", diffAB, diffAC);
+                if (pA) sp_unlock_state_fp16(kA, true);
+                if (pB) sp_unlock_state_fp16(kB, true);
+                if (pC) sp_unlock_state_fp16(kC, true);
+                if (!stepOk || !lockOk || diffAB != 0 || diffAC != 0) {
+                    printf("FAIL [PE-DET-RT]: stepOk=%d lockOk=%d diffAB=%d diffAC=%d\n", stepOk, lockOk, diffAB, diffAC);
                     fails++;
                 } else {
                     printf("PASS [PE-DET-RT]: 60-step bitwise determinism (0 diff bits) + mid-run save/reload roundtrip (0 diff bits)\n");
@@ -1653,6 +1676,59 @@ int main() {
                     printf("PASS [PE-HOTPATH]: 60 Dual-ANE bus dispatches (0 CPU locks, avg submit=%.1f us) + concurrent telemetry clean\n",
                         avgSubmitUs);
                 }
+            }
+        }
+
+        {
+            SPTriangle3D tri = {{0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}};
+            SPJoint3D j = {0, 1, 1.0f, 100.0f, 1.0f};
+            SPColliderSphere obs[16];
+            for (int i = 0; i < 16; i++) obs[i] = {(float)i, 0.0f, 0.0f, 0.5f};
+            SPKernel *k1 = sp_create_raycast_trimesh_3d(32, &tri, INT_MAX, err, sizeof(err));
+            SPKernel *k2 = sp_create_trimesh_capsule_3d(32, &tri, 100000, 1.0f / 60.0f, 8.0f, -2.5f, 9.81f, err, sizeof(err));
+            SPKernel *k3 = sp_create_joints_3d(32, &j, INT_MAX, 1.0f / 60.0f, 8.0f, -2.5f, 9.81f, err, sizeof(err));
+            SPKernel *k4 = sp_create_particles_3d(1, 32, 32, 1, 1.0f / 60.0f, 8.0f, -2.5f, 9.81f, obs, 1000, err, sizeof(err));
+            bool ok = (k1 == NULL && k2 == NULL && k3 == NULL && k4 != NULL);
+            if (k1) sp_destroy_kernel(k1);
+            if (k2) sp_destroy_kernel(k2);
+            if (k3) sp_destroy_kernel(k3);
+            if (k4) sp_destroy_kernel(k4);
+            if (!ok) {
+                printf("FAIL [PB-HUGE-CNT]: unbounded array counts were not rejected/clamped safely\n");
+                fails++;
+            } else {
+                printf("PASS [PB-HUGE-CNT]: oversized tri/joint counts rejected before copy; obstacles clamped safely to 16\n");
+            }
+        }
+
+        {
+            SPKernel *k = sp_create_shape_sweeps_3d(32, err, sizeof(err));
+            if (!k) {
+                printf("FAIL [PB-SWEEP-ZERO]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                std::vector<float> s(14 * 32, 0.0f);
+                s[0 * 32 + 0] = 0.0f; s[1 * 32 + 0] = 0.0f; s[2 * 32 + 0] = 0.0f;
+                s[6 * 32 + 0] = 1.0f;
+                s[7 * 32 + 0] = 0.5f; s[8 * 32 + 0] = 0.0f; s[9 * 32 + 0] = 0.0f; s[10 * 32 + 0] = 1.0f;
+                s[0 * 32 + 1] = 10.0f; s[6 * 32 + 1] = 0.5f;
+                sp_write_state_f32(k, s.data(), s.size());
+                double us = sp_step(k, err, sizeof(err));
+                sp_read_state_f32(k, s.data(), s.size());
+                int bad = 0;
+                for (float v : s) {
+                    if (!isfinite(v)) bad++;
+                }
+                bool hit0 = s[12 * 32 + 0] > 0.5f && s[13 * 32 + 0] >= 1.0f && s[11 * 32 + 0] < 0.01f;
+                bool miss1 = s[12 * 32 + 1] < 0.5f && s[13 * 32 + 1] < 0.5f;
+                if (us < 0.0 || bad != 0 || !hit0 || !miss1) {
+                    printf("FAIL [PB-SWEEP-ZERO]: us=%.1f bad=%d hit0=%d(t=%.3f hf=%.2f ov=%.2f) miss1=%d\n",
+                        us, bad, hit0, s[11 * 32 + 0], s[12 * 32 + 0], s[13 * 32 + 0], miss1);
+                    fails++;
+                } else {
+                    printf("PASS [PB-SWEEP-ZERO]: zero-displacement shape sweep has 0 NaN/Inf and exact overlap/miss flags\n");
+                }
+                sp_destroy_kernel(k);
             }
         }
 

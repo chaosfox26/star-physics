@@ -99,7 +99,7 @@ Internal contributor map indexing every file, internal `ANEBackendOps` runtime b
 
 ### 3.1 Internal Architecture & `ANEBackendOps` Dispatch Boundary
 
-All private `AppleNeuralEngine.framework` interaction is localized inside `engine/ane_direct.mm` behind a 13-slot `ANEBackendOps` vtable (`g_privateANEBackend`):
+All private `AppleNeuralEngine.framework` interaction is localized inside `engine/ane_direct.mm` behind a 12-function-slot (plus backend `name`) `ANEBackendOps` vtable (`g_privateANEBackend`):
 
 | `ANEBackendOps` Slot | Implementation (`engine/ane_direct.mm`) | Responsibility |
 |---|---|---|
@@ -207,7 +207,7 @@ All private `AppleNeuralEngine.framework` interaction is localized inside `engin
 | `physics_compile_wet_body_film_3d` | `[1, 8, S, S]` | UV-atlas surface film gravity runoff, overhang dripping, thermal evaporation, and live wet-friction map. |
 | `physics_compile_wet_cloth_3d` | `[1, 10, N, N]` | Upward capillary wicking, body-cling adhesion, saturation drip flux, and intentional stylized wet-weight sag boost (`massMul`). |
 | `physics_compile_wet_hair_3d` | `[1, 12, L, S]` + `b_cmd[32]` | 100%-NPU systolic conv neighbor window (`±W`) dry self-collision, wet capillary clumping, and centrifugal whip shedding. |
-| `physics_compile_acoustic_diffraction_25d` | `[1, 6, S, S]` | Zero-recompile 2.5D isotropic acoustic wave diffraction around live wall masks (`absb` clamped to `[0, 1]`). |
+| `physics_compile_acoustic_diffraction_25d` | `[1, 6, S, S]` | Zero-recompile 2.5D isotropic acoustic wave diffraction around live wall masks (`dmpMap = relu(c_dmp - absb)` clamps effective damping `>= 0`). |
 
 ### 4.6 Theoretical Moonshot Solvers (`engine/physics_mil_moonshots.mm` — 6 compilers)
 
@@ -267,7 +267,7 @@ All private `AppleNeuralEngine.framework` interaction is localized inside `engin
 | `tiled4096VS` | Instanced 4,096-body tiled open-world renderer indexing tile/local slots directly (`tile * 8 * 256`) and coloring by tile hue. |
 | `ragdollBoneVS`, `laserBeamVS`, `xpbdGirderVS`, `jointLinkVS`, `hair512VS` + `lineFS` | Unlit colored line primitives for ragdoll skeletons, raycast lasers, intact XPBD girders, joint links, and 512-strand hair. |
 | `vehicle3DVS` / `nsdfBodyVS` | Instanced 3D vehicle chassis + wheel suspension visualization and Neural SDF canyon bodies. |
-| `particle262kVS` / `particle262kFS`, `nbody512VS`, `softbody3DVS` | Point-sprite billboards for 262k particles, 512 N-body stars, and 2,048 volumetric jelly nodes. |
+| `particle262kVS` / `particle262kFS`, `nbody512VS`, `softbody3DVS` | Point-sprite billboards for 1,048,576 (`4×262k`) batched particles, 512 N-body stars, and 2,048 volumetric jelly nodes. |
 | `fsQuadVS` + `fluidFS`, `destructionFS`, `waveFS` | Fullscreen 2D field visualizers sampling ANE FP16 textures (`sampleANE`) for Navier-Stokes fluid, 2D blast/fire, and wave optics. |
 | `shrapnel2DVS` / `shrapnel2DFS` | Instanced 2D shrapnel debris overlays on top of `destructionFS`. |
 | `clothVS` / `clothFS` | Perspective 3D elastic cloth mesh renderer with near-plane denominator guard (`max(0.25, 2.4 - P.z * 0.55)`). |
@@ -278,7 +278,7 @@ All private `AppleNeuralEngine.framework` interaction is localized inside `engin
 
 | Make Target | Source File | What It Verifies on Live ANE Silicon |
 |---|---|---|
-| `make verify-code-tester` | `tests/verify_code_tester.mm` | 53 pass/fail regression & Principal-Engine gates + 1 informational lifecycle sanity check: runtime selector/generation probing, IORegistry power enumeration, N-lane bus aliasing/overflow/pre-flight event validation, handle churn (240 cycles), seeded bus & scalar fuzzing + atomic rollback, domain symmetry, 60-step bitwise determinism + save/reload roundtrip, hot-path 0-lock latency + concurrent telemetry, and FP16 edge-case numerics across all solvers. |
+| `make verify-code-tester` | `tests/verify_code_tester.mm` | 55 pass/fail regression & Principal-Engine gates + 1 informational lifecycle sanity check: runtime selector/generation probing, IORegistry power enumeration, N-lane bus aliasing/overflow/pre-flight event validation, handle churn (240 cycles), seeded bus & scalar fuzzing + atomic rollback, domain symmetry, 60-step bitwise determinism + save/reload roundtrip, hot-path 0-lock latency + concurrent telemetry, and FP16 edge-case numerics across all solvers. |
 | `make verify-sdk` | `tests/verify_c_sdk.c` | Pure-C11 (`-std=c11`) link & execution proof against `build/libstarphysics.a` (`SPTiledWorld` migration, 2.1M streamed particles, XPBD, CCD, dynamic trimesh). |
 | `make verify` | `tests/verify_ane_only.mm` | Core 8-part fail-closed & Dual-ANE verification (wave, cloth, rigid, blast, power states). |
 | `make verify-full` | `tests/verify_full_suite.mm` | 1,024-body City, N-body, Navier-Stokes fluid, 3D soft-body, 32 ragdolls, 262k particles & 512-strand hair. |

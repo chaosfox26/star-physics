@@ -6,6 +6,8 @@
 #import <string.h>
 #import <math.h>
 #import <stddef.h>
+#import <algorithm>
+#import <new>
 #import <vector>
 
 static_assert(sizeof(SPTriangle3D) == sizeof(PhysicsTri3D), "SPTriangle3D size mismatch");
@@ -44,28 +46,44 @@ static inline void pack_cmd_packet(const SPCommandPacket *cmd, float out[16]) {
     out[15] = cmd->flags;
 }
 
-static inline std::vector<PhysicsTri3D> copy_tris(const SPTriangle3D *tris, int num_tris) {
-    std::vector<PhysicsTri3D> out;
-    if (num_tris <= 0 || !tris) return out;
-    out.resize((size_t)num_tris);
+static inline bool copy_tris(const SPTriangle3D *tris, int num_tris, std::vector<PhysicsTri3D> &out, char *err_buf, size_t err_size) {
+    out.clear();
+    if (num_tris <= 0 || !tris) return true;
+    try {
+        out.resize((size_t)num_tris);
+    } catch (const std::bad_alloc &) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Out of memory copying triangles");
+        return false;
+    }
     memcpy(out.data(), tris, (size_t)num_tris * sizeof(PhysicsTri3D));
-    return out;
+    return true;
 }
 
-static inline std::vector<PhysicsJoint3D> copy_joints(const SPJoint3D *joints, int num_joints) {
-    std::vector<PhysicsJoint3D> out;
-    if (num_joints <= 0 || !joints) return out;
-    out.resize((size_t)num_joints);
+static inline bool copy_joints(const SPJoint3D *joints, int num_joints, std::vector<PhysicsJoint3D> &out, char *err_buf, size_t err_size) {
+    out.clear();
+    if (num_joints <= 0 || !joints) return true;
+    try {
+        out.resize((size_t)num_joints);
+    } catch (const std::bad_alloc &) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Out of memory copying joints");
+        return false;
+    }
     memcpy(out.data(), joints, (size_t)num_joints * sizeof(PhysicsJoint3D));
-    return out;
+    return true;
 }
 
-static inline std::vector<PhysicsColliderSphere> copy_obstacles(const SPColliderSphere *obs, int num_obs) {
-    std::vector<PhysicsColliderSphere> out;
-    if (num_obs <= 0 || !obs) return out;
-    out.resize((size_t)num_obs);
-    memcpy(out.data(), obs, (size_t)num_obs * sizeof(PhysicsColliderSphere));
-    return out;
+static inline bool copy_obstacles(const SPColliderSphere *obs, int num_obs, std::vector<PhysicsColliderSphere> &out, char *err_buf, size_t err_size) {
+    out.clear();
+    if (num_obs <= 0 || !obs) return true;
+    int clamped = std::min(num_obs, 16);
+    try {
+        out.resize((size_t)clamped);
+    } catch (const std::bad_alloc &) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Out of memory copying obstacles");
+        return false;
+    }
+    memcpy(out.data(), obs, (size_t)clamped * sizeof(PhysicsColliderSphere));
+    return true;
 }
 
 struct SPTiledWorld {
@@ -162,20 +180,22 @@ SPKernel *sp_create_obb_3d(int num_boxes, float dt, float half_arena, float floo
 }
 
 SPKernel *sp_create_trimesh_capsule_3d(int num_bodies, const SPTriangle3D *tris, int num_tris, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size) {
-    if (num_tris < 0 || (num_tris > 0 && !tris)) {
-        if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid triangle array or negative num_tris");
+    if (num_bodies <= 0 || num_bodies > 4096 || num_tris < 0 || num_tris > 65536 || (num_tris > 0 && !tris)) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid trimesh capsule body or triangle count");
         return NULL;
     }
-    std::vector<PhysicsTri3D> tmp = copy_tris(tris, num_tris);
+    std::vector<PhysicsTri3D> tmp;
+    if (!copy_tris(tris, num_tris, tmp, err_buf, err_size)) return NULL;
     return as_sp(physics_compile_trimesh_capsule_world_3d(num_bodies, tmp.empty() ? NULL : tmp.data(), num_tris, dt, half_arena, floor_y, gravity, 3800.0f, 55.0f, 900.0f, 24.0f, 0.994f, 0.05f, err_buf, err_size));
 }
 
 SPKernel *sp_create_raycast_trimesh_3d(int num_rays, const SPTriangle3D *tris, int num_tris, char *err_buf, size_t err_size) {
-    if (num_tris < 0 || (num_tris > 0 && !tris)) {
-        if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid triangle array or negative num_tris");
+    if (num_rays <= 0 || num_rays > 4096 || num_tris < 0 || num_tris > 65536 || (num_tris > 0 && !tris)) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid raycast trimesh ray or triangle count");
         return NULL;
     }
-    std::vector<PhysicsTri3D> tmp = copy_tris(tris, num_tris);
+    std::vector<PhysicsTri3D> tmp;
+    if (!copy_tris(tris, num_tris, tmp, err_buf, err_size)) return NULL;
     return as_sp(physics_compile_raycast_trimesh_3d(num_rays, tmp.empty() ? NULL : tmp.data(), num_tris, err_buf, err_size));
 }
 
@@ -188,11 +208,12 @@ SPKernel *sp_create_shape_sweeps_3d(int num_slots, char *err_buf, size_t err_siz
 }
 
 SPKernel *sp_create_joints_3d(int num_bodies, const SPJoint3D *joints, int num_joints, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size) {
-    if (num_joints < 0 || (num_joints > 0 && !joints)) {
-        if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid joint array or negative num_joints");
+    if (num_bodies <= 0 || num_bodies > 2048 || num_joints < 0 || num_joints > 1048576 || (num_joints > 0 && !joints)) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid joint body or joint count");
         return NULL;
     }
-    std::vector<PhysicsJoint3D> tmp = copy_joints(joints, num_joints);
+    std::vector<PhysicsJoint3D> tmp;
+    if (!copy_joints(joints, num_joints, tmp, err_buf, err_size)) return NULL;
     return as_sp(physics_compile_joint_constraints_3d(num_bodies, tmp.empty() ? NULL : tmp.data(), num_joints, dt, half_arena, floor_y, gravity, 800.0f, 16.0f, 480.0f, 0.992f, 0.06f, err_buf, err_size));
 }
 
@@ -301,12 +322,14 @@ SPKernel *sp_create_rigid_bodies_3d(int num_bodies, float dt, float half_arena, 
 }
 
 SPKernel *sp_create_particles_3d(int batch_tiles, int grid_h, int grid_w, int substeps, float dt, float half_arena, float floor_y, float gravity, const SPColliderSphere *obstacles, int num_obstacles, char *err_buf, size_t err_size) {
-    if (num_obstacles < 0 || (num_obstacles > 0 && !obstacles)) {
-        if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid obstacle array or negative num_obstacles");
+    if (batch_tiles <= 0 || batch_tiles > 64 || grid_h <= 0 || grid_h > 2048 || grid_w <= 0 || grid_w > 2048 ||
+        num_obstacles < 0 || (num_obstacles > 0 && !obstacles)) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid particle dimensions or obstacle array");
         return NULL;
     }
-    std::vector<PhysicsColliderSphere> tmp = copy_obstacles(obstacles, num_obstacles);
-    return as_sp(physics_compile_particles_massive_3d(batch_tiles, grid_h, grid_w, substeps, dt, half_arena, floor_y, gravity, 4.5f, 0.9f, 7.5f, 0.992f, tmp.empty() ? NULL : tmp.data(), num_obstacles, err_buf, err_size));
+    std::vector<PhysicsColliderSphere> tmp;
+    if (!copy_obstacles(obstacles, num_obstacles, tmp, err_buf, err_size)) return NULL;
+    return as_sp(physics_compile_particles_massive_3d(batch_tiles, grid_h, grid_w, substeps, dt, half_arena, floor_y, gravity, 4.5f, 0.9f, 7.5f, 0.992f, tmp.empty() ? NULL : tmp.data(), (int)tmp.size(), err_buf, err_size));
 }
 
 SPKernel *sp_create_hair_3d(int segments, int num_strands, int substeps, float dt, float gravity, char *err_buf, size_t err_size) {
@@ -500,11 +523,12 @@ SPParticleStream *sp_particle_stream_create(int num_chunks, int batch_tiles, int
         if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid SPParticleStream parameters");
         return NULL;
     }
-    std::vector<PhysicsColliderSphere> obsCopy = copy_obstacles(obstacles, num_obstacles);
+    std::vector<PhysicsColliderSphere> obsCopy;
+    if (!copy_obstacles(obstacles, num_obstacles, obsCopy, err_buf, err_size)) return NULL;
     SPParticleStream *ps = new SPParticleStream();
     ps->particlesPerChunk = 0;
     for (int i = 0; i < num_chunks; i++) {
-        ANEKernel *k = physics_compile_particles_massive_3d(batch_tiles, grid_h, grid_w, substeps, dt, half_arena, floor_y, gravity, 4.5f, 0.9f, 7.5f, 0.992f, obsCopy.empty() ? NULL : obsCopy.data(), num_obstacles, err_buf, err_size);
+        ANEKernel *k = physics_compile_particles_massive_3d(batch_tiles, grid_h, grid_w, substeps, dt, half_arena, floor_y, gravity, 4.5f, 0.9f, 7.5f, 0.992f, obsCopy.empty() ? NULL : obsCopy.data(), (int)obsCopy.size(), err_buf, err_size);
         if (!k) {
             sp_particle_stream_destroy(ps);
             return NULL;
@@ -873,8 +897,7 @@ static bool validate_bus_lane_batch(
             if (err_buf && err_size) snprintf(err_buf, err_size, "Lane %d missing event or sequence", i);
             return false;
         }
-        bool needWait = (lanes[i].steps > 1) || (*lanes[i].io_seq > 0);
-        if (!ane_validate_shared_event(lanes[i].signal_event, true, needWait, err_buf, err_size)) {
+        if (!ane_validate_shared_event(lanes[i].signal_event, true, true, err_buf, err_size)) {
             return false;
         }
         for (int j = 0; j < i; j++) {

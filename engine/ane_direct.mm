@@ -1192,7 +1192,7 @@ bool ane_write_cmd_surface_f32(void *ioSurfaceRef, const float *cmdF32, size_t c
 }
 
 bool ane_validate_shared_event(void *ev, bool needSignal, bool needWait, char *errBuf, size_t errBufSize) {
-    if (!g_backend) {
+    if (!g_aneLoaded || !g_backend) {
         if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "ANE runtime unavailable");
         return false;
     }
@@ -1208,6 +1208,10 @@ bool ane_validate_shared_event(void *ev, bool needSignal, bool needWait, char *e
                 return false;
             }
             return true;
+        }
+        if (!g_caps.hwFenceFallbackActive) {
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "ANE HW fences unavailable");
+            return false;
         }
         if (needWait && !can_wait_shared_event_cpu(obj)) {
             if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Wait event lacks CPU sync fallback selector");
