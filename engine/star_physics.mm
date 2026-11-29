@@ -308,7 +308,9 @@ bool sp_tiled_set_body(SPTiledWorld *w, int tile_idx, int slot, float wx, float 
     if (!w || tile_idx < 0 || tile_idx >= w->numTiles || slot < 0 || slot >= w->bodiesPerTile) return false;
     if (!isfinite(wx) || !isfinite(wy) || !isfinite(wz) || !isfinite(vx) || !isfinite(vy) || !isfinite(vz) ||
         !isfinite(radius) || !isfinite(inv_mass) || radius < 0.0f || inv_mass < 0.0f ||
-        fabsf(wx) > 65000.0f || fabsf(wy) > 65000.0f || fabsf(wz) > 65000.0f) return false;
+        fabsf(wx) > 65000.0f || fabsf(wy) > 65000.0f || fabsf(wz) > 65000.0f ||
+        fabsf(vx) > 65000.0f || fabsf(vy) > 65000.0f || fabsf(vz) > 65000.0f ||
+        radius > 65000.0f || inv_mass > 65000.0f) return false;
     int b = w->bodiesPerTile;
     __fp16 *p = ane_lock_state_fp16(w->kernel, false);
     if (!p) return false;
@@ -725,8 +727,9 @@ bool sp_bus_step_async_metal(
     }
     if (steps1 > 0) {
         bool chainAfter0 = ran0 && (bus->numANEs < 2 || k0 == k1);
-        void *depEv = chainAfter0 ? ev0 : gpu_done_ev;
-        uint64_t depVal = chainAfter0 ? *seq0 : gpu_wait_val;
+        bool sameEv = (ev0 == ev1 && seq0 == seq1);
+        void *depEv = (chainAfter0 && !sameEv) ? ev0 : gpu_done_ev;
+        uint64_t depVal = (chainAfter0 && !sameEv) ? *seq0 : gpu_wait_val;
         if (!ane_step_async_chain_multi(k1, steps1, ev1, seq1, depEv, depVal, err_buf, err_size)) return false;
     }
     return true;

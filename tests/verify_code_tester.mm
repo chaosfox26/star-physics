@@ -419,6 +419,174 @@ int main() {
             }
         }
 
+        {
+            ANEKernel *kSw = physics_compile_shape_sweeps_3d(32, err, sizeof(err));
+            if (!kSw) {
+                printf("FAIL [P3-SWEEP]: shape_sweeps_3d failed compile: %s\n", err);
+                fails++;
+            } else {
+                __fp16 *p = ane_lock_state_fp16(kSw, false);
+                memset(p, 0, ane_state_elem_count(kSw) * sizeof(__fp16));
+                const int N = 32;
+                p[0*N+0] = (__fp16)0.0f; p[3*N+0] = (__fp16)16.0f; p[6*N+0] = (__fp16)0.5f;
+                p[7*N+0] = (__fp16)8.0f; p[10*N+0] = (__fp16)0.5f;
+                p[7*N+1] = (__fp16)20.0f; p[10*N+1] = (__fp16)0.5f;
+                ane_unlock_state_fp16(kSw, false);
+                ane_step(kSw, err, sizeof(err));
+                const __fp16 *r = ane_lock_state_fp16(kSw, true);
+                float hitT = (float)r[11*N+0], hitF = (float)r[12*N+0];
+                ane_unlock_state_fp16(kSw, true);
+                ane_destroy_kernel(kSw);
+                if (!isfinite(hitT) || !isfinite(hitF) || hitF < 0.5f || fabsf(hitT - 0.4375f) > 0.08f) {
+                    printf("FAIL [P3-SWEEP]: shape_sweeps_3d 16m sweep overflowed/missed (hitF=%.2f hitT=%.4f, exp 1.0, 0.4375)\n", hitF, hitT);
+                    fails++;
+                } else {
+                    printf("PASS [P3-SWEEP]: shape_sweeps_3d 16m sweep finite & accurate (hitT=%.4f)\n", hitT);
+                }
+            }
+        }
+
+        {
+            ANEKernel *kRb = physics_compile_raycast_batch_3d(32, err, sizeof(err));
+            if (!kRb) {
+                printf("FAIL [P3-RAYDIST]: raycast_batch_3d failed compile: %s\n", err);
+                fails++;
+            } else {
+                __fp16 *p = ane_lock_state_fp16(kRb, false);
+                memset(p, 0, ane_state_elem_count(kRb) * sizeof(__fp16));
+                const int N = 32;
+                p[0*N+0] = (__fp16)5.0f; p[1*N+0] = (__fp16)0.0f; p[2*N+0] = (__fp16)0.0f; p[3*N+0] = (__fp16)1.0f;
+                p[0*N+1] = (__fp16)260.0f; p[1*N+1] = (__fp16)0.0f; p[2*N+1] = (__fp16)0.0f; p[3*N+1] = (__fp16)1.0f;
+                p[4*N+0] = (__fp16)0.0f; p[7*N+0] = (__fp16)2.0f;
+                ane_unlock_state_fp16(kRb, false);
+                ane_step(kRb, err, sizeof(err));
+                const __fp16 *r = ane_lock_state_fp16(kRb, true);
+                float t0 = (float)r[0*N+0], h0 = (float)r[1*N+0];
+                ane_unlock_state_fp16(kRb, true);
+                ane_destroy_kernel(kRb);
+                if (!isfinite(t0) || !isfinite(h0) || h0 < 0.5f || fabsf(t0 - 4.0f) > 0.25f) {
+                    printf("FAIL [P3-RAYDIST]: raycast_batch_3d failed with unnormalized dir + 260m sphere (h=%.2f t=%.3f, exp 1, 4.0)\n", h0, t0);
+                    fails++;
+                } else {
+                    printf("PASS [P3-RAYDIST]: raycast_batch_3d finite & normalized with 260m sphere (t=%.3f)\n", t0);
+                }
+            }
+        }
+
+        {
+            ANEKernel *kDT = physics_compile_dynamic_trimesh_3d(32, 1.0f/120.0f, 32.0f, -20.0f, 0.0f, 2000.0f, 20.0f, 500.0f, 10.0f, 0.995f, err, sizeof(err));
+            if (!kDT) {
+                printf("FAIL [P3-DYNTRI]: dynamic_trimesh_3d failed compile: %s\n", err);
+                fails++;
+            } else {
+                __fp16 *p = ane_lock_state_fp16(kDT, false);
+                memset(p, 0, ane_state_elem_count(kDT) * sizeof(__fp16));
+                const int N = 32;
+                p[0*N+0] = (__fp16)2.0f; p[1*N+0] = (__fp16)0.20f; p[2*N+0] = (__fp16)2.0f;
+                p[6*N+0] = (__fp16)0.50f; p[7*N+0] = (__fp16)1.0f;
+                p[8*N+0] = (__fp16)0.0f;  p[9*N+0] = (__fp16)0.0f;  p[10*N+0] = (__fp16)0.0f;
+                p[11*N+0] = (__fp16)20.0f; p[12*N+0] = (__fp16)0.0f; p[13*N+0] = (__fp16)0.0f;
+                p[14*N+0] = (__fp16)0.0f;  p[15*N+0] = (__fp16)0.0f; p[16*N+0] = (__fp16)20.0f;
+                ane_unlock_state_fp16(kDT, false);
+                ane_step(kDT, err, sizeof(err));
+                const __fp16 *r = ane_lock_state_fp16(kDT, true);
+                float vy0 = (float)r[4*N+0];
+                ane_unlock_state_fp16(kDT, true);
+                ane_destroy_kernel(kDT);
+                if (!isfinite(vy0) || vy0 < 0.2f) {
+                    printf("FAIL [P3-DYNTRI]: dynamic_trimesh_3d 20m floor triangle failed/overflowed (vy=%.4f, exp >0.2)\n", vy0);
+                    fails++;
+                } else {
+                    printf("PASS [P3-DYNTRI]: dynamic_trimesh_3d 20m floor triangle pushed sphere up cleanly (vy=%.3f)\n", vy0);
+                }
+            }
+        }
+
+        {
+            PhysicsTri3D badTris[2] = {
+                {{0,0,0}, {0,0,0}, {0,0,0}},
+                {{0,0,0}, {100.0f,0,0}, {0,1e-5f,0}}
+            };
+            ANEKernel *kTC = physics_compile_trimesh_capsule_world_3d(32, badTris, 2, 1.0f/120.0f, 8.0f, -2.5f, 0.0f, 3000.0f, 40.0f, 500.0f, 10.0f, 0.995f, 0.05f, err, sizeof(err));
+            if (!kTC) {
+                printf("FAIL [P3-SLIVER]: trimesh_capsule_world_3d failed compile: %s\n", err);
+                fails++;
+            } else {
+                __fp16 *p = ane_lock_state_fp16(kTC, false);
+                memset(p, 0, ane_state_elem_count(kTC) * sizeof(__fp16));
+                const int N = 32;
+                p[0*N+0] = (__fp16)0.10f; p[1*N+0] = (__fp16)0.0f; p[2*N+0] = (__fp16)0.0f;
+                p[6*N+0] = (__fp16)0.40f; p[7*N+0] = (__fp16)0.40f; p[8*N+0] = (__fp16)1.0f;
+                ane_unlock_state_fp16(kTC, false);
+                ane_step(kTC, err, sizeof(err));
+                const __fp16 *r = ane_lock_state_fp16(kTC, true);
+                float vx0 = (float)r[3*N+0], vy0 = (float)r[4*N+0];
+                ane_unlock_state_fp16(kTC, true);
+                ane_destroy_kernel(kTC);
+                if (!isfinite(vx0) || !isfinite(vy0) || fabsf(vx0) > 0.05f || fabsf(vy0) > 0.05f) {
+                    printf("FAIL [P3-SLIVER]: trimesh_capsule_world_3d sliver/zero tri caused NaN or ghost push (vx=%.3f vy=%.3f)\n", vx0, vy0);
+                    fails++;
+                } else {
+                    printf("PASS [P3-SLIVER]: trimesh_capsule_world_3d skipped degenerate/sliver triangles cleanly (vx=%.4f vy=%.4f)\n", vx0, vy0);
+                }
+            }
+        }
+
+        {
+            SPKernel *kMG = sp_create_neural_multigrid_2d(64, 1, 2, err, sizeof(err));
+            if (!kMG) {
+                printf("FAIL [P3-MG1100]: neural_multigrid_2d failed compile: %s\n", err);
+                fails++;
+            } else {
+                __fp16 *p = (__fp16 *)sp_lock_state_fp16(kMG, false);
+                memset(p, 0, sp_state_elem_count(kMG) * sizeof(__fp16));
+                const int S = 64, P = S * S;
+                for (int y = 0; y < S; y++) for (int x = 0; x < S; x++) {
+                    if (x < 8) p[2*P + y*S + x] = (__fp16)1.0f;
+                    else       p[1*P + y*S + x] = (__fp16)1100.0f;
+                }
+                sp_unlock_state_fp16(kMG, false);
+                sp_step(kMG, err, sizeof(err));
+                const __fp16 *r = (const __fp16 *)sp_lock_state_fp16(kMG, true);
+                int nans = 0;
+                for (int i = 0; i < P; i++) if (!isfinite((float)r[i])) nans++;
+                sp_unlock_state_fp16(kMG, true);
+                sp_destroy_kernel(kMG);
+                if (nans > 0) {
+                    printf("FAIL [P3-MG1100]: neural_multigrid_2d produced %d NaNs at rhs0=1100 next to solid wall!\n", nans);
+                    fails++;
+                } else {
+                    printf("PASS [P3-MG1100]: neural_multigrid_2d stayed 100%% finite at rhs0=1100 next to solid wall\n");
+                }
+            }
+        }
+
+        {
+            SPKernel *kX = sp_create_xpbd_breakable_3d(32, 2, 1.0f/120.0f, 10.0f, -2.5f, 9.8f, 0.25f, err, sizeof(err));
+            if (!kX) {
+                printf("FAIL [P3-PARK500]: xpbd_breakable_3d failed compile: %s\n", err);
+                fails++;
+            } else {
+                __fp16 *p = (__fp16 *)sp_lock_state_fp16(kX, false);
+                memset(p, 0, sp_state_elem_count(kX) * sizeof(__fp16));
+                const int N = 32;
+                p[0*N+0] = (__fp16)0.0f; p[1*N+0] = (__fp16)0.0f; p[6*N+0] = (__fp16)0.3f; p[7*N+0] = (__fp16)1.0f;
+                p[1*N+1] = (__fp16)-500.0f;
+                sp_unlock_state_fp16(kX, false);
+                sp_step(kX, err, sizeof(err));
+                const __fp16 *r = (const __fp16 *)sp_lock_state_fp16(kX, true);
+                float y0 = (float)r[1*N+0];
+                sp_unlock_state_fp16(kX, true);
+                sp_destroy_kernel(kX);
+                if (!isfinite(y0)) {
+                    printf("FAIL [P3-PARK500]: xpbd_breakable_3d NaN'd body #0 when unbonded body #1 parked at y=-500!\n");
+                    fails++;
+                } else {
+                    printf("PASS [P3-PARK500]: xpbd_breakable_3d stayed finite with body #1 parked at y=-500 (y0=%.4f)\n", y0);
+                }
+            }
+        }
+
         printf("=== REPRODUCTION SUMMARY: %d FAILED CHECKS ===\n", fails);
         return fails > 0 ? 1 : 0;
     }

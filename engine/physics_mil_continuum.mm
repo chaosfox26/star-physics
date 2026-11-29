@@ -5,8 +5,8 @@ ANEKernel *physics_compile_double_fp16_stack_3d(int numBodies, int xpbdIters, fl
         int N = std::max(32, ((numBodies + 31) / 32) * 32);
         int iters = std::max(1, std::min(6, xpbdIters));
 
-        std::vector<float> notSelf(N * N, 1.0f);
-        for (int i = 0; i < N; i++) notSelf[i * N + i] = 0.0f;
+        std::vector<float> notSelf((size_t)N * N, 1.0f);
+        for (int i = 0; i < N; i++) notSelf[(size_t)i * N + i] = 0.0f;
         size_t blobBytes = 0;
         uint8_t *blob = ane_make_fp16_blob(notSelf.data(), (size_t)N * N, &blobBytes);
         ANEWeightBlob wb = {"@model_path/weights/not_self.bin", blob, blobBytes};
@@ -157,9 +157,9 @@ ANEKernel *physics_compile_double_fp16_stack_3d(int numBodies, int xpbdIters, fl
         NSString *dpyTot = B.bin("add", SC, B.bin("sub", SC, pyhi, yhiC0), B.bin("mul", SC, B.bin("sub", SC, pylo, yloC0), @"c_inv256"));
         NSString *dpzTot = B.bin("add", SC, B.bin("sub", SC, pzhi, zhiC0), B.bin("mul", SC, B.bin("sub", SC, pzlo, zloC0), @"c_inv256"));
 
-        NSString *vxRaw = B.bin("mul", SC, B.bin("mul", SC, dpxTot, @"c_invdt"), @"c_adamp");
-        NSString *vyRaw = B.bin("mul", SC, B.bin("mul", SC, dpyTot, @"c_invdt"), @"c_adamp");
-        NSString *vzRaw = B.bin("mul", SC, B.bin("mul", SC, dpzTot, @"c_invdt"), @"c_adamp");
+        NSString *vxRaw = B.clip(SC, B.bin("mul", SC, B.bin("mul", SC, dpxTot, @"c_invdt"), @"c_adamp"), "v_lo", "v_hi");
+        NSString *vyRaw = B.clip(SC, B.bin("mul", SC, B.bin("mul", SC, dpyTot, @"c_invdt"), @"c_adamp"), "v_lo", "v_hi");
+        NSString *vzRaw = B.clip(SC, B.bin("mul", SC, B.bin("mul", SC, dpzTot, @"c_invdt"), @"c_adamp"), "v_lo", "v_hi");
 
         NSString *v2 = B.bin("add", SC, B.bin("add", SC, B.bin("mul", SC, vxRaw, vxRaw), B.bin("mul", SC, vyRaw, vyRaw)), B.bin("mul", SC, vzRaw, vzRaw));
         NSString *awake = B.clip(SC, B.bin("mul", SC, B.un("relu", SC, B.bin("sub", SC, v2, @"c_slp")), @"c_200"), "z_lo", "o_hi");

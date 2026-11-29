@@ -65,6 +65,8 @@ ANEKernel *physics_compile_neural_multigrid_2d(int gridSize, int mode, int postP
         addC("c_wc1", 0.30f); addC("c_wc2", 0.20f);
         [mil appendString:@"        fp16 p_lo = const()[name = string(\"p_lo\"), val = fp16(-2000.0)];\n"];
         [mil appendString:@"        fp16 p_hi = const()[name = string(\"p_hi\"), val = fp16(2000.0)];\n"];
+        [mil appendString:@"        fp16 r_lo = const()[name = string(\"r_lo\"), val = fp16(-8000.0)];\n"];
+        [mil appendString:@"        fp16 r_hi = const()[name = string(\"r_hi\"), val = fp16(8000.0)];\n"];
 
         [mil appendFormat:@"        tensor<fp16, %s> p0 = slice_by_size(begin = b0, size = sz1, x = s_in)[name = string(\"s_p\")];\n", SH0];
         [mil appendFormat:@"        tensor<fp16, %s> rhs0 = slice_by_size(begin = b1, size = sz1, x = s_in)[name = string(\"s_rhs\")];\n", SH0];
@@ -101,27 +103,27 @@ ANEKernel *physics_compile_neural_multigrid_2d(int gridSize, int mode, int postP
             p = smooth(SH0, p, @"rhs0", open0, "c_w08");
             NSString *r0 = B.bin("mul", SH0, B.bin("sub", SH0, @"rhs0", convOp(SH0, "lapW", "padSame", "st1", p)), open0);
 
-            NSString *rhs1 = convOp(SH1, "restW", "padSame", "st2", r0);
+            NSString *rhs1 = B.clip(SH1, convOp(SH1, "restW", "padSame", "st2", r0), "r_lo", "r_hi");
             NSString *e1 = B.bin("mul", SH1, B.bin("mul", SH1, rhs1, @"c_w08"), open1);
             e1 = smooth(SH1, e1, rhs1, open1, "c_w08");
             NSString *r1 = B.bin("mul", SH1, B.bin("sub", SH1, rhs1, convOp(SH1, "lapW", "padSame", "st1", e1)), open1);
 
-            NSString *rhs2 = convOp(SH2, "restW", "padSame", "st2", r1);
+            NSString *rhs2 = B.clip(SH2, convOp(SH2, "restW", "padSame", "st2", r1), "r_lo", "r_hi");
             NSString *e2 = B.bin("mul", SH2, B.bin("mul", SH2, rhs2, @"c_w08"), open2);
             e2 = smooth(SH2, e2, rhs2, open2, "c_w08");
             NSString *r2 = B.bin("mul", SH2, B.bin("sub", SH2, rhs2, convOp(SH2, "lapW", "padSame", "st1", e2)), open2);
 
-            NSString *rhs3 = convOp(SH3, "restW", "padSame", "st2", r2);
+            NSString *rhs3 = B.clip(SH3, convOp(SH3, "restW", "padSame", "st2", r2), "r_lo", "r_hi");
             NSString *e3 = B.bin("mul", SH3, B.bin("mul", SH3, rhs3, @"c_wc1"), open3);
             for (int k = 0; k < 10; k++) {
                 e3 = smooth(SH3, e3, rhs3, open3, (k & 1) ? "c_wc2" : "c_wc1");
             }
 
-            e2 = B.bin("mul", SH2, B.bin("add", SH2, e2, upOp(SH2, e3)), open2);
+            e2 = B.clip(SH2, B.bin("mul", SH2, B.bin("add", SH2, e2, upOp(SH2, e3)), open2), "r_lo", "r_hi");
             e2 = smooth(SH2, e2, rhs2, open2, "c_w08");
             e2 = smooth(SH2, e2, rhs2, open2, "c_w08");
 
-            e1 = B.bin("mul", SH1, B.bin("add", SH1, e1, upOp(SH1, e2)), open1);
+            e1 = B.clip(SH1, B.bin("mul", SH1, B.bin("add", SH1, e1, upOp(SH1, e2)), open1), "r_lo", "r_hi");
             e1 = smooth(SH1, e1, rhs1, open1, "c_w08");
             e1 = smooth(SH1, e1, rhs1, open1, "c_w08");
 

@@ -107,7 +107,7 @@ vertex Body3DVSOut body3DVS(uint vid [[vertex_id]], uint iid [[instance_id]],
     float rad = float(aneRB3D[6 * N + iid]);
     int isRock = (m.shapeType == 1.0 || m.shapeType == 3.0) ? 1 : 0;
     if (isRock != targetShape || rad < 0.01) {
-        Body3DVSOut empty; empty.pos = float4(0, 0, -2.0, 1.0); return empty;
+        Body3DVSOut empty = {}; empty.pos = float4(0, 0, -2.0, 1.0); return empty;
     }
     float3 center = float3(float(aneRB3D[0 * N + iid]), float(aneRB3D[1 * N + iid]), float(aneRB3D[2 * N + iid]));
     float3 vel    = float3(float(aneRB3D[3 * N + iid]), float(aneRB3D[4 * N + iid]), float(aneRB3D[5 * N + iid]));
@@ -131,11 +131,15 @@ vertex Body3DVSOut body3DVS(uint vid [[vertex_id]], uint iid [[instance_id]],
 }
 
 fragment float4 body3DFS(Body3DVSOut in [[stage_in]], constant Scene3DUniforms &u [[buffer(3)]]) {
-    float3 N = normalize(in.worldNorm), V = normalize(u.camPos - in.worldPos);
+    float nL = length(in.worldNorm);
+    float3 N = (nL > 1e-5) ? (in.worldNorm / nL) : float3(0.0, 1.0, 0.0);
+    float3 toCam = u.camPos - in.worldPos;
+    float vL = length(toCam);
+    float3 V = (vL > 1e-5) ? (toCam / vL) : float3(0.0, 0.0, 1.0);
     float3 L1 = normalize(float3(-0.55, 0.85, 0.45)), L2 = normalize(float3(0.70, 0.30, -0.65));
     float diff1 = max(0.0, dot(N, L1)), diff2 = max(0.0, dot(N, L2));
     float spec = pow(max(0.0, dot(reflect(-L1, N), V)), in.shapeType > 2.5 ? 36.0 : 18.0);
-    float rim  = pow(1.0 - max(0.0, dot(N, V)), 3.0);
+    float rim  = pow(clamp(1.0 - max(0.0, dot(N, V)), 0.0, 1.0), 3.0);
     float3 base = in.color.rgb;
     if (in.shapeType < 2.5) base *= (0.90 + 0.15 * sin(in.worldPos.x * 11.0 + in.worldPos.y * 9.0) * cos(in.worldPos.z * 11.0));
     float3 lit = base * (0.24 + 0.82 * diff1) + base * float3(0.45, 0.65, 1.0) * diff2 * 0.32
@@ -549,7 +553,10 @@ vertex ClothVSOut clothVS(uint vid [[vertex_id]], const device half *clothBuf [[
         int ix = clamp(x, 0, N - 1), iy = clamp(y, 0, N - 1), id = iy * N + ix;
         return float3((float(ix)/float(N-1)-0.5)*1.35 + float(clothBuf[id])*0.16, -(float(iy)/float(N-1)-0.5)*1.15 + float(clothBuf[stride+id])*0.18 + 0.15, float(clothBuf[2*stride+id])*0.24);
     };
-    float3 P = gp(gx, gy), Nrm = normalize(cross(gp(gx+1,gy)-gp(gx-1,gy), gp(gx,gy+1)-gp(gx,gy-1)));
+    float3 P = gp(gx, gy);
+    float3 cr = cross(gp(gx+1,gy)-gp(gx-1,gy), gp(gx,gy+1)-gp(gx,gy-1));
+    float crL = length(cr);
+    float3 Nrm = (crL > 1e-5) ? (cr / crL) : float3(0.0, 0.0, 1.0);
     if (Nrm.z < 0.0) Nrm = -Nrm;
     float persp = 2.4 / (2.4 - P.z * 0.55);
     ClothVSOut o; o.pos = float4((P.x*persp)/max(u.aspect*0.72, 0.5), P.y*persp*1.05, 0.5 - P.z*0.1, 1.0);
@@ -558,7 +565,9 @@ vertex ClothVSOut clothVS(uint vid [[vertex_id]], const device half *clothBuf [[
 }
 
 fragment float4 clothFS(ClothVSOut in [[stage_in]]) {
-    float3 n = normalize(in.normal), l1 = normalize(float3(-0.45, 0.55, 0.70));
+    float nL = length(in.normal);
+    float3 n = (nL > 1e-5) ? (in.normal / nL) : float3(0.0, 0.0, 1.0);
+    float3 l1 = normalize(float3(-0.45, 0.55, 0.70));
     float spec = pow(max(0.0, dot(reflect(-l1, n), float3(0,0,1))), 24.0);
     float2 g = abs(fract(in.uv * 16.0) - 0.5);
     float3 silk = mix(float3(0.10, 0.52, 0.78), float3(0.28, 0.78, 0.72), in.uv.x * 0.6 + in.uv.y * 0.4);

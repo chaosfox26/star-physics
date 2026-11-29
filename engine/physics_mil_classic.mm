@@ -1092,8 +1092,8 @@ ANEKernel *physics_compile_ragdoll_swarm_3d(int numRagdolls, float dt, float hal
     @autoreleasepool {
         const int J = 8;
         const int N = numRagdolls * J;
-        std::vector<float> boneK(N * N, 0.0f);
-        std::vector<float> boneR2(N * N, 0.0f);
+        std::vector<float> boneK((size_t)N * N, 0.0f);
+        std::vector<float> boneR2((size_t)N * N, 0.0f);
         auto link = [&](int base, int a, int b, float restLen, float stiff) {
             int i = base + a, j = base + b;
             boneK[i * N + j] = boneK[j * N + i] = stiff * dt;
@@ -1501,6 +1501,7 @@ ANEKernel *physics_compile_raycast_batch_3d(int N, char *errBuf, size_t errBufSi
         for (int c = 0; c < 10; c++) {
             [mil appendFormat:@"        tensor<int32, [4]> b%d = const()[name = string(\"b%d\"), val = tensor<int32, [4]>([0, %d, 0, 0])];\n", c, c, c];
         }
+        [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_half = const()[name = string(\"c_half\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[0.5]]]])];\n"];
         [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_one = const()[name = string(\"c_one\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[1.0]]]])];\n"];
         [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_miss = const()[name = string(\"c_miss\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[100.0]]]])];\n"];
         [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_eps = const()[name = string(\"c_eps\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[0.001]]]])];\n"];
@@ -1521,12 +1522,23 @@ ANEKernel *physics_compile_raycast_batch_3d(int N, char *errBuf, size_t errBufSi
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> dy = slice_by_size(begin = b8, size = sz1, x = s_in)[name = string(\"sdy\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> dz = slice_by_size(begin = b9, size = sz1, x = s_in)[name = string(\"sdz\")];\n", N];
 
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> dx2 = mul(x = dx, y = dx)[name = string(\"dx2\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> dy2 = mul(x = dy, y = dy)[name = string(\"dy2\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> dz2 = mul(x = dz, y = dz)[name = string(\"dz2\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> dxy2 = add(x = dx2, y = dy2)[name = string(\"dxy2\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> dze = add(x = dz2, y = c_eps)[name = string(\"dze\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> dlen2 = add(x = dxy2, y = dze)[name = string(\"dlen2\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> dlen = sqrt(x = dlen2)[name = string(\"dlen\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> ndx = real_div(x = dx, y = dlen)[name = string(\"ndx\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> ndy = real_div(x = dy, y = dlen)[name = string(\"ndy\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> ndz = real_div(x = dz, y = dlen)[name = string(\"ndz\")];\n", N];
+
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, 1]> oxc = reshape(shape = shC, x = ox)[name = string(\"oxc\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, 1]> oyc = reshape(shape = shC, x = oy)[name = string(\"oyc\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, 1]> ozc = reshape(shape = shC, x = oz)[name = string(\"ozc\")];\n", N];
-        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, 1]> dxc = reshape(shape = shC, x = dx)[name = string(\"dxc\")];\n", N];
-        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, 1]> dyc = reshape(shape = shC, x = dy)[name = string(\"dyc\")];\n", N];
-        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, 1]> dzc = reshape(shape = shC, x = dz)[name = string(\"dzc\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, 1]> dxc = reshape(shape = shC, x = ndx)[name = string(\"dxc\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, 1]> dyc = reshape(shape = shC, x = ndy)[name = string(\"dyc\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, 1]> dzc = reshape(shape = shC, x = ndz)[name = string(\"dzc\")];\n", N];
 
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> lx = sub(x = cx, y = oxc)[name = string(\"lx\")];\n", N, N];
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> ly = sub(x = cy, y = oyc)[name = string(\"ly\")];\n", N, N];
@@ -1539,14 +1551,17 @@ ANEKernel *physics_compile_raycast_batch_3d(int N, char *errBuf, size_t errBufSi
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> tca = add(x = pxy, y = pz)[name = string(\"tca\")];\n", N, N];
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> tpos = relu(x = tca)[name = string(\"tpos\")];\n", N, N];
 
-        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> lx2 = mul(x = lx, y = lx)[name = string(\"lx2\")];\n", N, N];
-        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> ly2 = mul(x = ly, y = ly)[name = string(\"ly2\")];\n", N, N];
-        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> lz2 = mul(x = lz, y = lz)[name = string(\"lz2\")];\n", N, N];
-        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> lxy = add(x = lx2, y = ly2)[name = string(\"lxy\")];\n", N, N];
-        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> l2 = add(x = lxy, y = lz2)[name = string(\"l2\")];\n", N, N];
-        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> tp2 = mul(x = tpos, y = tpos)[name = string(\"tp2\")];\n", N, N];
-        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> d2raw = sub(x = l2, y = tp2)[name = string(\"d2raw\")];\n", N, N];
-        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> d2 = relu(x = d2raw)[name = string(\"d2\")];\n", N, N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> tdx = mul(x = tpos, y = dxc)[name = string(\"tdx\")];\n", N, N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> tdy = mul(x = tpos, y = dyc)[name = string(\"tdy\")];\n", N, N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> tdz = mul(x = tpos, y = dzc)[name = string(\"tdz\")];\n", N, N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> ppx = sub(x = lx, y = tdx)[name = string(\"ppx\")];\n", N, N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> ppy = sub(x = ly, y = tdy)[name = string(\"ppy\")];\n", N, N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> ppz = sub(x = lz, y = tdz)[name = string(\"ppz\")];\n", N, N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> ppx2 = mul(x = ppx, y = ppx)[name = string(\"ppx2\")];\n", N, N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> ppy2 = mul(x = ppy, y = ppy)[name = string(\"ppy2\")];\n", N, N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> ppz2 = mul(x = ppz, y = ppz)[name = string(\"ppz2\")];\n", N, N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> ppxy2 = add(x = ppx2, y = ppy2)[name = string(\"ppxy2\")];\n", N, N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> d2 = add(x = ppxy2, y = ppz2)[name = string(\"d2\")];\n", N, N];
 
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> r2 = mul(x = rad, y = rad)[name = string(\"r2\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> mg = sub(x = r2, y = d2)[name = string(\"mg\")];\n", N, N];
@@ -1562,10 +1577,8 @@ ANEKernel *physics_compile_raycast_batch_3d(int N, char *errBuf, size_t errBufSi
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> h2 = clip(alpha = z_lo, beta = o_hi, x = tc50)[name = string(\"h2\")];\n", N, N];
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> hit = mul(x = h1, y = h2)[name = string(\"hit\")];\n", N, N];
 
-        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> nhit = sub(x = c_one, y = hit)[name = string(\"nhit\")];\n", N, N];
-        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> ta = mul(x = hit, y = t_ent)[name = string(\"ta\")];\n", N, N];
-        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> tb = mul(x = nhit, y = c_miss)[name = string(\"tb\")];\n", N, N];
-        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> tcand = add(x = ta, y = tb)[name = string(\"tcand\")];\n", N, N];
+        [mil appendFormat:@"        tensor<bool, [1, %d, 1, %d]> hitb = greater(x = hit, y = c_half)[name = string(\"hitb\")];\n", N, N];
+        [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> tcand = select(a = t_ent, b = c_miss, cond = hitb)[name = string(\"tcand\")];\n", N, N];
 
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, 1]> tminC = reduce_min(axes = redObj, keep_dims = tru, x = tcand)[name = string(\"tminc\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> closestT = reshape(shape = shW, x = tminC)[name = string(\"ct\")];\n", N];
@@ -1580,9 +1593,9 @@ ANEKernel *physics_compile_raycast_batch_3d(int N, char *errBuf, size_t errBufSi
         [mil appendFormat:@"        tensor<fp16, [1, %d, 1, %d]> isWin = mul(x = isWin0, y = hit)[name = string(\"iswin\")];\n", N, N];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> objHit = reduce_max(axes = redRay, keep_dims = tru, x = isWin)[name = string(\"objhit\")];\n", N];
 
-        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> hdx = mul(x = dx, y = closestT)[name = string(\"hdx\")];\n", N];
-        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> hdy = mul(x = dy, y = closestT)[name = string(\"hdy\")];\n", N];
-        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> hdz = mul(x = dz, y = closestT)[name = string(\"hdz\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> hdx = mul(x = ndx, y = closestT)[name = string(\"hdx\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> hdy = mul(x = ndy, y = closestT)[name = string(\"hdy\")];\n", N];
+        [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> hdz = mul(x = ndz, y = closestT)[name = string(\"hdz\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> hitX = add(x = ox, y = hdx)[name = string(\"hitx\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> hitY = add(x = oy, y = hdy)[name = string(\"hity\")];\n", N];
         [mil appendFormat:@"        tensor<fp16, [1, 1, 1, %d]> hitZ = add(x = oz, y = hdz)[name = string(\"hitz\")];\n", N];

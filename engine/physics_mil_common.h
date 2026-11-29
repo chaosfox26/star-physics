@@ -17,9 +17,18 @@ static inline uint8_t *pack_multi_fp16_chunks(const std::vector<std::vector<floa
     outOffsets.clear();
     size_t cur = 64;
     for (const auto &v : chunks) {
+        if (v.size() > (SIZE_MAX - 256) / sizeof(uint16_t)) {
+            if (outBytes) *outBytes = 0;
+            return NULL;
+        }
         cur = (cur + 63) & ~(size_t)63;
         outOffsets.push_back((uint64_t)cur);
-        cur += 64 + v.size() * sizeof(uint16_t);
+        size_t chunkNeed = 64 + v.size() * sizeof(uint16_t);
+        if (cur > SIZE_MAX - chunkNeed - 64) {
+            if (outBytes) *outBytes = 0;
+            return NULL;
+        }
+        cur += chunkNeed;
     }
     cur = (cur + 63) & ~(size_t)63;
     uint8_t *buf = (uint8_t *)calloc(1, cur);
