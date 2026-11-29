@@ -4,6 +4,25 @@
 
 `Star Physics` compiles **41 distinct physics solvers** from raw **MIL 1.3** directly to Apple Silicon's Dual Neural Engine via `AppleNeuralEngine.framework` (`_ANEInMemoryModel`), packaged both as a drop-in pure-C11 static library (`include/star_physics.h` + `build/libstarphysics.a`) and a lazy-loaded Retina 3D Metal showcase app (`/Applications/ANEPhysics.app`). State is shared **zero-copy** via page-aligned `IOSurface` → `MTLBuffer` (`newBufferWithBytesNoCopy:`) with **true zero-CPU-roundtrip hardware sync** (`MTLSharedEvent` / `IOSurfaceSharedEvent`).
 
+## 🌌 Starmap Quest — Interactive API & Code GPS
+
+> *And so you don't get lost, we created **[Starmap Quest](docs/index.html)** — an interactive, turn-by-turn galactic code GPS covering all 13 public types, 87 C11 `sp_*` APIs, 44 MIL 1.3 compilers, 17 showcase modes, 28 Metal shaders, and 16 live silicon test suites.*
+
+- **Online (GitHub Pages):** Enable **Settings → Pages → Deploy from `main` / `/docs`** to run Starmap Quest directly in any browser with live repository code browsing, street-sign routing, optional GPS voice guidance, printable directions, and shareable `#route=<symbol>` *"Let Me Starmap That For You"* guided tours.
+- **Offline (Zero Dependencies):** Open [`docs/index.html`](docs/index.html) directly in your browser (click **Attach Local Repo** to inspect every full source file offline with zero server and zero internet).
+
+<details>
+<summary><strong>🗺️ Quick-Jump Code GPS (Expand directly on GitHub — zero download)</strong></summary>
+
+- **🛣️ Interstate C11 (Public SDK Ave):** [`include/star_physics.h`](include/star_physics.h) · Full caller contract in [`API_MAP.md`](API_MAP.md)
+- **↗️ Exit 1 — World Bus & Facade Pkwy:** [`engine/star_physics.mm`](engine/star_physics.mm) (`SPTiledWorld`, `SPParticleStream`, zero-alloc N-lane `SPWorldBus`)
+- **⚙️ Exit 2 — MIL 1.3 Solver District (44 Compilers):** [`physics_mil_common.h`](engine/physics_mil_common.h) · [`classic`](engine/physics_mil_classic.mm) · [`geometry`](engine/physics_mil_geometry.mm) · [`continuum`](engine/physics_mil_continuum.mm) · [`wet_audio`](engine/physics_mil_wet_audio.mm) · [`moonshots`](engine/physics_mil_moonshots.mm)
+- **⚡ Express Tunnel — Direct-ANE Silicon Bridge:** [`engine/ane_direct.h`](engine/ane_direct.h) · [`engine/ane_direct.mm`](engine/ane_direct.mm) (`ANEBackendOps` vtable, `h16+` floor, FW-to-FW fence probe)
+- **🎨 Scenic Overlook — Retina Metal Showcase (0 Compute Shaders):** [`app/ANEPhysicsApp.mm`](app/ANEPhysicsApp.mm) · [`app/ANEPhysicsShaders.h`](app/ANEPhysicsShaders.h)
+- **🏁 Silicon Proving Grounds (16 Verification Suites):** [`Makefile`](Makefile) · [`tests/verify_code_tester.mm`](tests/verify_code_tester.mm) · [`tests/verify_c_sdk.c`](tests/verify_c_sdk.c)
+
+</details>
+
 ## All 41 Direct-ANE Solvers (Hardware-Verified on Dual-ANE Apple Silicon)
 
 | # | Physics Domain | Scale & Capabilities | Measured ANE Speed |
@@ -106,6 +125,7 @@ make install            # Build compressed lazy-loaded ANEPhysics.app (17 live t
 
 ## Documentation
 
+- [docs/index.html](docs/index.html) — **Starmap Quest**: interactive celestial turn-by-turn API & Code GPS (works online via GitHub Pages and offline in any browser).
 - [API_MAP.md](API_MAP.md) — Caller-facing public C11 SDK manual (`include/star_physics.h` + `build/libstarphysics.a`): quick-start link flags, stability tiers (`Stable Core` vs. `Experimental / Lab`), all 13 public types/enums and 87 exported `sp_*` functions with ownership, error, and thread-safety contracts.
 - [CODE_MAP.md](CODE_MAP.md) — Internal contributor map indexing every repository file, `ANEBackendOps` runtime primitive, all 44 MIL 1.3 compilers (with verified tensor shapes and invariants), 17 showcase modes, 28 Metal display shaders, and all 16 verification targets.
 - [DEVELOPMENT.md](DEVELOPMENT.md) — Engineering notes, internal architecture, tensor layouts, MIL 1.3 solver math, invariant rationale, and all relocated source code comments.
