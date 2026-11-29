@@ -77,6 +77,10 @@ ANEKernel *physics_compile_rigid_bodies_cmd_3d(int numBodies, float dt, float ha
 
 ANEKernel *physics_compile_vehicles_cmd_3d(int numVehicles, float dt, float halfArena, float floorY, float gravity, float kSusp, float dSusp, float restLen, float driveForce, float latGrip, float steerRate, float kCol, char *errBuf, size_t errBufSize);
 
+ANEKernel *physics_compile_double_fp16_stack_3d(int numBodies, int xpbdIters, float dt, float halfArena, float floorY, float gravity, float airDamp, char *errBuf, size_t errBufSize);
+
+ANEKernel *physics_compile_bitonic_broadphase_3d(int numBodies, int windowRadius, float dt, float halfWorld, float floorY, float gravity, float kCol, float colDamp, float kWall, float airDamp, char *errBuf, size_t errBufSize);
+
 #ifdef __cplusplus
 }
 #endif

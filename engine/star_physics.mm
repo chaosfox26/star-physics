@@ -124,6 +124,14 @@ SPKernel *sp_create_vehicles_cmd_3d(int num_vehicles, float dt, float half_arena
     return as_sp(physics_compile_vehicles_cmd_3d(num_vehicles, dt, half_arena, floor_y, gravity, 140.0f, 14.0f, 0.55f, 14.0f, 4.5f, 0.35f, 40.0f, err_buf, err_size));
 }
 
+SPKernel *sp_create_double_fp16_stack_3d(int num_bodies, int xpbd_iters, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_double_fp16_stack_3d(num_bodies, xpbd_iters, dt, half_arena, floor_y, gravity, 0.996f, err_buf, err_size));
+}
+
+SPKernel *sp_create_bitonic_broadphase_3d(int num_bodies, int window_radius, float dt, float half_world, float floor_y, float gravity, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_bitonic_broadphase_3d(num_bodies, window_radius, dt, half_world, floor_y, gravity, 920.0f, 14.0f, 500.0f, 0.995f, err_buf, err_size));
+}
+
 SPKernel *sp_create_gameplay_3d(int num_bodies, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size) {
     return as_sp(physics_compile_gameplay_world_3d(num_bodies, dt, half_arena, floor_y, gravity, 950.0f, 34.0f, 520.0f, 0.994f, 0.07f, 18.0f, 0.016f, err_buf, err_size));
 }
@@ -407,6 +415,12 @@ static ANEKernel *compile_bus_module(const SPSceneManifest &m, SPModuleKind mod,
             break;
         case SP_MOD_DYNAMIC_TRIMESH:
             k = physics_compile_dynamic_trimesh_3d(64, m.dt, m.half_arena, m.floor_y, m.gravity, 3600.0f, 50.0f, 900.0f, 20.0f, 0.995f, err_buf, err_size);
+            break;
+        case SP_MOD_DOUBLE_FP16_STACK:
+            k = physics_compile_double_fp16_stack_3d(64, 4, m.dt, m.half_arena, m.floor_y, m.gravity, 0.996f, err_buf, err_size);
+            break;
+        case SP_MOD_BITONIC_BROADPHASE:
+            k = physics_compile_bitonic_broadphase_3d(256, 16, m.dt, 16.0f, m.floor_y, m.gravity, 920.0f, 14.0f, 500.0f, 0.995f, err_buf, err_size);
             break;
         default:
             break;
