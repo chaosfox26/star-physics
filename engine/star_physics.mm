@@ -26,6 +26,14 @@ static_assert(offsetof(SPJoint3D, body_a) == offsetof(PhysicsJoint3D, bodyA) &&
               offsetof(SPJoint3D, stiffness) == offsetof(PhysicsJoint3D, stiffness) &&
               offsetof(SPJoint3D, damping) == offsetof(PhysicsJoint3D, damping), "SPJoint3D offset mismatch");
 static_assert(sizeof(SPCommandPacket) == 16 * sizeof(float), "SPCommandPacket size mismatch");
+static_assert(sizeof(SPFoliageSpec) == sizeof(PhysicsFoliageSpec), "SPFoliageSpec size mismatch");
+static_assert(offsetof(SPFoliageSpec, spawn_x) == offsetof(PhysicsFoliageSpec, spawnX) &&
+              offsetof(SPFoliageSpec, lift_threshold) == offsetof(PhysicsFoliageSpec, liftThreshold),
+              "SPFoliageSpec offset mismatch");
+static_assert(sizeof(SPFoliageConfig) == sizeof(PhysicsFoliageConfig), "SPFoliageConfig size mismatch");
+static_assert(offsetof(SPFoliageConfig, dt) == offsetof(PhysicsFoliageConfig, dt) &&
+              offsetof(SPFoliageConfig, water_drift_scale) == offsetof(PhysicsFoliageConfig, waterDriftScale),
+              "SPFoliageConfig offset mismatch");
 
 static inline void pack_cmd_packet(const SPCommandPacket *cmd, float out[16]) {
     out[0]  = cmd->gravity_y;
@@ -200,6 +208,30 @@ bool sp_get_plane_layout(SPKernel *k, int channels, int height, int width, SPPla
     out->plane_bytes = plane_bytes;
     out->total_bytes = total_bytes;
     return true;
+}
+
+void *sp_get_aux_output_surface(SPKernel *k) {
+    return ane_get_aux_output_surface(as_ane(k));
+}
+
+bool sp_bind_ext_input_surface(SPKernel *k, void *io_surface_ref) {
+    return ane_bind_ext_input_surface(as_ane(k), io_surface_ref);
+}
+
+bool sp_link_kernels(SPKernel *producer, SPKernel *consumer) {
+    if (!producer || !consumer || producer == consumer) return false;
+    ANEKernel *p = as_ane(producer);
+    ANEKernel *c = as_ane(consumer);
+    size_t p_elems = ane_aux_output_elem_count(p);
+    size_t c_elems = ane_ext_input_elem_count(c);
+    if (p_elems == 0 || c_elems == 0 || p_elems < c_elems) return false;
+    void *aux = ane_get_aux_output_surface(p);
+    if (!aux) return false;
+    return ane_bind_ext_input_surface(c, aux);
+}
+
+void sp_read_aux_output_f32(SPKernel *k, float *dst, size_t count) {
+    ane_read_aux_output_f32(as_ane(k), dst, count);
 }
 
 SPKernel *sp_create_obb_3d(int num_boxes, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size) {
@@ -389,6 +421,53 @@ SPKernel *sp_create_wave_2d(int size, int substeps, char *err_buf, size_t err_si
 
 SPKernel *sp_create_wave_cmd_2d(int size, int substeps, char *err_buf, size_t err_size) {
     return as_sp(physics_compile_wave_cmd_2d(size, substeps, 0.996f, 0.22f, err_buf, err_size));
+}
+
+SPKernel *sp_create_pond_wave_2d(int size, int substeps, float damping, float c2, float ripple_power, float ripple_radius, char *err_buf, size_t err_size) {
+    return as_sp(physics_compile_pond_wave_2d(size, substeps, damping, c2, ripple_power, ripple_radius, err_buf, err_size));
+}
+
+SPKernel *sp_create_foliage_drift_3d(int grid_h, int grid_w, const SPFoliageConfig *cfg, const SPFoliageSpec *specs, int num_specs, char *err_buf, size_t err_size) {
+    if (!cfg || !specs || num_specs <= 0 || num_specs > 262144) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Invalid foliage drift config or specs");
+        return NULL;
+    }
+    PhysicsFoliageConfig pc{};
+    pc.dt = cfg->dt;
+    pc.pondCx = cfg->pond_cx; pc.pondCz = cfg->pond_cz;
+    pc.pondRx = cfg->pond_rx; pc.pondRz = cfg->pond_rz;
+    pc.waterY = cfg->water_y;
+    pc.waveHalfExtent = cfg->wave_half_extent;
+    pc.bankBaseY = cfg->bank_base_y;
+    pc.bridgeHalfX = cfg->bridge_half_x;
+    pc.bridgeHalfZ = cfg->bridge_half_z;
+    pc.bridgeBaseY = cfg->bridge_base_y;
+    pc.bridgeArchY = cfg->bridge_arch_y;
+    pc.worldHalfX = cfg->world_half_x;
+    pc.worldHalfZ = cfg->world_half_z;
+    pc.airDrag = cfg->air_drag;
+    pc.waterDriftScale = cfg->water_drift_scale;
+
+    std::vector<PhysicsFoliageSpec> ps;
+    try {
+        ps.resize((size_t)num_specs);
+    } catch (const std::bad_alloc &) {
+        if (err_buf && err_size) snprintf(err_buf, err_size, "Out of memory copying foliage specs");
+        return NULL;
+    }
+    for (int i = 0; i < num_specs; i++) {
+        ps[(size_t)i].spawnX = specs[i].spawn_x;
+        ps[(size_t)i].spawnY = specs[i].spawn_y;
+        ps[(size_t)i].spawnZ = specs[i].spawn_z;
+        ps[(size_t)i].fallSpeed = specs[i].fall_speed;
+        ps[(size_t)i].flutterAmp = specs[i].flutter_amp;
+        ps[(size_t)i].flutterFreq = specs[i].flutter_freq;
+        ps[(size_t)i].windDrag = specs[i].wind_drag;
+        ps[(size_t)i].phase = specs[i].phase;
+        ps[(size_t)i].settleLifetime = specs[i].settle_lifetime;
+        ps[(size_t)i].liftThreshold = specs[i].lift_threshold;
+    }
+    return as_sp(physics_compile_foliage_drift_3d(grid_h, grid_w, &pc, ps.data(), num_specs, err_buf, err_size));
 }
 
 SPKernel *sp_create_blast_2d(int size, int substeps, char *err_buf, size_t err_size) {

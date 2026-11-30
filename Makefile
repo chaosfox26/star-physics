@@ -109,6 +109,10 @@ verify-code-tester: build/libstarphysics.a tests/verify_code_tester.mm
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) -framework Metal tests/verify_code_tester.mm build/libstarphysics.a -o tests/verify_code_tester
 	./tests/verify_code_tester
 
+verify-foliage: build/libstarphysics.a tests/verify_foliage_pond_coupling.mm
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) -framework Metal tests/verify_foliage_pond_coupling.mm build/libstarphysics.a -o tests/verify_foliage_pond_coupling
+	./tests/verify_foliage_pond_coupling
+
 app: ANEPhysics.app/Contents/MacOS/ANEPhysics
 
 ANEPhysics.app/Contents/MacOS/ANEPhysics: $(ENGINE_SRCS) $(ENGINE_HDRS) app/ANEPhysicsApp.mm app/ANEPhysicsShaders.h
@@ -130,6 +134,6 @@ install: app
 	mv ANEPhysics.app /Applications/ANEPhysics.app
 
 clean:
-	rm -rf build tests/verify_ane_only tests/verify_full_suite tests/verify_gameplay_ane tests/verify_obb_3d tests/verify_trimesh_capsule tests/verify_massive_particles tests/verify_star_sdk_solvers tests/verify_battlefield_scale tests/verify_zero_cpu tests/verify_precision_broadphase tests/verify_real_world_cores tests/verify_wet_hair_audio tests/verify_moonshots tests/verify_code_tester tests/verify_c_sdk tests/bench_gpu_offload ANEPhysics.app
+	rm -rf build tests/verify_ane_only tests/verify_full_suite tests/verify_gameplay_ane tests/verify_obb_3d tests/verify_trimesh_capsule tests/verify_massive_particles tests/verify_star_sdk_solvers tests/verify_battlefield_scale tests/verify_zero_cpu tests/verify_precision_broadphase tests/verify_real_world_cores tests/verify_wet_hair_audio tests/verify_moonshots tests/verify_code_tester tests/verify_foliage_pond_coupling tests/verify_c_sdk tests/bench_gpu_offload ANEPhysics.app
 
-.PHONY: all lib verify verify-sdk verify-zero-cpu verify-precision-broadphase verify-real-world-cores verify-wet-hair-audio verify-moonshots verify-code-tester verify-particles verify-flagship verify-battlefield bench-offload verify-full verify-gameplay verify-obb verify-trimesh app install clean
+.PHONY: all lib verify verify-sdk verify-zero-cpu verify-precision-broadphase verify-real-world-cores verify-wet-hair-audio verify-moonshots verify-code-tester verify-foliage verify-particles verify-flagship verify-battlefield bench-offload verify-full verify-gameplay verify-obb verify-trimesh app install clean

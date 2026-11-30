@@ -7,6 +7,45 @@ extern "C" {
 
 ANEKernel *physics_compile_wave_tank(int size, int substeps, float damping, float c2, char *errBuf, size_t errBufSize);
 ANEKernel *physics_compile_wave_cmd_2d(int size, int substeps, float damping, float c2, char *errBuf, size_t errBufSize);
+ANEKernel *physics_compile_pond_wave_2d(int size, int substeps, float damping, float c2, float ripplePower, float rippleRadius, char *errBuf, size_t errBufSize);
+
+typedef struct {
+    float spawnX, spawnY, spawnZ;
+    float fallSpeed;
+    float flutterAmp;
+    float flutterFreq;
+    float windDrag;
+    float phase;
+    float settleLifetime;
+    float liftThreshold;
+} PhysicsFoliageSpec;
+
+typedef struct {
+    float dt;
+    float pondCx, pondCz;
+    float pondRx, pondRz;
+    float waterY;
+    float waveHalfExtent;
+    float bankBaseY;
+    float bridgeHalfX;
+    float bridgeHalfZ;
+    float bridgeBaseY;
+    float bridgeArchY;
+    float worldHalfX;
+    float worldHalfZ;
+    float airDrag;
+    float waterDriftScale;
+} PhysicsFoliageConfig;
+
+ANEKernel *physics_compile_foliage_drift_3d(
+    int gridH,
+    int gridW,
+    const PhysicsFoliageConfig *cfg,
+    const PhysicsFoliageSpec *specs,
+    int numSpecs,
+    char *errBuf,
+    size_t errBufSize
+);
 
 ANEKernel *physics_compile_cloth_mesh(int gridN, int substeps, float dt, float kSpring, float damping, float gravity, float windZ, char *errBuf, size_t errBufSize);
 

@@ -84,6 +84,18 @@ ANEKernel *ane_compile_mil_with_cmd(
     size_t errBufSize
 );
 
+ANEKernel *ane_compile_mil_ex(
+    const char *milText,
+    const ANEWeightBlob *weights,
+    size_t numWeights,
+    size_t stateElemsFP16,
+    size_t cmdElemsFP16,
+    size_t extInElemsFP16,
+    size_t auxOutElemsFP16,
+    char *errBuf,
+    size_t errBufSize
+);
+
 void ane_destroy_kernel(ANEKernel *k);
 
 void ane_write_state_f32(ANEKernel *k, const float *srcF32, size_t count);
@@ -91,6 +103,11 @@ void ane_read_state_f32(ANEKernel *k, float *dstF32, size_t count);
 
 void ane_write_cmd_f32(ANEKernel *k, const float *cmdF32, size_t count);
 bool ane_bind_shared_cmd_surface(ANEKernel *k, void *ioSurfaceRef);
+void *ane_get_aux_output_surface(ANEKernel *k);
+size_t ane_aux_output_elem_count(ANEKernel *k);
+size_t ane_ext_input_elem_count(ANEKernel *k);
+bool ane_bind_ext_input_surface(ANEKernel *k, void *ioSurfaceRef);
+void ane_read_aux_output_f32(ANEKernel *k, float *dstF32, size_t count);
 void *ane_create_cmd_surface(size_t cmdElemsFP16);
 void ane_release_cmd_surface(void *ioSurfaceRef);
 bool ane_write_cmd_surface_f32(void *ioSurfaceRef, const float *cmdF32, size_t count);

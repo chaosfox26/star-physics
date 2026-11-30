@@ -33,6 +33,12 @@ struct ANEKernel {
     int cmdRingIdx;
     IOSurfaceRef sharedCmdSurf;
     void *objSharedCmdPtr;
+    IOSurfaceRef extInDefaultSurf;
+    void *objExtInDefaultPtr;
+    IOSurfaceRef extInBoundSurf;
+    void *objExtInBoundPtr;
+    IOSurfaceRef auxOutSurf;
+    void *objAuxOutPtr;
     void *objAPtr;
     void *objBPtr;
     void *reqABPtr;
@@ -40,6 +46,8 @@ struct ANEKernel {
     size_t numElems;
     size_t numBytes;
     size_t cmdElems;
+    size_t extInElems;
+    size_t auxOutElems;
     int currentIdx;
     bool syncReqDirty;
 };
@@ -59,7 +67,7 @@ struct ANEBackendOps {
     void (*unload_destroy)(void *modelHandle);
     void *(*wrap_surface)(IOSurfaceRef surf);
     void (*release_surface)(void *surfHandle);
-    void *(*build_sync_request)(void *inObj, void *cmdObj, void *outObj);
+    void *(*build_sync_request)(void *inObj, void *cmdObj, void *extInObj, void *outObj, void *auxOutObj);
     bool (*map_request)(void *modelHandle, void *reqHandle);
     void (*unmap_request)(void *modelHandle, void *reqHandle);
     void (*release_request)(void *reqHandle);
@@ -131,6 +139,11 @@ static size_t align_page_bytes(size_t elemsFP16) {
 static inline void *active_cmd_obj(const ANEKernel *k) {
     if (k->objSharedCmdPtr) return k->objSharedCmdPtr;
     return k->objCmdRing[k->cmdRingIdx];
+}
+
+static inline void *active_ext_in_obj(const ANEKernel *k) {
+    if (k->objExtInBoundPtr) return k->objExtInBoundPtr;
+    return k->objExtInDefaultPtr;
 }
 
 int ane_parse_architecture_generation(const char *arch) {
@@ -430,22 +443,24 @@ static void ane_priv_release_surface(void *surfHandle) {
     }
 }
 
-static void *ane_priv_build_sync_request(void *inObj, void *cmdObj, void *outObj) {
+static void *ane_priv_build_sync_request(void *inObj, void *cmdObj, void *extInObj, void *outObj, void *auxOutObj) {
     if (!inObj || !outObj || !g_ReqCls) return NULL;
     @autoreleasepool {
-        id objIn = (__bridge id)inObj;
-        id objOut = (__bridge id)outObj;
-        id req = nil;
+        NSMutableArray *inputs = [NSMutableArray arrayWithObject:(__bridge id)inObj];
+        NSMutableArray *inIdx = [NSMutableArray arrayWithObject:@0];
         if (cmdObj) {
-            id objC = (__bridge id)cmdObj;
-            req = ((id(*)(id, SEL, id, id, id, id, id, id))objc_msgSend)(
-                g_ReqCls, @selector(requestWithInputs:inputIndices:outputs:outputIndices:perfStats:procedureIndex:),
-                @[objIn, objC], @[@0, @1], @[objOut], @[@0], nil, @0);
-        } else {
-            req = ((id(*)(id, SEL, id, id, id, id, id, id))objc_msgSend)(
-                g_ReqCls, @selector(requestWithInputs:inputIndices:outputs:outputIndices:perfStats:procedureIndex:),
-                @[objIn], @[@0], @[objOut], @[@0], nil, @0);
+            [inIdx addObject:@(inputs.count)];
+            [inputs addObject:(__bridge id)cmdObj];
         }
+        if (extInObj) {
+            [inIdx addObject:@(inputs.count)];
+            [inputs addObject:(__bridge id)extInObj];
+        }
+        NSArray *outputs = auxOutObj ? @[(__bridge id)outObj, (__bridge id)auxOutObj] : @[(__bridge id)outObj];
+        NSArray *outIdx = auxOutObj ? @[@0, @1] : @[@0];
+        id req = ((id(*)(id, SEL, id, id, id, id, id, id))objc_msgSend)(
+            g_ReqCls, @selector(requestWithInputs:inputIndices:outputs:outputIndices:perfStats:procedureIndex:),
+            inputs, inIdx, outputs, outIdx, nil, @0);
         return req ? (void *)CFBridgingRetain(req) : NULL;
     }
 }
@@ -510,7 +525,9 @@ static bool ane_priv_submit_fw_fence(
     void *modelHandle,
     void *inObj,
     void *cmdObj,
+    void *extInObj,
     void *outObj,
+    void *auxOutObj,
     void *signalEvent,
     uint64_t signalValue,
     void *waitEvent1,
@@ -532,6 +549,7 @@ static bool ane_priv_submit_fw_fence(
         static NSDictionary *hwSyncOpts = nil;
         static NSArray *kIdx1 = nil;
         static NSArray *kIdx2 = nil;
+        static NSArray *kIdx3 = nil;
         static NSArray *kEmptyArr = nil;
         static dispatch_once_t onceTok;
         dispatch_once(&onceTok, ^{
@@ -541,6 +559,7 @@ static bool ane_priv_submit_fw_fence(
             };
             kIdx1 = @[@0];
             kIdx2 = @[@0, @1];
+            kIdx3 = @[@0, @1, @2];
             kEmptyArr = @[];
         });
 
@@ -589,11 +608,26 @@ static bool ane_priv_submit_fw_fence(
             return false;
         }
 
-        NSArray *inputs = cmdObj ? @[objIn, (__bridge id)cmdObj] : @[objIn];
-        NSArray *inIdx = cmdObj ? kIdx2 : kIdx1;
+        NSArray *inputs = nil;
+        NSArray *inIdx = nil;
+        if (cmdObj && extInObj) {
+            inputs = @[objIn, (__bridge id)cmdObj, (__bridge id)extInObj];
+            inIdx = kIdx3;
+        } else if (cmdObj) {
+            inputs = @[objIn, (__bridge id)cmdObj];
+            inIdx = kIdx2;
+        } else if (extInObj) {
+            inputs = @[objIn, (__bridge id)extInObj];
+            inIdx = kIdx2;
+        } else {
+            inputs = @[objIn];
+            inIdx = kIdx1;
+        }
+        NSArray *outputs = auxOutObj ? @[objOut, (__bridge id)auxOutObj] : @[objOut];
+        NSArray *outIdx = auxOutObj ? kIdx2 : kIdx1;
         id req = ((id(*)(id, SEL, id, id, id, id, id, id, id, id))objc_msgSend)(
             g_ReqCls, @selector(requestWithInputs:inputIndices:outputs:outputIndices:weightsBuffer:perfStats:procedureIndex:sharedEvents:),
-            inputs, inIdx, @[objOut], kIdx1, nil, nil, @0, evs);
+            inputs, inIdx, outputs, outIdx, nil, nil, @0, evs);
         if (!req) {
             if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Failed to build ANE async request");
             return false;
@@ -630,7 +664,7 @@ static bool ane_priv_eval_async_hw_sync(
     if (g_caps.hwFencesSupported) {
         void *inObj = (k->currentIdx == 0) ? k->objAPtr : k->objBPtr;
         void *outObj = (k->currentIdx == 0) ? k->objBPtr : k->objAPtr;
-        if (!ane_priv_submit_fw_fence(k->modelPtr, inObj, active_cmd_obj(k), outObj,
+        if (!ane_priv_submit_fw_fence(k->modelPtr, inObj, active_cmd_obj(k), active_ext_in_obj(k), outObj, k->objAuxOutPtr,
                 signalEvent, signalValue, waitEvent1, waitValue1, waitEvent2, waitValue2, errBuf, errBufSize)) {
             return false;
         }
@@ -716,7 +750,7 @@ static bool ane_priv_probe_hw_fences(ANERuntimeCaps *caps) {
         if (sIn && sOut && objIn && objOut && sigEv && waitEv) {
             signal_shared_event_cpu(sigEv, 0);
             signal_shared_event_cpu(waitEv, 1);
-            if (ane_priv_submit_fw_fence(modelH, objIn, NULL, objOut,
+            if (ane_priv_submit_fw_fence(modelH, objIn, NULL, NULL, objOut, NULL,
                     (__bridge void *)sigEv, 1, (__bridge void *)waitEv, 1, NULL, 0, err, sizeof(err))) {
                 ok = wait_shared_event_cpu(sigEv, 1, 500);
                 if (!ok) {
@@ -884,8 +918,9 @@ static bool rebuild_sync_requests(ANEKernel *k) {
     if (!k || !k->modelPtr || !k->objAPtr || !k->objBPtr || !g_backend) return false;
     unmap_sync_requests(k);
     void *cmdObjPtr = active_cmd_obj(k);
-    void *reqAB = g_backend->build_sync_request(k->objAPtr, cmdObjPtr, k->objBPtr);
-    void *reqBA = g_backend->build_sync_request(k->objBPtr, cmdObjPtr, k->objAPtr);
+    void *extInObjPtr = active_ext_in_obj(k);
+    void *reqAB = g_backend->build_sync_request(k->objAPtr, cmdObjPtr, extInObjPtr, k->objBPtr, k->objAuxOutPtr);
+    void *reqBA = g_backend->build_sync_request(k->objBPtr, cmdObjPtr, extInObjPtr, k->objAPtr, k->objAuxOutPtr);
     if (!reqAB || !reqBA) {
         if (reqAB) g_backend->release_request(reqAB);
         if (reqBA) g_backend->release_request(reqBA);
@@ -1033,12 +1068,14 @@ uint8_t *ane_make_fp16_blob(const float *vals, size_t count, size_t *outBytes) {
     return p;
 }
 
-ANEKernel *ane_compile_mil_with_cmd(
+ANEKernel *ane_compile_mil_ex(
     const char *milText,
     const ANEWeightBlob *weights,
     size_t numWeights,
     size_t stateElemsFP16,
     size_t cmdElemsFP16,
+    size_t extInElemsFP16,
+    size_t auxOutElemsFP16,
     char *errBuf,
     size_t errBufSize
 ) {
@@ -1055,7 +1092,10 @@ ANEKernel *ane_compile_mil_with_cmd(
     }
     size_t nBytes = align_page_bytes(stateElemsFP16);
     size_t cBytes = (cmdElemsFP16 > 0) ? align_page_bytes(cmdElemsFP16) : 0;
-    if (nBytes == 0 || (cmdElemsFP16 > 0 && cBytes == 0)) {
+    size_t eBytes = (extInElemsFP16 > 0) ? align_page_bytes(extInElemsFP16) : 0;
+    size_t aBytes = (auxOutElemsFP16 > 0) ? align_page_bytes(auxOutElemsFP16) : 0;
+    if (nBytes == 0 || (cmdElemsFP16 > 0 && cBytes == 0) ||
+        (extInElemsFP16 > 0 && eBytes == 0) || (auxOutElemsFP16 > 0 && aBytes == 0)) {
         if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Requested tensor size overflows page alignment");
         return NULL;
     }
@@ -1091,6 +1131,13 @@ ANEKernel *ane_compile_mil_with_cmd(
     k->surfB = surfB;
     k->objAPtr = objA;
     k->objBPtr = objB;
+    auto zero_surface = [](IOSurfaceRef s, size_t bytes) {
+        if (IOSurfaceLock(s, 0, NULL) == kIOReturnSuccess) {
+            void *base = IOSurfaceGetBaseAddress(s);
+            if (base) memset(base, 0, bytes);
+            IOSurfaceUnlock(s, 0, NULL);
+        }
+    };
     if (cmdElemsFP16 > 0) {
         for (int r = 0; r < ANE_CMD_RING_SIZE; r++) {
             IOSurfaceRef cs = create_ane_surface(cBytes);
@@ -1102,22 +1149,60 @@ ANEKernel *ane_compile_mil_with_cmd(
                 if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Failed to allocate ANE cmd ring surface");
                 return NULL;
             }
-            if (IOSurfaceLock(cs, 0, NULL) == kIOReturnSuccess) {
-                void *base = IOSurfaceGetBaseAddress(cs);
-                if (base) memset(base, 0, cBytes);
-                IOSurfaceUnlock(cs, 0, NULL);
-            }
+            zero_surface(cs, cBytes);
             k->cmdRing[r] = cs;
             k->objCmdRing[r] = oc;
         }
     }
+    if (extInElemsFP16 > 0) {
+        IOSurfaceRef es = create_ane_surface(eBytes);
+        void *oe = es ? g_backend->wrap_surface(es) : NULL;
+        if (!es || !oe) {
+            if (oe) g_backend->release_surface(oe);
+            if (es) CFRelease(es);
+            ane_destroy_kernel(k);
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Failed to allocate ANE ext input surface");
+            return NULL;
+        }
+        zero_surface(es, eBytes);
+        k->extInDefaultSurf = es;
+        k->objExtInDefaultPtr = oe;
+    }
+    if (auxOutElemsFP16 > 0) {
+        IOSurfaceRef as = create_ane_surface(aBytes);
+        void *oa = as ? g_backend->wrap_surface(as) : NULL;
+        if (!as || !oa) {
+            if (oa) g_backend->release_surface(oa);
+            if (as) CFRelease(as);
+            ane_destroy_kernel(k);
+            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Failed to allocate ANE aux output surface");
+            return NULL;
+        }
+        zero_surface(as, aBytes);
+        k->auxOutSurf = as;
+        k->objAuxOutPtr = oa;
+    }
     k->numElems = stateElemsFP16;
     k->numBytes = nBytes;
     k->cmdElems = cmdElemsFP16;
+    k->extInElems = extInElemsFP16;
+    k->auxOutElems = auxOutElemsFP16;
     k->currentIdx = 0;
     k->syncReqDirty = true;
     return k;
     }
+}
+
+ANEKernel *ane_compile_mil_with_cmd(
+    const char *milText,
+    const ANEWeightBlob *weights,
+    size_t numWeights,
+    size_t stateElemsFP16,
+    size_t cmdElemsFP16,
+    char *errBuf,
+    size_t errBufSize
+) {
+    return ane_compile_mil_ex(milText, weights, numWeights, stateElemsFP16, cmdElemsFP16, 0, 0, errBuf, errBufSize);
 }
 
 ANEKernel *ane_compile_mil(
@@ -1128,7 +1213,7 @@ ANEKernel *ane_compile_mil(
     char *errBuf,
     size_t errBufSize
 ) {
-    return ane_compile_mil_with_cmd(milText, weights, numWeights, stateElemsFP16, 0, errBuf, errBufSize);
+    return ane_compile_mil_ex(milText, weights, numWeights, stateElemsFP16, 0, 0, 0, errBuf, errBufSize);
 }
 
 void ane_destroy_kernel(ANEKernel *k) {
@@ -1145,11 +1230,17 @@ void ane_destroy_kernel(ANEKernel *k) {
             if (k->objCmdRing[r]) g_backend->release_surface(k->objCmdRing[r]);
         }
         if (k->objSharedCmdPtr) g_backend->release_surface(k->objSharedCmdPtr);
+        if (k->objExtInDefaultPtr) g_backend->release_surface(k->objExtInDefaultPtr);
+        if (k->objExtInBoundPtr) g_backend->release_surface(k->objExtInBoundPtr);
+        if (k->objAuxOutPtr) g_backend->release_surface(k->objAuxOutPtr);
     }
     for (int r = 0; r < ANE_CMD_RING_SIZE; r++) {
         if (k->cmdRing[r]) CFRelease(k->cmdRing[r]);
     }
     if (k->sharedCmdSurf) CFRelease(k->sharedCmdSurf);
+    if (k->extInDefaultSurf) CFRelease(k->extInDefaultSurf);
+    if (k->extInBoundSurf) CFRelease(k->extInBoundSurf);
+    if (k->auxOutSurf) CFRelease(k->auxOutSurf);
     if (k->surfA) CFRelease(k->surfA);
     if (k->surfB) CFRelease(k->surfB);
     free(k);
@@ -1266,6 +1357,59 @@ bool ane_bind_shared_cmd_surface(ANEKernel *k, void *ioSurfaceRef) {
     k->objSharedCmdPtr = objCmd;
     k->syncReqDirty = true;
     return true;
+}
+
+void *ane_get_aux_output_surface(ANEKernel *k) {
+    return k ? (void *)k->auxOutSurf : NULL;
+}
+
+size_t ane_aux_output_elem_count(ANEKernel *k) {
+    return k ? k->auxOutElems : 0;
+}
+
+size_t ane_ext_input_elem_count(ANEKernel *k) {
+    return k ? k->extInElems : 0;
+}
+
+bool ane_bind_ext_input_surface(ANEKernel *k, void *ioSurfaceRef) {
+    if (!k || k->extInElems == 0 || !g_backend) return false;
+    if (!ioSurfaceRef) {
+        unmap_sync_requests(k);
+        if (k->objExtInBoundPtr) {
+            g_backend->release_surface(k->objExtInBoundPtr);
+            k->objExtInBoundPtr = NULL;
+        }
+        if (k->extInBoundSurf) {
+            CFRelease(k->extInBoundSurf);
+            k->extInBoundSurf = NULL;
+        }
+        k->syncReqDirty = true;
+        return true;
+    }
+    IOSurfaceRef newSurf = (IOSurfaceRef)ioSurfaceRef;
+    if (IOSurfaceGetAllocSize(newSurf) < k->extInElems * sizeof(uint16_t)) return false;
+    void *objExt = g_backend->wrap_surface(newSurf);
+    if (!objExt) return false;
+    unmap_sync_requests(k);
+    CFRetain(newSurf);
+    if (k->objExtInBoundPtr) g_backend->release_surface(k->objExtInBoundPtr);
+    k->objExtInBoundPtr = objExt;
+    if (k->extInBoundSurf) CFRelease(k->extInBoundSurf);
+    k->extInBoundSurf = newSurf;
+    k->syncReqDirty = true;
+    return true;
+}
+
+void ane_read_aux_output_f32(ANEKernel *k, float *dstF32, size_t count) {
+    if (!k || !k->auxOutSurf || !dstF32 || count == 0) return;
+    g_cpuStateLocks.fetch_add(1, std::memory_order_relaxed);
+    size_t n = count < k->auxOutElems ? count : k->auxOutElems;
+    if (IOSurfaceLock(k->auxOutSurf, kIOSurfaceLockReadOnly, NULL) != kIOReturnSuccess) return;
+    const uint16_t *src = (const uint16_t *)IOSurfaceGetBaseAddress(k->auxOutSurf);
+    if (src) {
+        for (size_t i = 0; i < n; i++) dstF32[i] = f16_to_f32(src[i]);
+    }
+    IOSurfaceUnlock(k->auxOutSurf, kIOSurfaceLockReadOnly, NULL);
 }
 
 void ane_write_state_f32(ANEKernel *k, const float *srcF32, size_t count) {

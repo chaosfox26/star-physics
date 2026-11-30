@@ -133,6 +133,34 @@ typedef struct {
 } SPJoint3D;
 
 typedef struct {
+    float spawn_x, spawn_y, spawn_z;
+    float fall_speed;
+    float flutter_amp;
+    float flutter_freq;
+    float wind_drag;
+    float phase;
+    float settle_lifetime;
+    float lift_threshold;
+} SPFoliageSpec;
+
+typedef struct {
+    float dt;
+    float pond_cx, pond_cz;
+    float pond_rx, pond_rz;
+    float water_y;
+    float wave_half_extent;
+    float bank_base_y;
+    float bridge_half_x;
+    float bridge_half_z;
+    float bridge_base_y;
+    float bridge_arch_y;
+    float world_half_x;
+    float world_half_z;
+    float air_drag;
+    float water_drift_scale;
+} SPFoliageConfig;
+
+typedef struct {
     size_t width;
     size_t height;
     size_t channels;
@@ -167,6 +195,10 @@ void sp_read_state_f32(SPKernel *k, float *dst, size_t count);
 void sp_get_zero_copy_buffers(SPKernel *k, void **ptr_a, void **ptr_b, size_t *aligned_bytes, int *current_idx);
 void sp_get_zero_copy_iosurfaces(SPKernel *k, void **surf_a, void **surf_b, int *current_idx);
 bool sp_get_plane_layout(SPKernel *k, int channels, int height, int width, SPPlaneLayout *out);
+void *sp_get_aux_output_surface(SPKernel *k);
+bool sp_bind_ext_input_surface(SPKernel *k, void *io_surface_ref);
+bool sp_link_kernels(SPKernel *producer, SPKernel *consumer);
+void sp_read_aux_output_f32(SPKernel *k, float *dst, size_t count);
 
 SPKernel *sp_create_obb_3d(int num_boxes, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
 SPKernel *sp_create_trimesh_capsule_3d(int num_bodies, const SPTriangle3D *tris, int num_tris, float dt, float half_arena, float floor_y, float gravity, char *err_buf, size_t err_size);
@@ -209,6 +241,8 @@ SPKernel *sp_create_softbody_3d(int substeps, float dt, float gravity, float flo
 SPKernel *sp_create_cloth_3d(int grid_n, int substeps, float dt, float gravity, char *err_buf, size_t err_size);
 SPKernel *sp_create_wave_2d(int size, int substeps, char *err_buf, size_t err_size);
 SPKernel *sp_create_wave_cmd_2d(int size, int substeps, char *err_buf, size_t err_size);
+SPKernel *sp_create_pond_wave_2d(int size, int substeps, float damping, float c2, float ripple_power, float ripple_radius, char *err_buf, size_t err_size);
+SPKernel *sp_create_foliage_drift_3d(int grid_h, int grid_w, const SPFoliageConfig *cfg, const SPFoliageSpec *specs, int num_specs, char *err_buf, size_t err_size);
 SPKernel *sp_create_blast_2d(int size, int substeps, char *err_buf, size_t err_size);
 
 SPTiledWorld *sp_tiled_create(int grid_x, int grid_z, int bodies_per_tile, float tile_span, float dt, float floor_y, float gravity, char *err_buf, size_t err_size);

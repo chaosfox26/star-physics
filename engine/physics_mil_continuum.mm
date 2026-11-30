@@ -1039,10 +1039,14 @@ ANEKernel *physics_compile_volumetric_fog_3d(int gridXY, int gridZ, float tau, f
         [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_az = slice_by_size(begin = cb4, size = szc, x = b_cmd)[name = string(\"c_az\")];\n"];
         [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_ar = slice_by_size(begin = cb6, size = szc, x = b_cmd)[name = string(\"c_ar\")];\n"];
         [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_emit_raw = slice_by_size(begin = cb7, size = szc, x = b_cmd)[name = string(\"c_emit_raw\")];\n"];
+        [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_bwx_raw = slice_by_size(begin = cb9, size = szc, x = b_cmd)[name = string(\"c_bwx_raw\")];\n"];
+        [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_bwy_raw = slice_by_size(begin = cb10, size = szc, x = b_cmd)[name = string(\"c_bwy_raw\")];\n"];
         [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_avx = slice_by_size(begin = cb12, size = szc, x = b_cmd)[name = string(\"c_avx\")];\n"];
         [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_avy = slice_by_size(begin = cb13, size = szc, x = b_cmd)[name = string(\"c_avy\")];\n"];
         [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_avz = slice_by_size(begin = cb14, size = szc, x = b_cmd)[name = string(\"c_avz\")];\n"];
         [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_aflg = slice_by_size(begin = cb15, size = szc, x = b_cmd)[name = string(\"c_aflg\")];\n"];
+        [mil appendString:@"        fp16 bw_lo = const()[name = string(\"bw_lo\"), val = fp16(-0.08)];\n"];
+        [mil appendString:@"        fp16 bw_hi = const()[name = string(\"bw_hi\"), val = fp16(0.08)];\n"];
 
         MilSSA B(mil);
         auto shX = [&](NSString *xT, int dir) -> NSString * {
@@ -1116,8 +1120,10 @@ ANEKernel *physics_compile_volumetric_fog_3d(int gridXY, int gridZ, float tau, f
         NSString *mAct = B.bin("mul", SZ, B.un("relu", SZ, B.bin("sub", SZ, @"c_one", B.bin("real_div", SZ, ar2, rad2))), B.un("relu", "[1, 1, 1, 1]", @"c_aflg"));
 
         NSString *openMask = B.bin("sub", SZ, @"c_one", @"sol0");
-        ux = B.clip(SZ, B.bin("mul", SZ, B.bin("add", SZ, ux, B.bin("mul", SZ, mAct, @"c_avx")), openMask), "u_lo", "u_hi");
-        uy = B.clip(SZ, B.bin("mul", SZ, B.bin("add", SZ, uy, B.bin("mul", SZ, mAct, @"c_avy")), openMask), "u_lo", "u_hi");
+        NSString *bwx = B.clip("[1, 1, 1, 1]", @"c_bwx_raw", "bw_lo", "bw_hi");
+        NSString *bwy = B.clip("[1, 1, 1, 1]", @"c_bwy_raw", "bw_lo", "bw_hi");
+        ux = B.clip(SZ, B.bin("mul", SZ, B.bin("add", SZ, B.bin("add", SZ, ux, bwx), B.bin("mul", SZ, mAct, @"c_avx")), openMask), "u_lo", "u_hi");
+        uy = B.clip(SZ, B.bin("mul", SZ, B.bin("add", SZ, B.bin("add", SZ, uy, bwy), B.bin("mul", SZ, mAct, @"c_avy")), openMask), "u_lo", "u_hi");
         uz = B.clip(SZ, B.bin("mul", SZ, B.bin("add", SZ, B.bin("add", SZ, uz, B.bin("mul", SZ, @"tmp0", @"c_buoy")), B.bin("mul", SZ, mAct, @"c_avz")), openMask), "u_lo", "u_hi");
 
         NSString *u2 = B.bin("add", SZ, B.bin("add", SZ, B.bin("mul", SZ, ux, ux), B.bin("mul", SZ, uy, uy)), B.bin("mul", SZ, uz, uz));

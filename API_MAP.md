@@ -36,8 +36,9 @@ Caller-facing reference for the **Star Physics** public C11 SDK (`include/star_p
 
 1. **Ownership & Lifetime:**
    - Every `sp_create_*`, `sp_tiled_create`, `sp_particle_stream_create`, and `sp_bus_create` allocates and returns an opaque handle owned by the caller. Release with the matching `sp_destroy_kernel`, `sp_tiled_destroy`, `sp_particle_stream_destroy`, or `sp_bus_destroy`. All destroy functions safely accept `NULL` (no-op).
-   - Borrowed pointers returned by `sp_tiled_kernel`, `sp_particle_stream_chunk_kernel`, `sp_bus_get_kernel`, and `sp_get_zero_copy_buffers` remain valid only while their parent container/kernel is alive; never destroy borrowed `SPKernel *` handles directly.
-   - Input arrays (`tris`, `joints`, `obstacles`, `lanes`, `cmd`, `manifest`) are borrowed only for the duration of the call.
+   - Borrowed pointers returned by `sp_tiled_kernel`, `sp_particle_stream_chunk_kernel`, `sp_bus_get_kernel`, `sp_get_zero_copy_buffers`, `sp_get_zero_copy_iosurfaces`, and `sp_get_aux_output_surface` remain valid only while their parent container/kernel is alive; never destroy borrowed `SPKernel *` handles directly.
+   - Input arrays (`tris`, `joints`, `obstacles`, `lanes`, `cmd`, `manifest`, `cfg`, `specs`) are borrowed only for the duration of the call.
+   - `sp_bind_ext_input_surface(k, surf)` retains `surf` internally (`CFRetain`) until replaced, unbound via `sp_bind_ext_input_surface(k, NULL)`, or `sp_destroy_kernel(k)` is called. Auxiliary output surfaces (`b_aux`) are single-buffered per producer kernel, so linked producer→consumer pairs must serialize via a hardware shared-event dependency (e.g., same async chain lane) rather than pipelining producer step `t+1` concurrently against consumer step `t`.
    - Borrowed `MTLSharedEvent` pointers (`void *`) passed to async APIs must remain retained by the caller until the signaled sequence value has completed on hardware.
 2. **Error Semantics:**
    - Optional `err_buf` / `err_size` pairs accept `NULL` or `0`; when non-`NULL` and `err_size > 0`, failed calls write a NUL-terminated diagnostic string.
@@ -57,7 +58,7 @@ Caller-facing reference for the **Star Physics** public C11 SDK (`include/star_p
 
 | Symbol | Kind | Tier | Ownership & Contract |
 |---|---|---|---|
-| `SPKernel` | Opaque handle | Stable Core | Owns compiled ANE program, ping-pong FP16 `IOSurface` state pair, and optional 8-slot command ring. Freed via `sp_destroy_kernel()`. |
+| `SPKernel` | Opaque handle | Stable Core | Owns compiled ANE program, ping-pong FP16 `IOSurface` state pair, optional 8-slot command ring, optional external input binding (`c_ext`), and optional single-buffered auxiliary output (`b_aux`). Freed via `sp_destroy_kernel()`. |
 | `SPTiledWorld` | Opaque handle | Stable Core | Owns spatial-tiled `SPKernel` + tile grid metadata (`<= 64` tiles, `<= 4096` bodies/tile). Freed via `sp_tiled_destroy()`. |
 | `SPParticleStream` | Opaque handle | Stable Core | Owns `num_chunks` colliding particle `SPKernel`s stepped in Dual-ANE pairs. Freed via `sp_particle_stream_destroy()`. |
 | `SPWorldBus` | Opaque handle | Stable Core | Owns up to 32 lazy-compiled `SPModuleKind` kernels + shared 8-slot command `IOSurface` ring. Freed via `sp_bus_destroy()`. |
@@ -71,6 +72,8 @@ Caller-facing reference for the **Star Physics** public C11 SDK (`include/star_p
 | `SPColliderSphere` | Value struct (`float cx, cy, cz, radius`) | Stable Core | 3D sphere obstacle. Center coordinates must be finite (`|c| <= 16000`), `0 <= radius <= 250`. |
 | `SPJoint3D` | Value struct (`int body_a, body_b; float rest_len, stiffness, damping`) | Stable Core | Spring/damper joint between `body_a` and `body_b`. All floats must be finite, non-negative, and FP16-safe (`rest_len <= 16000`, `stiffness * dt <= 16000`, `damping * dt <= 16000`). |
 | `SPPlaneLayout` | Value struct (`size_t width, height, channels, row_bytes, plane_bytes, total_bytes`) | Stable Core | Byte-stride layout descriptor populated by `sp_get_plane_layout()` for zero-copy Metal `MTLPixelFormatR16Float` 2D texture views over ping-pong ANE buffers. |
+| `SPFoliageSpec` | Value struct (`spawn_x/y/z`, `fall_speed`, `flutter_amp`, `flutter_freq`, `wind_drag`, `phase`, `settle_lifetime`, `lift_threshold`) | Experimental / Lab | Per-particle baked parameters for `sp_create_foliage_drift_3d` (compile-time `sizeof` + `offsetof` verified). All fields must be finite; `phase` is wrapped modulo `2π` during packing. |
+| `SPFoliageConfig` | Value struct (`dt`, `pond_cx/cz`, `pond_rx/rz`, `water_y`, `wave_half_extent`, `bank_base_y`, `bridge_half_x/z`, `bridge_base_y`, `bridge_arch_y`, `world_half_x/z`, `air_drag`, `water_drift_scale`) | Experimental / Lab | Scene geometry and aerodynamic config for `sp_create_foliage_drift_3d` (compile-time `sizeof` + `offsetof` verified). All fields must be finite and within FP16-safe bounds (`dt ∈ (0, 0.25]`, `|pond_c| <= 200`, `pond_r ∈ (0.1, 100]`, `|water_y|, |bank_base_y|, |bridge_base_y|, |bridge_arch_y| <= 50`, `world_half ∈ (1, 200]`). |
 
 ---
 
@@ -87,7 +90,7 @@ Caller-facing reference for the **Star Physics** public C11 SDK (`include/star_p
 
 ---
 
-## 5. Kernel Execution, Sync, Command & Zero-Copy Access (18 functions — Stable Core)
+## 5. Kernel Execution, Sync, Command & Zero-Copy Access (22 functions — Stable Core)
 
 | Function | Preconditions & Parameters | Return & Error Contract | Ownership / Thread Safety |
 |---|---|---|---|
@@ -99,7 +102,7 @@ Caller-facing reference for the **Star Physics** public C11 SDK (`include/star_p
 | `bool sp_step_async_chain_metal(SPKernel *k, int steps, void *lane_mtl_shared_event, uint64_t *io_lane_seq, void *gpu_done_mtl_shared_event, uint64_t gpu_wait_value, char *err_buf, size_t err_size)` | `k != NULL`, `steps >= 1`, `lane_mtl_shared_event != NULL`, `io_lane_seq != NULL`, `*io_lane_seq <= UINT64_MAX - steps`. | Rejects `steps < 1` or overflow atomically without mutating `*io_lane_seq`. On `true`, `*io_lane_seq` advances by `steps`; on mid-chain firmware error, `*io_lane_seq` reflects submitted steps. | Borrowed events; serialize per `k` and `io_lane_seq`. |
 | `void sp_write_cmd(SPKernel *k, const SPCommandPacket *cmd)` | `k != NULL`, `cmd != NULL` (no-op if either is `NULL` or kernel has no command input). | Packs and writes 16 floats to FP16 into next 8-slot command ring buffer. | Borrows `cmd`; serialize per `k`. |
 | `void sp_get_cache_stats(uint64_t *hits, uint64_t *misses)` | Either output pointer may be `NULL`. | Writes compiled-kernel cache hit/miss counters. | Thread-safe |
-| `uint64_t sp_get_cpu_state_lock_count(void)` | None. | Returns cumulative CPU `IOSurfaceLock` count across `sp_lock_state_fp16` / `sp_write_state_f32` / `sp_read_state_f32`. | Thread-safe |
+| `uint64_t sp_get_cpu_state_lock_count(void)` | None. | Returns cumulative CPU `IOSurfaceLock` count across `sp_lock_state_fp16` / `sp_write_state_f32` / `sp_read_state_f32` / `sp_read_aux_output_f32`. | Thread-safe |
 | `void sp_reset_cpu_state_lock_count(void)` | None. | Resets CPU state lock counter to `0`. | Thread-safe |
 | `size_t sp_state_elem_count(SPKernel *k)` | `k` may be `NULL`. | Returns FP16 element count of one state buffer (`0` if `k == NULL`). | Read-only safe while `k` is alive. |
 | `void *sp_lock_state_fp16(SPKernel *k, bool read_only)` | `k != NULL`. Pair every non-`NULL` return with `sp_unlock_state_fp16(k, read_only)`. | Returns `__fp16 *` (`void *`) to active state buffer, or `NULL` on failure. Increments CPU lock counter. | Serialize per `k`; do not step `k` while locked. |
@@ -109,14 +112,18 @@ Caller-facing reference for the **Star Physics** public C11 SDK (`include/star_p
 | `void sp_get_zero_copy_buffers(SPKernel *k, void **ptr_a, void **ptr_b, size_t *aligned_bytes, int *current_idx)` | `k` may be `NULL` (zeroes all non-`NULL` outputs); output pointers optional. | Exposes page-aligned ping-pong base pointers A/B, byte size, and active index (`0` or `1`) for Metal `newBufferWithBytesNoCopy:`. | Borrowed pointers valid only until `sp_destroy_kernel(k)`. |
 | `void sp_get_zero_copy_iosurfaces(SPKernel *k, void **surf_a, void **surf_b, int *current_idx)` | `k` may be `NULL` (zeroes all non-`NULL` outputs); output pointers optional. | Exposes borrowed `IOSurfaceRef` (`void *`) ping-pong handles A/B and active index (`0` or `1`) for zero-copy GPU/Metal interop. | Borrowed handles valid only until `sp_destroy_kernel(k)`. |
 | `bool sp_get_plane_layout(SPKernel *k, int channels, int height, int width, SPPlaneLayout *out)` | `k != NULL`, `out != NULL`, `channels > 0`, `height > 0`, `width > 0`. | Validates overflow bounds and `channels * height * width <= sp_state_elem_count(k)`, populating FP16 `row_bytes`, `plane_bytes`, and `total_bytes` for zero-copy `MTLTexture` plane views (zeroes `*out` on `false`). | Read-only safe while `k` is alive. |
+| `void *sp_get_aux_output_surface(SPKernel *k)` | `k` may be `NULL`. | Returns borrowed `IOSurfaceRef` (`void *`) of `k`'s single-buffered auxiliary output (`b_aux`), or `NULL` if `k == NULL` or `k` has no aux output. | Borrowed handle valid only until `sp_destroy_kernel(k)`. |
+| `bool sp_bind_ext_input_surface(SPKernel *k, void *io_surface_ref)` | `k != NULL` with external input (`c_ext`); `io_surface_ref` is an `IOSurfaceRef` with sufficient byte size, or `NULL` to unbind back to the zeroed default surface. | Retains `io_surface_ref` (or unbinds on `NULL`) and invalidates cached sync requests; returns `false` if `k` lacks `c_ext` or `io_surface_ref` is undersized. | Retains surface until replaced/unbound/destroyed; serialize per `k`. |
+| `bool sp_link_kernels(SPKernel *producer, SPKernel *consumer)` | Both non-`NULL`, `producer != consumer`, `producer` has `b_aux` with element count `>= consumer`'s `c_ext` element count (`> 0`). | Binds `producer`'s `b_aux` `IOSurface` directly into `consumer`'s `c_ext` input for zero-CPU NPU-to-NPU coupling; returns `false` on mismatch or self-link. | Serialize producer→consumer via shared-event dependency; unbind or destroy `consumer` before `producer`. |
+| `void sp_read_aux_output_f32(SPKernel *k, float *dst, size_t count)` | `k != NULL` with `b_aux`, `dst != NULL`, `count > 0` (no-op otherwise). | Converts FP16 → FP32 from `b_aux` (clamped to aux element count); increments CPU lock counter (diagnostics/tests only). | Borrows `dst`; serialize per `k`. |
 
 ---
 
-## 6. Direct Kernel Constructors (`sp_create_*`, 42 functions)
+## 6. Direct Kernel Constructors (`sp_create_*`, 44 functions)
 
 All constructors allocate and return a caller-owned `SPKernel *` (`NULL` on invalid/non-finite/out-of-range inputs or ANE compile failure, writing a NUL-terminated reason into `err_buf` when supplied). Free every non-`NULL` result with `sp_destroy_kernel()`. Unless noted, `dt > 0`, `half_arena > 0`, grid/body counts `> 0`, and all float arguments must be finite.
 
-### 6.1 Stable Core Solvers (26 constructors)
+### 6.1 Stable Core Solvers (27 constructors)
 
 | Constructor | Exact Parameter Bounds & Alignment |
 |---|---|
@@ -145,9 +152,10 @@ All constructors allocate and return a caller-owned `SPKernel *` (`NULL` on inva
 | `sp_create_cloth_3d(grid_n, substeps, dt, gravity, err_buf, err_size)` | `1 <= grid_n <= 2048`, `dt > 0`, `substeps` clamped `1..64`. |
 | `sp_create_wave_2d(size, substeps, err_buf, err_size)` | `1 <= size <= 2048`, `substeps` clamped `1..64`; isotropic wave optics + solid walls. |
 | `sp_create_wave_cmd_2d(size, substeps, err_buf, err_size)` | `1 <= size <= 1024` (padded to 32), `substeps` clamped `1..16`; command-driven dual-impulse wave optics (`b_cmd` splashes/wakes) + on-ANE Sobel `(dh/dx, dh/dz)` normals (`[1, 5, S, S]`, `0` CPU locks). |
+| `sp_create_pond_wave_2d(size, substeps, damping, c2, ripple_power, ripple_radius, err_buf, err_size)` | `1 <= size <= 1024` (padded to 32), `substeps` clamped `1..8`, `damping ∈ (0.5, 0.9995]`, `c2 ∈ (0.005, 0.35]`, finite `ripple_power` clamped `[0.0, 0.35]`, `ripple_radius ∈ (0.005, 0.5]` (clamped `[0.012, 0.35]`); calm absorbing pond wave solver (`[1, 5, S, S]` + `b_cmd[32]` + `c_ext[32]`) injecting 8 live NPU-to-NPU touchdown ripples from `c_ext` + 2 wakes from `b_cmd` + non-feedback capillary breeze gradient (`quake_amp`/`quake_phase`, `0` CPU locks). |
 | `sp_create_blast_2d(size, substeps, err_buf, err_size)` | `1 <= size <= 2048`, `substeps` clamped `1..64`; 2D shockwave/fracture/smoke. |
 
-### 6.2 Experimental / Lab Solvers (16 constructors)
+### 6.2 Experimental / Lab Solvers (17 constructors)
 
 | Constructor | Exact Parameter Bounds & Alignment |
 |---|---|
@@ -155,7 +163,7 @@ All constructors allocate and return a caller-owned `SPKernel *` (`NULL` on inva
 | `sp_create_continuum_25d(grid_size, substeps, dt, repose_tan, err_buf, err_size)` | `1 <= grid_size <= 2048` (padded to 32), `dt > 0`, `substeps` clamped `1..6`; conservative sand/mud/Oobleck + `SPCommandPacket`. |
 | `sp_create_material_fracture_3d(num_bodies, xpbd_iters, dt, half_arena, floor_y, gravity, err_buf, err_size)` | `1 <= num_bodies <= 1024` (padded to 32), `xpbd_iters` clamped `1..4`; unified `L_mat+` glass/concrete/steel fracture. |
 | `sp_create_peridynamic_shell_25d(grid_size, substeps, break_thresh, err_buf, err_size)` | `1 <= grid_size <= 2048` (padded to 32), `substeps` clamped `1..8`; auto-sleeping 8-neighbor shatter shell. |
-| `sp_create_volumetric_fog_3d(grid_xy, grid_z, tau, buoyancy, err_buf, err_size)` | `1 <= grid_xy <= 2048` (padded to 32), `grid_z > 0` (clamped `4..16`), finite `tau` (clamped `>= 0.55`); 3D D3Q15 fog + Schlieren + `SPCommandPacket` (`quake_amp > 0` activates autonomous `z=0` floor emitter with `0` CPU locks). |
+| `sp_create_volumetric_fog_3d(grid_xy, grid_z, tau, buoyancy, err_buf, err_size)` | `1 <= grid_xy <= 2048` (padded to 32), `grid_z > 0` (clamped `4..16`), finite `tau` (clamped `>= 0.55`); 3D D3Q15 fog + Schlieren + `SPCommandPacket` (`quake_amp > 0` activates autonomous `z=0` floor emitter with `0` CPU locks; `throttle`/`steer` add optional ambient horizontal breeze clamped to `[-0.08, 0.08]`). |
 | `sp_create_shockwave_euler_3d(grid_xy, grid_z, substeps, cfl, err_buf, err_size)` | `1 <= grid_xy <= 2048` (padded to 32), `grid_z > 0` (clamped `4..16`), `cfl > 0`, `substeps` clamped `1..6`; 3D compressible Euler + Schlieren. |
 | `sp_create_wet_body_film_3d(grid_size, substeps, grav_flow, evap_rate, drip_thresh, err_buf, err_size)` | `1 <= grid_size <= 2048` (padded to 32), `substeps` clamped `1..6`; UV-atlas film runoff, drip, evaporation & wet friction. |
 | `sp_create_wet_cloth_3d(grid_n, substeps, dt, gravity, wick_rate, err_buf, err_size)` | `1 <= grid_n <= 2048` (padded to 32), `dt > 0`, `substeps` clamped `1..6`; capillary wicking, body-cling & stylized wet weight sag. |
@@ -167,6 +175,7 @@ All constructors allocate and return a caller-owned `SPKernel *` (`NULL` on inva
 | `sp_create_parareal_fine_batch_2d(grid_size, num_slices, fine_substeps, alpha, err_buf, err_size)` | `1 <= grid_size <= 2048` (padded to 32), `num_slices > 0` (clamped `1..8`), `fine_substeps` clamped `1..16`, `alpha` clamped `[0.01, 0.22]`. |
 | `sp_create_parareal_coarse_2d(grid_size, alpha_coarse, err_buf, err_size)` | `1 <= grid_size <= 2048` (padded to 32), `alpha_coarse` clamped `[0.01, 0.22]`; 2-step coarse Parareal propagator. |
 | `sp_create_radiative_gi_2d(grid_size, bounces, decay, err_buf, err_size)` | `1 <= grid_size <= 2048` (padded to 32), `bounces` clamped `2..12`, `decay` clamped `[0.0, 0.999]`; multi-bounce radiative global illumination. |
+| `sp_create_foliage_drift_3d(grid_h, grid_w, cfg, specs, num_specs, err_buf, err_size)` | `1 <= grid_h, grid_w <= 512` (`grid_h` clamped `>= 8`, `grid_w` padded to 32), `cfg != NULL`, `specs != NULL`, `1 <= num_specs <= 262144` (all finite); zero-bounce aerodynamic 3D falling/floating/gust-lifted foliage (`[1, 8, H, W]` + `b_cmd[32]` → `(a_out, b_aux[32])`) with 8-bank direct NPU-to-NPU water-touchdown ripple extraction (`0` CPU locks). |
 
 ---
 
