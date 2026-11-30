@@ -1131,3 +1131,75 @@ Two additional full Code Tester + Clean Code passes hardened the engine, all 44 
   - Calm absorbing pond wave PDE (`[1, 5, S, S]` + `b_cmd[32]` + `c_ext[32]`) with configurable damping (`(0.5, 0.9995]`), wave speed (`c2 ∈ (0.005, 0.35]` strictly below the 9-point isotropic CFL limit `4/6.4 = 0.625`), `substeps` clamped `1..8`, `ripplePower` clamped `[0.0, 0.35]`, `rippleRadius ∈ (0.005, 0.5]` clamped `[0.012, 0.35]`, and smooth quartic ripple injection across all 8 external `c_ext` slots + 2 `b_cmd` wakes. Wind capillary shimmer (`omega = 2.0, 2.5, 3.0`, exact `4*pi` seamless wrap) is added strictly to the Sobel gradient input (`uGradSrc`) rather than PDE state, with `c_bt` clipped to `[-4096, 4096]` and gated by `select(bAmp > 0.0005)`.
 - **`engine/physics_mil_continuum.mm` (`physics_compile_volumetric_fog_3d`)**:
   - Adds optional ambient horizontal breeze via `b_cmd[9..10]` (`throttle`/`steer`, clamped to `[-0.08, 0.08]`, zero-default backwards-compatible). Note that `SPWorldBus` shares the command packet across loaded modules, so callers combining `SP_MOD_VOLUMETRIC_FOG_3D` with `SP_MOD_VEHICLES_CMD` should be aware both read `throttle`/`steer`.
+
+---
+
+## Multi-Agent Engineering Handoff: Real-World Game Audit & Star Physics 2.0 Upgrade Blueprint
+
+This section provides a self-contained record for any engineer or AI agent continuing work on **Star Physics** (and its companion add-on library **Star Physics FX**). Every constraint, file reference, and gap below was verified directly from source code and real Apple Silicon ANE hardware runs.
+
+### 1. Verified Baseline State (`e74bd98`)
+- **Public SDK Surface (`include/star_physics.h`):** `16` public types, `96` exported C11 `sp_*` entry points (`44` `sp_create_*` constructors), strict `-std=c11` and `-std=c++17` `-Wall -Wextra -Wpedantic -Werror` clean.
+- **Internal Engine Surface:** `47` MIL 1.3 physics compilers across `engine/physics_mil_{classic,geometry,continuum,wet_audio,moonshots}.mm`, `41` internal `ane_*` runtime functions in `engine/ane_direct.h/.mm`, `17` hardware verification suites in `tests/` + `Makefile`, `build/libstarphysics.a` (`~1.5 MB`, built with `-Os -flto=thin`).
+- **Docs Sync Status:** `API_MAP.md` (`96/96` public exports) and `CODE_MAP.md` (`47/47` MIL compilers) are mechanically synchronized (`0` missing symbols).
+- **Verified Hardware Passes at `e74bd98`:** `make lib verify-foliage verify-sdk verify-zero-cpu verify-code-tester verify-real-world-cores` all passed (`0` failed checks, `0` steady-state CPU state locks, `foliage=120 us`, `wave256=207 us`, `fog=303 us`).
+
+### 2. Core Non-Negotiable Architecture Rules
+- **100% NPU-Only Physics:** Zero Core ML, zero Metal compute shaders for physics, zero CPU physics or CPU fallback. GPU is for display rendering only.
+- **Zero Steady-State CPU State Locks:** `sp_get_cpu_state_lock_count() == 0` in steady-state render loops. Drive runtime updates via zero-lock command/dynamic rings, `MTLSharedEvent` hardware fences, and zero-copy `IOSurface` / `MTLTexture` / `MTLBuffer` views.
+- **Fail Loudly & Honest Precision:** Never silently fall back, never hide errors, and never claim bit-exact FP16-vs-FP64 parity. Target bit-exact NPU-vs-NPU determinism (`0` diff across repeated runs) and verified precision tolerances (using floating-origin local frames and Double-FP16 where world scale demands it).
+- **Zero Personal Info:** Never commit usernames, absolute home-directory paths, hostnames, emails, or personal hardware model labels into code, docs, or commit messages.
+
+### 3. Real-World Game Engine Gap Audit (8 Structural Gaps Found in Production Integration)
+Auditing a full multi-mode 3D game engine (ground combat arenas, space flight and large fleet battles, open-world garden environments, rigged character casts, and spatial audio) exposed **8 concrete architectural gaps** in Star Physics today:
+
+1. **Scene-Specific Hardcoding vs. Runtime Data-Driven Geometry:**
+   - `physics_compile_foliage_drift_3d` (`engine/physics_mil_geometry.mm`) hardcodes an analytic garden hill formula, one centered cosine bridge arch, one pond ellipse, and compile-time static spawn points (`foliage3d.bin`).
+   - `compile_vehicles_3d_impl` hardcodes one demo ramp and fixed chassis geometry; `neural_sdf_world_3d` hardcodes one canyon MLP; `particles_massive_3d` caps static obstacles at `<= 16` baked at compile time; `ragdoll_swarm_3d` hardcodes an 8-joint stick figure; `softbody_3d` is fixed `32×8×8`.
+   - **Missing:** Runtime `IOSurface` inputs for 2D heightfields, 3D SDF grids, and dynamic collider lists so levels load/update without ANE recompilation.
+2. **16-Float `SPCommandPacket` Ceiling & Cross-Module Slot Collisions:**
+   - Only `9` of `47` compilers accept `b_cmd`; `38` have zero lock-free runtime control.
+   - Those `9` overload the same 16 float slots for incompatible semantics (`throttle`/`steer` control vehicle #0, fog wind, and Oobleck jamming simultaneously; `blast_x/y/z` mean explosion center, actor pos, footprint, or splash UV), breaking `sp_bus_set_command()` broadcast.
+   - All command-driven kernels are limited to `1–2` active actors/blasts/wakes.
+   - **Missing:** A ring-buffered bulk dynamic input `IOSurface` (`SPDynamicBatch`) carrying `64–256+` live colliders, emitters, gravity wells, wind zones, impulses, or skeletal bone roots per frame with `0` state locks.
+3. **Missing Gameplay Event & Hit Readback Streams:**
+   - No solver emits structured contact/hit events `(bodyA, bodyB, hitT, hitPoint, normal, impulse, materialId)`.
+   - `raycast_trimesh_3d` only hits static baked tris (clamped `< 99.5 m`, no triangle/entity ID); `raycast_batch_3d` cannot link to live moving rigid bodies/OBBs/capsules; `ccd_bullets_3d` reflects velocity by `-restitution` on all 3 axes instead of across the hit normal.
+   - `b_aux` (`engine/ane_direct.mm`) is single-buffered, preventing concurrent pipelining of producer step `t+1` against consumer/GPU reading step `t`.
+4. **47 Isolated Silos Instead of One Composable World:**
+   - Incompatible state layouts prevent mixed-shape collisions (OBB vs sphere vs capsule vs trimesh vs vehicle).
+   - `bitonic_broadphase_3d` (`engine/physics_mil_continuum.mm`) is capped at `256` spheres and hashes 2D `(x, z)` only (ignoring `y`).
+   - `SPTiledWorld` (`engine/star_physics.mm`) runs cross-tile migration via per-frame CPU `IOSurfaceLock` (`ane_lock_state_fp16`), violating zero-lock async chaining, and has no cross-tile boundary halos.
+   - Only `1` kernel pair (`foliage_drift_3d` → `pond_wave_2d`) implements `sp_link_kernels`.
+5. **Zero Character / Skeletal Attachment Physics:**
+   - `cloth_mesh`, `wet_cloth_3d`, `hair_strands`, and `wet_hair_3d` only support static zero-velocity pins (`v *= pin`), lack live body-capsule collision avoidance, hard-clamp coordinates to `±3.5–4.0 m`, and lack rest-length preservation on Laplacian cloth/hair.
+   - `joint_constraints_3d` and `ragdoll_swarm_3d` are pure distance springs without angular limits (hinge/ball/cone-twist), joint motors, or animated-skeleton blending.
+6. **No Lock-Free Dynamic Entity Lifecycle:**
+   - Spawning/despawning bullets, debris, particles, or enemies and applying targeted impulses currently require CPU `IOSurfaceLock` (`sp_write_state_f32` / `sp_lock_state_fp16`). `SPParticleStream` only supports synchronous stepping.
+7. **Precision, `dt_scale`, `SPWorldBus` & Shader Ergonomics:**
+   - `46` of `47` kernels use raw FP16 world coordinates (ULP `0.0625 m` at `64 m`, `0.5–1.0 m` at `512–2048 m`, overflow at `65,504 m`) with no floating-origin shift command.
+   - `46` of `47` kernels hard-bake `dt` and ignore `b_cmd[1]` (`dt_scale`), preventing slow-motion, variable timestep, and ANE-side pause.
+   - `SPWorldBus` is locked to a 32-bit `SPModuleKind` enum (`15` of `47` compilers excluded), cannot register custom `SPKernel *` handles or `sp_link_kernels` dependency DAGs, and hardcodes sizes for `23` of `32` modules.
+   - `include/star_physics.h` lacks public `sp_aux_output_elem_count()` / `sp_ext_input_elem_count()` and has no shared C/MSL shader channel-layout header (`include/star_physics_interop.h`).
+8. **Star Physics ↔ Star Physics FX Boundary Friction:**
+   - `Star Physics FX` lacks `spfx_bind_input_surface()` / `spfx_bind_output_surface()` (cannot zero-copy link `pond_wave_2d` directly into `caustics_2d` without a GPU copy pass), lacks runtime `b_cmd` on `7` of `8` plugins, duplicates ANE `dlopen`/mutex/probe state, and does not throttle lanes to `numANEs`.
+
+### 4. Repository & Starmap Quest Freshness Checklist (`Phase 0` Pending)
+The following repository items are known stale as of `e74bd98` and should be refreshed cleanly:
+- **Starmap Quest (`docs/index.html`):** Hardcoded UI/splash/header labels still show pre-M6 counts (`13 types · 87 C11 APIs · 44 MIL Compilers · 16 Suites` instead of `16 / 96 / 47 / 17`); `CATALOG.items` is missing `19` entries (`SPPlaneLayout`, `SPFoliageSpec`, `SPFoliageConfig`, 6 M7 `sp_*` APIs, 2 M7 compilers, 6 internal `ane_*` APIs, and `verify-foliage`); `127/250` existing items have drifted line numbers/snippets (`90` in `star_physics.h`, `36` in `ane_direct.mm`, `1` in `physics_mil_continuum.mm`); `SPTiledWorld`, `SPHardwareInfo`, and `SPRuntimeStatus` have mis-scraped descriptions. Replace manual patching with a deterministic generator script reading live headers + `API_MAP.md` + `CODE_MAP.md`.
+- **`README.md`:** Contains 4 conflicting solver/API count sets (`42`, `44`, `45` vs actual `47`), omits M7 solvers/linking and `make verify-foliage`, omits 4 of 8 `Star Physics FX` plugins (`ssgi_2d`, `volumetric_shafts_2d`, `pcss_moments_2d`, `caustics_2d`), and describes 2D `(x, z)` Bitonic Broadphase as "3D Morton".
+- **`app/ANEPhysicsApp.mm`:** Still has only the original `17` `SimMode` tabs (no M6/M7 foliage + pond ripple + volumetric fog showcase mode) and includes internal `engine/` headers instead of `include/star_physics.h`.
+
+### 5. Star Physics 2.0 Prioritized Upgrade Roadmap
+- **Phase 0 — Repo & Starmap Quest Refresh:** Regenerate `docs/index.html` mechanically from live code (`0` drift), synchronize `README.md`, keep `main` cleanly aligned with `origin/main`.
+- **Phase 1 — Star Physics 2.0 Core Runtime Foundations:**
+  1. Multi-input (`c_ext0..3`) + ping-ponged `b_aux` support in `ane_direct.h/.mm`; expose `sp_aux_output_elem_count()`, `sp_ext_input_elem_count()`, and `include/star_physics_interop.h`.
+  2. Ring-buffered zero-lock `SPDynamicBatch` `IOSurface` channel (`64–256+` dynamic colliders, emitters, gravity wells, wind zones, impulses, or bone roots per frame).
+  3. Universal `dt_scale` (slow-mo / variable `dt` / pause), floating-origin shift `(dx, dy, dz)`, and Double-FP16 (`hi + lo`) position helpers across wide-world solvers.
+  4. Composable `SPWorldGraph` N-lane DAG scheduler supporting arbitrary `SPKernel *` + `SPFXKernel *` registration and automatic `MTLSharedEvent` dependency ordering (coexisting cleanly with other app ANE workloads).
+- **Phase 2 — Generic Game-Ready NPU Solvers:**
+  1. **`sp_create_world_particles_3d`:** Data-driven runtime `IOSurface` heightmap + obstacle/water mask (replacing hardcoded garden terrain), zero-lock burst/emitter spawn ring, dynamic actor colliders, and multi-slot touchdown/impact `b_aux` (serves foliage, rain/snow/ash weather, combat sparks/shatter, and space dust/debris).
+  2. **`sp_create_skeletal_chains_3d` & `sp_create_anchored_cloth_3d`:** Live animated root-bone transforms + body-capsule collision avoidance via `SPDynamicBatch`, rest-length-preserving XPBD chains/cloth with angular limits and drag (serves character tails, ears, capes, coats, scarves, weapon cords, and multi-chain creatures/dragons).
+  3. **Multi-Actor Field Solvers:** Upgrade `pond_wave_2d`, `volumetric_fog_3d`, and new **3D Wind/Deflection**, **2D Elemental Fluid**, and **3D Rupture Light / Shockwave Pressure** fields to consume `SPDynamicBatch` (16–64 simultaneous wakes/emitters/blasts).
+  4. **Dynamic Swept CCD, 3D Rigid Debris & Boids (`Double-FP16` + Floating Origin):** Moving-sphere-vs-moving-segment CCD (`SphereEntry`), radial gravity-well attractors + event-horizon checks, 3D boid separation/avoidance, and compact structured hit-event `b_aux` output.
+  5. **3D Acoustic Diffraction Output (`acoustic_diffraction_25d`):** Runtime obstacle map + dynamic sound emitters outputting compact per-source occlusion/diffraction/reverb weights to game audio mixers.
