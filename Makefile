@@ -133,7 +133,13 @@ install: app
 	rm -rf /Applications/ANEPhysics.app
 	mv ANEPhysics.app /Applications/ANEPhysics.app
 
+sync-starmap:
+	python3 docs/sync_starmap.py
+
+check-maps:
+	python3 docs/sync_starmap.py --check
+
 clean:
 	rm -rf build tests/verify_ane_only tests/verify_full_suite tests/verify_gameplay_ane tests/verify_obb_3d tests/verify_trimesh_capsule tests/verify_massive_particles tests/verify_star_sdk_solvers tests/verify_battlefield_scale tests/verify_zero_cpu tests/verify_precision_broadphase tests/verify_real_world_cores tests/verify_wet_hair_audio tests/verify_moonshots tests/verify_code_tester tests/verify_foliage_pond_coupling tests/verify_c_sdk tests/bench_gpu_offload ANEPhysics.app
 
-.PHONY: all lib verify verify-sdk verify-zero-cpu verify-precision-broadphase verify-real-world-cores verify-wet-hair-audio verify-moonshots verify-code-tester verify-foliage verify-particles verify-flagship verify-battlefield bench-offload verify-full verify-gameplay verify-obb verify-trimesh app install clean
+.PHONY: all lib verify verify-sdk verify-zero-cpu verify-precision-broadphase verify-real-world-cores verify-wet-hair-audio verify-moonshots verify-code-tester verify-foliage verify-particles verify-flagship verify-battlefield bench-offload verify-full verify-gameplay verify-obb verify-trimesh app install sync-starmap check-maps clean

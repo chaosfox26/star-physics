@@ -21,5 +21,10 @@ tests/verify_real_world_cores
 tests/verify_wet_hair_audio
 tests/verify_moonshots
 tests/verify_code_tester
+tests/verify_foliage_pond_coupling
 tests/verify_c_sdk
 tests/bench_gpu_offload
+
+# Python bytecode from docs/sync_starmap.py
+__pycache__/
+*.pyc

@@ -2,11 +2,11 @@
 
 **Zero Core ML. Zero Metal compute shaders. Zero CPU physics fallback.**
 
-`Star Physics` compiles **42 distinct physics solvers** from raw **MIL 1.3** directly to Apple Silicon's Dual Neural Engine via `AppleNeuralEngine.framework` (`_ANEInMemoryModel`), packaged both as a drop-in pure-C11 static library (`include/star_physics.h` + `build/libstarphysics.a`) and a lazy-loaded Retina 3D Metal showcase app (`/Applications/ANEPhysics.app`). State is shared **zero-copy** via page-aligned `IOSurface` → `MTLBuffer` / `MTLTexture` (`newBufferWithBytesNoCopy:` + `sp_get_plane_layout()`) with **true zero-CPU-roundtrip hardware sync** (`MTLSharedEvent` / `IOSurfaceSharedEvent`).
+`Star Physics` compiles **47 distinct MIL 1.3 physics compilers** across **44 hardware-verified domains** (`16` public types, `96` C11 `sp_*` APIs, `44` `sp_create_*` constructors) directly to Apple Silicon's Dual Neural Engine via `AppleNeuralEngine.framework` (`_ANEInMemoryModel`), packaged both as a drop-in pure-C11 static library (`include/star_physics.h` + `build/libstarphysics.a`) and a lazy-loaded Retina 3D Metal showcase app (`/Applications/ANEPhysics.app`). State is shared **zero-copy** via page-aligned `IOSurface` → `MTLBuffer` / `MTLTexture` (`newBufferWithBytesNoCopy:` + `sp_get_plane_layout()`) with **true zero-CPU-roundtrip hardware sync** (`MTLSharedEvent` / `IOSurfaceSharedEvent`) and direct **NPU-to-NPU `b_aux` → `c_ext` kernel linking** (`sp_link_kernels()`).
 
 ## 🌌 Starmap Quest — Interactive API & Code GPS
 
-> *And so you don't get lost, we created **[Starmap Quest](docs/index.html)** — an interactive, turn-by-turn galactic code GPS covering all 14 public types, 90 C11 `sp_*` APIs, 45 MIL 1.3 compilers, 17 showcase modes, 28 Metal shaders, and 16 live silicon test suites.*
+> *And so you don't get lost, we created **[Starmap Quest](docs/index.html)** — an interactive, turn-by-turn galactic code GPS covering all 16 public types, 96 C11 `sp_*` APIs, 47 MIL 1.3 compilers, 17 showcase modes, 28 Metal shaders, and 17 live silicon test suites (kept mechanically in zero-drift sync via `make sync-starmap` / `make check-maps`).*
 
 - **Online (GitHub Pages):** Enable **Settings → Pages → Deploy from `main` / `/docs`** to run Starmap Quest directly in any browser with live repository code browsing, street-sign routing, optional GPS voice guidance, printable directions, and shareable `#route=<symbol>` *"Let Me Starmap That For You"* guided tours.
 - **Offline (Zero Dependencies):** Open [`docs/index.html`](docs/index.html) directly in your browser (click **Attach Local Repo** to inspect every full source file offline with zero server and zero internet).
@@ -15,15 +15,15 @@
 <summary><strong>🗺️ Quick-Jump Code GPS (Expand directly on GitHub — zero download)</strong></summary>
 
 - **🛣️ Interstate C11 (Public SDK Ave):** [`include/star_physics.h`](include/star_physics.h) · Full caller contract in [`API_MAP.md`](API_MAP.md)
-- **↗️ Exit 1 — World Bus & Facade Pkwy:** [`engine/star_physics.mm`](engine/star_physics.mm) (`SPTiledWorld`, `SPParticleStream`, zero-alloc N-lane `SPWorldBus`)
-- **⚙️ Exit 2 — MIL 1.3 Solver District (45 Compilers):** [`physics_mil_common.h`](engine/physics_mil_common.h) · [`classic`](engine/physics_mil_classic.mm) · [`geometry`](engine/physics_mil_geometry.mm) · [`continuum`](engine/physics_mil_continuum.mm) · [`wet_audio`](engine/physics_mil_wet_audio.mm) · [`moonshots`](engine/physics_mil_moonshots.mm)
-- **⚡ Express Tunnel — Direct-ANE Silicon Bridge:** [`engine/ane_direct.h`](engine/ane_direct.h) · [`engine/ane_direct.mm`](engine/ane_direct.mm) (`ANEBackendOps` vtable, `h16+` floor, FW-to-FW fence probe)
+- **↗️ Exit 1 — World Bus & Facade Pkwy:** [`engine/star_physics.mm`](engine/star_physics.mm) (`SPTiledWorld`, `SPParticleStream`, zero-alloc N-lane `SPWorldBus`, `sp_link_kernels`)
+- **⚙️ Exit 2 — MIL 1.3 Solver District (47 Compilers):** [`physics_mil_common.h`](engine/physics_mil_common.h) · [`classic`](engine/physics_mil_classic.mm) · [`geometry`](engine/physics_mil_geometry.mm) · [`continuum`](engine/physics_mil_continuum.mm) · [`wet_audio`](engine/physics_mil_wet_audio.mm) · [`moonshots`](engine/physics_mil_moonshots.mm)
+- **⚡ Express Tunnel — Direct-ANE Silicon Bridge:** [`engine/ane_direct.h`](engine/ane_direct.h) · [`engine/ane_direct.mm`](engine/ane_direct.mm) (`ANEBackendOps` vtable, `h16+` floor, FW-to-FW fence probe, `c_ext`/`b_aux` linking)
 - **🎨 Scenic Overlook — Retina Metal Showcase (0 Compute Shaders):** [`app/ANEPhysicsApp.mm`](app/ANEPhysicsApp.mm) · [`app/ANEPhysicsShaders.h`](app/ANEPhysicsShaders.h)
-- **🏁 Silicon Proving Grounds (16 Verification Suites):** [`Makefile`](Makefile) · [`tests/verify_code_tester.mm`](tests/verify_code_tester.mm) · [`tests/verify_c_sdk.c`](tests/verify_c_sdk.c)
+- **🏁 Silicon Proving Grounds (17 Verification Suites):** [`Makefile`](Makefile) · [`tests/verify_code_tester.mm`](tests/verify_code_tester.mm) · [`tests/verify_foliage_pond_coupling.mm`](tests/verify_foliage_pond_coupling.mm) · [`tests/verify_c_sdk.c`](tests/verify_c_sdk.c)
 
 </details>
 
-## All 42 Direct-ANE Solvers (Hardware-Verified on Dual-ANE Apple Silicon)
+## All 44 Direct-ANE Physics Domains (47 MIL 1.3 Compilers — Hardware-Verified on Dual-ANE Apple Silicon)
 
 | # | Physics Domain | Scale & Capabilities | Measured ANE Speed |
 |---|---|---|---|
@@ -39,10 +39,10 @@
 | 10 | **Mass-Conserving 2.5D Sand, Mud & Oobleck Continuum** | **`128×128×12` × 4 fused antisymmetric edge-flux substeps** — `34°` wet/dry avalanching, conservative footprint craters + raised berms, non-Newtonian shear-thickening Oobleck (`3.9×` jamming), **`0.0006%` mass drift** over `1,000` FP16 steps | **`219–251 µs/dispatch`** |
 | 11 | **Unified `L_mat+` Material Constitutive Fracture** | **Glass, Concrete, Wood & Heated Steel in ONE zero-recompile kernel** — brittle glass shatter, `8×` concrete compression/tension asymmetry, thermal fire softening, and permanent plastic steel bending (`L_mat` mutation) | **`80.0 µs/step`** (`12,500` steps/s) |
 | 12 | **Auto-Sleeping 2.5D Peridynamic Shatter Shell** | **`64×64×10` × 6 fused 8-neighbor bond-severing wave substeps** — branching spiderweb glass fracture & concrete spalling with intact far-field margins | **`140.5 µs/dispatch`** |
-| 13 | **3D Volumetric D3Q15 Parting Fog + Thermal Buoyancy + Schlieren** | **`64×64×8` (`32,768` 3D voxels)** perturbation LBM — moving actors physically part 3D fog (`0.000` wake vs `0.900` ambient), real 3D thermal buoyancy across Z-slices, live zero-copy Sobel `|∇T|` Schlieren heat-haze tail | **`321.0 µs/step`** (`3,115` steps/s) |
+| 13 | **3D Volumetric D3Q15 Parting Fog + Thermal Buoyancy + Schlieren** | **`64×64×8` (`32,768` 3D voxels)** perturbation LBM — moving actors physically part 3D fog (`0.000` wake vs `0.900` ambient), real 3D thermal buoyancy across Z-slices, autonomous `z=0` floor emitter + ambient horizontal breeze (`throttle`/`steer`), live zero-copy Sobel `|∇T|` Schlieren heat-haze tail | **`321.0 µs/step`** (`3,115` steps/s) |
 | 14 | **3D Compressible Euler Shockwave + Wall Reflection + Schlieren** | **`64×64×8` (`32,768` voxels) × 4 nonlinear compressible substeps** — supersonic shock fronts, rigid wall reflection (`0.0000` leak behind walls), live zero-copy Sobel `|∇p|` Schlieren optical refraction tail | **`295.7 µs/dispatch`** · All 4 Milestone-3 Cores Dual-ANE = **`1.03 ms` (`970 FPS`, `0` CPU locks)** |
 | 15 | **Double-FP16 Scaled-Residual Hard XPBD Stacker** | **21-bit effective precision (`p_hi + p_lo × 2^-8` with exact `floor` carry)** — `10`-story `100:1` mass-ratio stack (`100 kg` on `9 × 1 kg`) holds to **`0.183 mm`** (`0.0000 m/s` jitter) over `2,000` steps where raw FP16 freezes | **`159.7 µs/step`** (`6,260` steps/s) |
-| 16 | **100%-NPU 36-Stage Morton Bitonic Broadphase + `O(N·32)` Narrowphase** | **256 3D bodies** sorted branchlessly in 3D Z-order Morton curve (`0/256` inversions) + windowed `±16` narrowphase collisions across `32 m` open world with **`0` CPU migrations & `0` CPU locks** | **`143.5 µs/step`** (`6,968` full sorts + collisions/s) · Dual-ANE w/ Double-FP16 = **`190.6 µs` (`5,246 FPS`)** |
+| 16 | **100%-NPU 36-Stage Morton Bitonic Broadphase + `O(N·32)` Narrowphase** | **256 3D bodies** sorted branchlessly in 2D `(x, z)` Z-order Morton curve (`0/256` inversions) + windowed `±16` narrowphase collisions across `32 m` open world with **`0` CPU migrations & `0` CPU locks** | **`143.5 µs/step`** (`6,968` full sorts + collisions/s) · Dual-ANE w/ Double-FP16 = **`190.6 µs` (`5,246 FPS`)** |
 | 17 | **Hard Iterative XPBD + Live Breakable Joints** | **6 fused XPBD iterations** + live runtime breakable `L_mat` `[1, N, 1, N]` in `IOSurface` (`0 µs` recompile) — intact multi-story steel skyscrapers that snap girders and collapse dynamically | **`98.2–178 µs/step`** (`8,400+` steps/s) · Dual-ANE w/ 1M Debris = **`1.38 ms` (`726 FPS`)** |
 | 18 | **Mach-2 Swept Anti-Tunneling CCD** | **64–256 high-velocity projectiles (`680 m/s`)** swept continuously via analytical slab TOI against thin `10 cm` walls (`0%` tunneling) | **`381–464 µs/batch`** |
 | 19 | **Zero-Recompile Dynamic Streamable TriMesh** | **Runtime-editable 3D triangle mesh** stored live in `IOSurface` (`ch8..16`) — breach walls, open craters, or stream level geometry in `<1 µs` with **zero ANE recompilation** | **`133.7–161 µs/step`** (`7,480` steps/s) |
@@ -69,10 +69,12 @@
 | 40 | **2D Shrapnel Rigid Bodies** | **256 2D colliding debris chunks** (`65,536` pairs/step) | **`108–131 µs/step`** |
 | 41 | **65k–262k Compact Particle Vortex** | **65k–262k particles** (`512×512×6`, 4 fused substeps, 100% ANE SRAM-resident) | **`240–501 µs`** (`2.09B` updates/s) |
 | 42 | **Command-Driven 2D Wave Optics + On-ANE Normals** | **`128×128×5` (`u_cur, u_prev, mask, dh_dx, dh_dz`)** — live `b_cmd` dual-impulse splashes/wakes + fused 9-point substeps + Sobel surface slopes (`0` CPU locks, zero-copy `MTLTexture` planes) | **Real-time (`0` CPU locks)** |
+| 43 | **Calm Absorbing 2D Pond Wave + 8-Slot NPU-to-NPU Ripple Coupling** | **`256×256×5` + `b_cmd[32]` + `c_ext[32]` (`sp_create_pond_wave_2d`)** — absorbing pond boundary, 8 direct NPU-to-NPU touchdown ripples from `c_ext` (`sp_link_kernels`), 2 wakes from `b_cmd`, and non-feedback capillary breeze shimmer | **Hardware-verified (`0` CPU locks)** |
+| 44 | **Zero-Bounce Aerodynamic 3D Foliage Drift + 8-Bank Water-Touch Extractor** | **`[1, 8, H, W]` + `b_cmd[32]` → `(a_out, b_aux[32])` (`sp_create_foliage_drift_3d`)** — canopy spawns, aerodynamic flutter/wind gusts, dry-leaf lift vs. wet-petal floating, under-bridge clearance, and 8-bank direct NPU-to-NPU ripple extraction | **Hardware-verified (`0` CPU locks)** |
 
 ## Companion Add-on: Star Physics FX
 
-To keep **Star Physics** strictly focused on pure physical simulation, optional Direct-ANE graphics, lighting, atmospheric rendering, and post-processing filters are packaged separately in the companion add-on library **Star Physics FX** (`include/star_physics_fx.h` + `libstarphysics_fx.a`). It shares the exact same Direct-ANE `IOSurface` → `MTLTexture` zero-copy and `MTLSharedEvent` hardware-fence architecture — providing ANE-offloaded periodic sky clouds & Beer-Lambert lighting, VSM/ESM shadow moment pre-filtering, depth-guided multi-scale SSAO, and multi-scale bloom + anamorphic streaks — so engines can link **Star Physics** alone for pure physics or link both libraries side-by-side without mixing rendering filters into the physics engine.
+To keep **Star Physics** strictly focused on pure physical simulation, optional Direct-ANE graphics, lighting, atmospheric rendering, and post-processing filters are packaged separately in the companion add-on library **Star Physics FX** (`include/star_physics_fx.h` + `libstarphysics_fx.a`). It shares the exact same Direct-ANE `IOSurface` → `MTLTexture` zero-copy and `MTLSharedEvent` hardware-fence architecture — providing all 8 ANE-offloaded rendering plugins (`sky_clouds_2d`, `shadow_moments_2d`, `pcss_moments_2d`, `caustics_2d`, `ssao_2d`, `ssgi_2d`, `volumetric_shafts_2d`, and `bloom_2d`) — so engines can link **Star Physics** alone for pure physics or link both libraries side-by-side without mixing rendering filters into the physics engine.
 
 ## C11 Public SDK (`include/star_physics.h` + `libstarphysics.a`)
 
@@ -124,14 +126,17 @@ make verify-real-world-cores     # Conserved sand/Oobleck, L_mat+ fracture, 2.5D
 make verify-wet-hair-audio       # Wet-body film, capillary wet cloth, 100%-NPU wet-clumping 3D hair & 2.5D acoustic diffraction
 make verify-moonshots            # T3 Neural Multigrid (15x), T4 QTT 128^3 (20KB), T5 Koopman/pHNN (10k frames), T6 Parareal & GI
 make verify-code-tester          # Code Tester regression suite (runtime, selectors, gen floor, N-lane bus, MIL & NULL guards)
+make verify-foliage              # Hardware-fenced NPU-to-NPU foliage->pond ripple coupling, gust lift & pause freeze (0 CPU locks)
 make bench-offload      # Zero-copy, MTLSharedEvent HW sync, GPU-offload & gameplay-latency benchmarks
+make sync-starmap       # Validate API_MAP.md & CODE_MAP.md parity and regenerate docs/index.html (Starmap Quest)
+make check-maps         # Fail non-zero if API_MAP.md, CODE_MAP.md, or docs/index.html drifted from live code
 make install            # Build compressed lazy-loaded ANEPhysics.app (17 live tabs) -> /Applications/
 ```
 
 ## Documentation
 
-- [docs/index.html](docs/index.html) — **Starmap Quest**: interactive celestial turn-by-turn API & Code GPS (works online via GitHub Pages and offline in any browser).
-- [API_MAP.md](API_MAP.md) — Caller-facing public C11 SDK manual (`include/star_physics.h` + `build/libstarphysics.a`): quick-start link flags, stability tiers (`Stable Core` vs. `Experimental / Lab`), all 13 public types/enums and 87 exported `sp_*` functions with ownership, error, and thread-safety contracts.
-- [CODE_MAP.md](CODE_MAP.md) — Internal contributor map indexing every repository file, `ANEBackendOps` runtime primitive, all 44 MIL 1.3 compilers (with verified tensor shapes and invariants), 17 showcase modes, 28 Metal display shaders, and all 16 verification targets.
-- [DEVELOPMENT.md](DEVELOPMENT.md) — Engineering notes, internal architecture, tensor layouts, MIL 1.3 solver math, invariant rationale, and all relocated source code comments.
+- [docs/index.html](docs/index.html) — **Starmap Quest**: interactive celestial turn-by-turn API & Code GPS (works online via GitHub Pages and offline in any browser; synced via `docs/sync_starmap.py` / `make sync-starmap`).
+- [API_MAP.md](API_MAP.md) — Caller-facing public C11 SDK manual (`include/star_physics.h` + `build/libstarphysics.a`): quick-start link flags, stability tiers (`Stable Core` vs. `Experimental / Lab`), all 16 public types/enums and 96 exported `sp_*` functions with ownership, error, and thread-safety contracts.
+- [CODE_MAP.md](CODE_MAP.md) — Internal contributor map indexing every repository file, `ANEBackendOps` runtime primitive, all 47 MIL 1.3 compilers (with verified tensor shapes and invariants), 17 showcase modes, 28 Metal display shaders, and all 17 verification targets.
+- [DEVELOPMENT.md](DEVELOPMENT.md) — Engineering notes, internal architecture, tensor layouts, MIL 1.3 solver math, invariant rationale, Star Physics 2.0 roadmap, and all relocated source code comments.
 - [CREDITS.md](CREDITS.md) — Dedicated file for authorship, contributor credits, and acknowledgments (kept strictly out of source code).

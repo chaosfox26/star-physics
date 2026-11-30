@@ -25,8 +25,9 @@ Internal contributor map indexing every file, internal `ANEBackendOps` runtime b
 | `engine/physics_mil_moonshots.mm` | MIL Compilers (6) | Neural/Chebyshev 4-level multigrid V-cycle, QTT compressed `128³` diffusion + Newton-Schulz, Koopman + Port-Hamiltonian coupler, Parareal batched fine & coarse integrators, multi-bounce radiative GI. |
 | `app/ANEPhysicsApp.mm` | Retina Metal Showcase | Interactive 17-mode macOS `NSView` + `CAMetalLayer` showcase app (`FullSuiteView`, `AppController`) with lazy ANE compilation and zero-copy `MTLBuffer` rendering. |
 | `app/ANEPhysicsShaders.h` | Metal Display Shaders | 28 vertex/fragment Metal rendering shaders (`0` compute kernels) reading ANE `IOSurface` FP16 buffers directly. |
-| `Makefile` | Build & Test Driver | Builds `build/libstarphysics.a`, `ANEPhysics.app`, and all 17 live ANE silicon verification/benchmark binaries (`-Os -flto=thin -Wl,-dead_strip`). |
+| `Makefile` | Build & Test Driver | Builds `build/libstarphysics.a`, `ANEPhysics.app`, all 17 live ANE silicon verification/benchmark binaries (`-Os -flto=thin -Wl,-dead_strip`), and runs `make sync-starmap` / `make check-maps`. |
 | `docs/index.html`, `docs/starmap-preview.jpg` | Interactive Code GPS | **Starmap Quest**: self-contained celestial turn-by-turn API & Code Map navigator with splash screen & social link-preview card (GitHub Pages online + full offline local-folder viewer, zero external dependencies). |
+| `docs/sync_starmap.py` | Map & Starmap Sync | Zero-dependency Python 3 validator & generator (`make sync-starmap` / `make check-maps`) enforcing 1:1 parity across headers, `Makefile`, `API_MAP.md`, `CODE_MAP.md`, and `docs/index.html`. |
 | `tests/` | Verification Suites | 17 hardware-verified test & benchmark programs covering C11 ABI, numerical stability, multi-lane scheduling, NPU-to-NPU foliage/pond coupling, fail-closed checks, and benchmarks. |
 
 ---
@@ -201,7 +202,7 @@ All private `AppleNeuralEngine.framework` interaction is localized inside `engin
 | Compiler | State Shape | Key Method & Safety Invariants |
 |---|---|---|
 | `physics_compile_double_fp16_stack_3d` | `[1, 14, 1, N]` | Scaled-residual Double-FP16 (`p_hi + p_lo * 2^-8`) XPBD stacker (power-of-2 adaptive `carryQ` in `{1..128}`, covering up to `±1024 m`). |
-| `physics_compile_bitonic_broadphase_3d` | `[1, 10, 1, N]` | 36-stage branchless 3D Morton Z-order bitonic sort + `±W` windowed narrowphase (`N` padded to pow2 `64..256`). |
+| `physics_compile_bitonic_broadphase_3d` | `[1, 10, 1, N]` | 36-stage branchless 2D `(x, z)` Morton Z-order bitonic sort + `±W` windowed narrowphase (`N` padded to pow2 `64..256`). |
 | `physics_compile_continuum_25d` | `[1, 12, S, S]` + `b_cmd[32]` | Antisymmetric edge-flux 2.5D sand, mud & Oobleck shear-jamming continuum; honors `dt` via `dtScale = clamp(dt * 120, 0.25, 4.0)` (exact `1.0x` at `1/120`). |
 | `physics_compile_material_fracture_3d` | `[1, 12+3*N, 1, N]` | Unified `L_mat+` constitutive kernel: brittle glass, asymmetric concrete compression/tension, thermal softening, plastic steel bending. |
 | `physics_compile_peridynamic_shell_25d` | `[1, 10, S, S]` | Auto-sleeping 8-neighbor bond-severing wave shell (`S <= 2048`, `substeps` clamped `1..8`). |
