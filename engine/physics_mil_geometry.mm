@@ -2047,7 +2047,7 @@ ANEKernel *physics_compile_foliage_drift_3d(
         auto addC = [&](const char *nm, float v) {
             [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> %s = const()[name = string(\"%s\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[%.6f]]]])];\n", nm, nm, v];
         };
-        addC("c_zero", 0.0f); addC("c_one", 1.0f); addC("c_half", 0.5f);
+        addC("c_zero", 0.0f); addC("c_one", 1.0f); addC("c_neg1", -1.0f); addC("c_half", 0.5f);
         addC("c_dt", cfg->dt);
         addC("c_drag", std::clamp(cfg->airDrag, 0.02f, 0.65f));
         addC("c_wdrift", std::clamp(cfg->waterDriftScale, 0.0f, 0.5f));
@@ -2119,41 +2119,42 @@ ANEKernel *physics_compile_foliage_drift_3d(
             return B.sel(S1, b, a, B.cmp("greater", S1, m, @"c_half"));
         };
         auto lerpF = [&](NSString *a, NSString *b, NSString *t) -> NSString * {
-            NSString *om = B.bin("sub", S1, @"c_one", t);
-            return B.bin("add", S1, B.bin("mul", S1, a, om), B.bin("mul", S1, b, t));
+            NSString *om = B.one_minus(S1, t, @"c_neg1", @"c_one");
+            return B.bin("add", S1, B.bin("mul", S1, om, a), B.bin("mul", S1, b, t));
         };
 
-        NSString *dtScale = B.clip("[1, 1, 1, 1]", @"c_dts_raw", "z_lo", "dt_hi");
-        NSString *dtEff = B.bin("mul", "[1, 1, 1, 1]", dtScale, @"c_dt");
-        NSString *alpha = B.clip("[1, 1, 1, 1]", B.bin("mul", "[1, 1, 1, 1]", @"c_drag", dtScale), "z_lo", "a_hi");
-        NSString *gAmp = B.clip("[1, 1, 1, 1]", @"c_gamp_raw", "z_lo", "g_hi");
-        NSString *cTime = B.clip("[1, 1, 1, 1]", @"c_time_raw", "tm_lo", "tm_hi");
-        NSString *wxCmd = B.clip("[1, 1, 1, 1]", @"c_wx_raw", "vx_lo", "vx_hi");
-        NSString *wyCmd = B.clip("[1, 1, 1, 1]", @"c_wy_raw", "vy_lo", "vy_hi");
-        NSString *wzCmd = B.clip("[1, 1, 1, 1]", @"c_wz_raw", "vx_lo", "vx_hi");
-        NSString *isRunning = B.sel("[1, 1, 1, 1]", @"c_one", @"c_zero", B.cmp("greater", "[1, 1, 1, 1]", dtScale, @"c_001"));
-        NSString *watRelax = B.bin("mul", "[1, 1, 1, 1]", @"c_wrelax", isRunning);
+        NSString *zeroS1 = B.bin("mul", S1, @"w_sx", @"c_zero");
+        NSString *dtScale = B.clip_cmd(S1, zeroS1, @"c_dts_raw", "z_lo", "dt_hi");
+        NSString *dtEff = B.bin("mul", S1, dtScale, @"c_dt");
+        NSString *alpha = B.clip(S1, B.bin("mul", S1, dtScale, @"c_drag"), "z_lo", "a_hi");
+        NSString *gAmp = B.clip_cmd(S1, zeroS1, @"c_gamp_raw", "z_lo", "g_hi");
+        NSString *cTime = B.clip_cmd(S1, zeroS1, @"c_time_raw", "tm_lo", "tm_hi");
+        NSString *wxCmd = B.clip_cmd(S1, zeroS1, @"c_wx_raw", "vx_lo", "vx_hi");
+        NSString *wyCmd = B.clip_cmd(S1, zeroS1, @"c_wy_raw", "vy_lo", "vy_hi");
+        NSString *wzCmd = B.clip_cmd(S1, zeroS1, @"c_wz_raw", "vx_lo", "vx_hi");
+        NSString *isRunning = maskF(B.cmp("greater", S1, dtScale, @"c_001"));
+        NSString *watRelax = B.clip(S1, B.bin("mul", S1, B.bin("mul", S1, dtScale, @"c_wrelax"), isRunning), "z_lo", "a_hi");
 
         NSString *gPh = B.bin("add", S1, B.bin("add", S1, B.bin("mul", S1, @"px0", @"c_gx"), B.bin("mul", S1, @"pz0", @"c_gz")),
-                              B.bin("add", S1, B.bin("mul", "[1, 1, 1, 1]", cTime, @"c_gt"), B.bin("mul", S1, @"w_phase", @"c_gp")));
-        NSString *gWave = B.bin("add", S1, @"c_gmid", B.bin("mul", S1, B.un("sin", S1, gPh), @"c_gamp"));
+                              B.bin("add", S1, B.bin("mul", S1, cTime, @"c_gt"), B.bin("mul", S1, @"w_phase", @"c_gp")));
+        NSString *gWave = B.bin("add", S1, B.bin("mul", S1, B.un("sin", S1, gPh), @"c_gamp"), @"c_gmid");
         NSString *gLocal = B.bin("mul", S1, B.bin("mul", S1, gWave, @"w_wdrag"), gAmp);
 
         NSString *swAng = B.bin("add", S1, B.bin("add", S1, B.bin("mul", S1, @"w_ffrq", cTime), @"w_phase"),
                                 B.bin("add", S1, B.bin("mul", S1, @"px0", @"c_sx"), B.bin("mul", S1, @"pz0", @"c_sz")));
-        NSString *swBoost = B.bin("add", "[1, 1, 1, 1]", @"c_one", B.bin("mul", "[1, 1, 1, 1]", gAmp, @"c_055b"));
+        NSString *swBoost = B.bin("add", S1, B.bin("mul", S1, gAmp, @"c_055b"), @"c_one");
         NSString *fAmpEff = B.bin("mul", S1, @"w_famp", swBoost);
         NSString *wdGW = B.bin("mul", S1, gWave, @"w_wdrag");
 
         NSString *twx = B.clip(S1, B.bin("add", S1, B.bin("mul", S1, wdGW, wxCmd), B.bin("mul", S1, fAmpEff, B.un("sin", S1, swAng))), "vx_lo", "vx_hi");
         NSString *twz = B.clip(S1, B.bin("add", S1, B.bin("mul", S1, wdGW, wzCmd), B.bin("mul", S1, fAmpEff, B.un("cos", S1, B.bin("add", S1, B.bin("mul", S1, swAng, @"c_s87"), @"c_s70")))), "vx_lo", "vx_hi");
-        NSString *vyFlut = B.bin("mul", S1, B.bin("mul", S1, @"w_famp", B.bin("add", "[1, 1, 1, 1]", @"c_009", B.bin("mul", "[1, 1, 1, 1]", gAmp, @"c_015"))), B.un("sin", S1, B.bin("mul", S1, swAng, @"c_s131")));
+        NSString *vyFlut = B.bin("mul", S1, B.bin("mul", S1, @"w_famp", B.bin("add", S1, B.bin("mul", S1, gAmp, @"c_015"), @"c_009")), B.un("sin", S1, B.bin("mul", S1, swAng, @"c_s131")));
         NSString *vyGustLift = B.bin("mul", S1, B.un("relu", S1, B.bin("sub", S1, gLocal, @"c_075")), @"c_030");
         NSString *twy = B.clip(S1, B.bin("add", S1, B.bin("add", S1, B.bin("sub", S1, vyFlut, @"w_vfall"), B.bin("mul", S1, wdGW, wyCmd)), vyGustLift), "vy_lo", "vy_hi");
 
         NSString *fSet0 = maskF(B.cmp("greater", S1, @"set0", @"c_002"));
         NSString *fWat0 = B.bin("mul", S1, fSet0, maskF(B.cmp("greater", S1, @"sflg0", @"c_075")));
-        NSString *fLand0 = B.bin("mul", S1, fSet0, B.bin("sub", S1, @"c_one", fWat0));
+        NSString *fLand0 = B.bin("mul", S1, fSet0, B.one_minus(S1, fWat0, @"c_neg1", @"c_one"));
 
         NSString *fCanLift = B.bin("mul", S1, B.bin("mul", S1, fLand0, maskF(B.cmp("less", S1, @"set0", @"c_082"))),
                                    B.bin("mul", S1, maskF(B.cmp("greater", S1, gLocal, @"w_lift")), isRunning));
@@ -2165,10 +2166,10 @@ ANEKernel *physics_compile_foliage_drift_3d(
         NSString *rx0 = B.clip(S1, B.bin("mul", S1, B.bin("sub", S1, @"px0", @"c_pcx"), @"c_iprx"), "r_lo", "r_hi");
         NSString *rz0 = B.clip(S1, B.bin("mul", S1, B.bin("sub", S1, @"pz0", @"c_pcz"), @"c_iprz"), "r_lo", "r_hi");
         NSString *r0 = B.un("sqrt", S1, B.bin("add", S1, B.bin("add", S1, B.bin("mul", S1, rx0, rx0), B.bin("mul", S1, rz0, rz0)), @"c_eps"));
-        NSString *shoreKeep = B.clip(S1, B.bin("mul", S1, B.un("relu", S1, B.bin("sub", S1, @"c_095", r0)), @"c_15"), "z_lo", "o_hi");
-        NSString *wAng = B.bin("add", S1, B.bin("mul", "[1, 1, 1, 1]", cTime, @"c_wfreq"), @"w_phase");
-        NSString *wSrfX = B.bin("mul", S1, B.bin("add", S1, B.bin("mul", "[1, 1, 1, 1]", wxCmd, @"c_wdrift"), B.bin("mul", S1, B.un("sin", S1, wAng), @"c_028")), shoreKeep);
-        NSString *wSrfZ = B.bin("mul", S1, B.bin("add", S1, B.bin("mul", "[1, 1, 1, 1]", wzCmd, @"c_wdrift"), B.bin("mul", S1, B.un("cos", S1, wAng), @"c_034")), shoreKeep);
+        NSString *shoreKeep = B.clip(S1, B.bin("mul", S1, B.un("relu", S1, B.bin("add", S1, B.negate(S1, r0, @"c_neg1"), @"c_095")), @"c_15"), "z_lo", "o_hi");
+        NSString *wAng = B.bin("add", S1, B.bin("mul", S1, cTime, @"c_wfreq"), @"w_phase");
+        NSString *wSrfX = B.bin("mul", S1, B.bin("add", S1, B.bin("mul", S1, wxCmd, @"c_wdrift"), B.bin("mul", S1, B.un("sin", S1, wAng), @"c_028")), shoreKeep);
+        NSString *wSrfZ = B.bin("mul", S1, B.bin("add", S1, B.bin("mul", S1, wzCmd, @"c_wdrift"), B.bin("mul", S1, B.un("cos", S1, wAng), @"c_034")), shoreKeep);
         NSString *vxWat = B.bin("add", S1, @"vx0", B.bin("mul", S1, B.bin("sub", S1, wSrfX, @"vx0"), watRelax));
         NSString *vzWat = B.bin("add", S1, @"vz0", B.bin("mul", S1, B.bin("sub", S1, wSrfZ, @"vz0"), watRelax));
 
@@ -2186,8 +2187,9 @@ ANEKernel *physics_compile_foliage_drift_3d(
         NSString *pyStep = B.bin("add", S1, @"py0", B.bin("mul", S1, vy1, dtEff));
         NSString *py1 = selF(pyStep, B.bin("add", S1, @"py0", @"c_lift_dy"), fCanLift);
         NSString *pz1 = B.bin("add", S1, @"pz0", B.bin("mul", S1, vz1, dtEff));
-        NSString *set1 = B.bin("mul", S1, @"set0", B.bin("sub", S1, @"c_one", fCanLift));
-        NSString *fSet1 = B.bin("mul", S1, fSet0, B.bin("sub", S1, @"c_one", fCanLift));
+        NSString *notLift = B.one_minus(S1, fCanLift, @"c_neg1", @"c_one");
+        NSString *set1 = B.bin("mul", S1, @"set0", notLift);
+        NSString *fSet1 = B.bin("mul", S1, fSet0, notLift);
 
         NSString *rx1 = B.clip(S1, B.bin("mul", S1, B.bin("sub", S1, px1, @"c_pcx"), @"c_iprx"), "r_lo", "r_hi");
         NSString *rz1 = B.clip(S1, B.bin("mul", S1, B.bin("sub", S1, pz1, @"c_pcz"), @"c_iprz"), "r_lo", "r_hi");
@@ -2197,21 +2199,21 @@ ANEKernel *physics_compile_foliage_drift_3d(
         NSString *h1 = B.bin("mul", S1, B.un("sin", S1, B.bin("add", S1, B.bin("mul", S1, px1, @"c_hx1"), B.bin("mul", S1, pz1, @"c_hz1"))), @"c_ha1");
         NSString *h2 = B.bin("mul", S1, B.un("cos", S1, B.bin("add", S1, B.bin("mul", S1, pz1, @"c_hz2"), B.bin("mul", S1, px1, @"c_hx2"))), @"c_ha2");
         NSString *hills = B.bin("add", S1, h1, h2);
-        NSString *rise = B.bin("mul", S1, B.un("relu", S1, B.bin("sub", S1, B.bin("sub", S1, @"c_zero", pz1), @"c_8")), @"c_025");
-        NSString *gndRaw = B.bin("add", S1, lerpF(@"c_n11", B.bin("add", S1, @"c_bank_y", hills), bank), rise);
+        NSString *rise = B.bin("mul", S1, B.un("relu", S1, B.bin("sub", S1, B.negate(S1, pz1, @"c_neg1"), @"c_8")), @"c_025");
+        NSString *gndRaw = B.bin("add", S1, lerpF(@"c_n11", B.bin("add", S1, hills, @"c_bank_y"), bank), rise);
         NSString *gndY = B.bin("maximum", S1, gndRaw, @"c_wy");
 
         NSString *brArg = B.bin("mul", S1, B.clip(S1, B.bin("mul", S1, px1, @"c_br_ihx"), "m1_lo", "o_hi"), @"c_pi2");
-        NSString *brY = B.bin("add", S1, @"c_br_by", B.bin("mul", S1, @"c_br_ay", B.un("cos", S1, brArg)));
-        NSString *notWat0 = B.bin("sub", S1, @"c_one", fWat0);
+        NSString *brY = B.bin("add", S1, B.bin("mul", S1, B.un("cos", S1, brArg), @"c_br_ay"), @"c_br_by");
+        NSString *notWat0 = B.one_minus(S1, fWat0, @"c_neg1", @"c_one");
         NSString *aboveBr = maskF(B.cmp("greater_equal", S1, @"py0", B.bin("sub", S1, brY, @"c_br_clear")));
-        NSString *fOnBr = B.bin("mul", S1, B.bin("mul", S1, @"c_has_br", B.bin("mul", S1, notWat0, aboveBr)),
+        NSString *fOnBr = B.bin("mul", S1, B.bin("mul", S1, B.bin("mul", S1, notWat0, aboveBr), @"c_has_br"),
                                 B.bin("mul", S1, maskF(B.cmp("less", S1, B.un("abs", S1, px1), @"c_br_hx")),
                                       maskF(B.cmp("less", S1, B.un("abs", S1, pz1), @"c_br_hz"))));
         NSString *surfY = selF(gndY, brY, fOnBr);
-        NSString *fOverWater = B.bin("mul", S1, fInPond, B.bin("sub", S1, @"c_one", fOnBr));
+        NSString *fOverWater = B.bin("mul", S1, fInPond, B.one_minus(S1, fOnBr, @"c_neg1", @"c_one"));
 
-        NSString *fAirNow = B.bin("sub", S1, @"c_one", fSet1);
+        NSString *fAirNow = B.one_minus(S1, fSet1, @"c_neg1", @"c_one");
         NSString *fHitY = maskF(B.cmp("less", S1, py1, B.bin("add", S1, surfY, @"c_018")));
         NSString *fJustLanded = B.bin("mul", S1, B.bin("mul", S1, fAirNow, fHitY), isRunning);
         NSString *fSetNow = B.clip(S1, B.bin("add", S1, fSet1, fJustLanded), "z_lo", "o_hi");
@@ -2233,21 +2235,22 @@ ANEKernel *physics_compile_foliage_drift_3d(
         NSString *fOobY = maskF(B.cmp("greater", S1, py2, @"c_ceil_y"));
         NSString *fExp = maskF(B.cmp("greater", S1, set2, @"c_0995"));
         NSString *fRespawn = B.clip(S1, B.bin("add", S1, B.bin("add", S1, fExp, fOobX), B.bin("add", S1, fOobZ, fOobY)), "z_lo", "o_hi");
+        NSString *notRespawn = B.one_minus(S1, fRespawn, @"c_neg1", @"c_one");
 
         NSString *pxOut = selF(px1, @"w_sx", fRespawn);
         NSString *pyOut = selF(py2, @"w_sy", fRespawn);
         NSString *pzOut = selF(pz1, @"w_sz", fRespawn);
-        NSString *vxOut = selF(vx2, B.bin("mul", "[1, 1, 1, 1]", wxCmd, @"c_030"), fRespawn);
-        NSString *vyOut = selF(vy2, B.bin("sub", S1, @"c_zero", B.bin("mul", S1, @"w_vfall", @"c_080")), fRespawn);
-        NSString *vzOut = selF(vz2, B.bin("mul", "[1, 1, 1, 1]", wzCmd, @"c_030"), fRespawn);
-        NSString *setOut = B.bin("mul", S1, set2, B.bin("sub", S1, @"c_one", fRespawn));
-        NSString *sflgOut = B.bin("mul", S1, sflg2, B.bin("sub", S1, @"c_one", fRespawn));
+        NSString *vxOut = selF(vx2, B.bin("mul", S1, wxCmd, @"c_030"), fRespawn);
+        NSString *vyOut = selF(vy2, B.negate(S1, B.bin("mul", S1, @"w_vfall", @"c_080"), @"c_neg1"), fRespawn);
+        NSString *vzOut = selF(vz2, B.bin("mul", S1, wzCmd, @"c_030"), fRespawn);
+        NSString *setOut = B.bin("mul", S1, set2, notRespawn);
+        NSString *sflgOut = B.bin("mul", S1, sflg2, notRespawn);
 
         [mil appendFormat:@"        tensor<fp16, [1, 8, %d, %d]> a_out = concat(axis = ax1, interleave = fls, values = (%@, %@, %@, %@, %@, %@, %@, %@))[name = string(\"a_out\")];\n",
          H, W, pxOut, pyOut, pzOut, vxOut, vyOut, vzOut, setOut, sflgOut];
 
         NSString *fTouch = B.bin("mul", S1, B.bin("mul", S1, fJustLanded, fOverWater),
-                                 B.bin("mul", S1, B.bin("sub", S1, @"c_one", fRespawn), isRunning));
+                                 B.bin("mul", S1, notRespawn, isRunning));
         NSString *ux = B.clip(S1, B.bin("mul", S1, B.bin("sub", S1, px1, @"c_pcx"), @"c_iwav"), "u_lo", "u_hi");
         NSString *uz = B.clip(S1, B.bin("mul", S1, B.bin("sub", S1, pz1, @"c_pcz"), @"c_iwav"), "u_lo", "u_hi");
         NSString *hitB = B.rsh(SB, fTouch, "shBank");
@@ -2255,7 +2258,7 @@ ANEKernel *physics_compile_foliage_drift_3d(
         NSString *uzB = B.rsh(SB, B.bin("mul", S1, uz, fTouch), "shBank");
 
         NSString *wSum = B.rsum("[1, 8, 1, 1]", hitB, "redAx");
-        NSString *invW = B.bin("real_div", "[1, 8, 1, 1]", @"c_one", B.bin("add", "[1, 8, 1, 1]", wSum, @"c_eps"));
+        NSString *invW = B.scalar_div("[1, 8, 1, 1]", @"c_one", B.bin("add", "[1, 8, 1, 1]", wSum, @"c_eps"), @"c_zero");
         NSString *rxB = B.bin("mul", "[1, 8, 1, 1]", B.rsum("[1, 8, 1, 1]", uxB, "redAx"), invW);
         NSString *rzB = B.bin("mul", "[1, 8, 1, 1]", B.rsum("[1, 8, 1, 1]", uzB, "redAx"), invW);
         NSString *ampB = B.clip("[1, 8, 1, 1]", wSum, "z_lo", "o_hi");

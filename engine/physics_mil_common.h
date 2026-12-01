@@ -16,6 +16,7 @@ static const char *const MIL_HEADER =
 
 static inline uint8_t *pack_multi_fp16_chunks(const std::vector<std::vector<float>> &chunks, std::vector<uint64_t> &outOffsets, size_t *outBytes) {
     outOffsets.clear();
+    outOffsets.reserve(chunks.size());
     size_t cur = 64;
     for (const auto &v : chunks) {
         if (v.size() > (SIZE_MAX - 256) / sizeof(uint16_t)) {
@@ -53,7 +54,11 @@ static inline uint8_t *pack_multi_fp16_chunks(const std::vector<std::vector<floa
         memcpy(buf + off + 16, &uDataOff, sizeof(uDataOff));
         uint8_t *dst = buf + off + 64;
         for (size_t i = 0; i < chunks[c].size(); i++) {
-            __fp16 h = (__fp16)chunks[c][i];
+            float v = chunks[c][i];
+            if (!isfinite(v)) v = 0.0f;
+            else if (v > 65504.0f) v = 65504.0f;
+            else if (v < -65504.0f) v = -65504.0f;
+            __fp16 h = (__fp16)v;
             memcpy(dst + i * 2, &h, 2);
         }
     }
@@ -162,5 +167,23 @@ struct MilSSA {
         NSString *v = fresh("sl");
         [s appendFormat:@"        tensor<fp16, %s> %@ = select(a = %@, b = %@, cond = %@)[name = string(\"%@\")];\n", shp, v, tVal, fVal, cond, v];
         return v;
+    }
+    // ANE ios18 stability helpers: broadcast scalar command slots onto spatial shape shp before
+    // clip (avoids dropped [1,1,1,1] clips), and keep tensor LHS on sub/real_div (avoids swap quirk).
+    NSString *clip_cmd(const char *shp, NSString *zeroShp, NSString *cmdS0, const char *lo, const char *hi) {
+        return clip(shp, bin("add", shp, zeroShp, cmdS0), lo, hi);
+    }
+    NSString *negate(const char *shp, NSString *x, NSString *negOne) {
+        return bin("mul", shp, x, negOne);
+    }
+    NSString *one_minus(const char *shp, NSString *x, NSString *negOne, NSString *one) {
+        return bin("add", shp, bin("mul", shp, x, negOne), one);
+    }
+    NSString *scalar_div(const char *shp, NSString *scalarNum, NSString *denom, NSString *zero) {
+        NSString *numFull = bin("add", shp, bin("mul", shp, denom, zero), scalarNum);
+        return bin("real_div", shp, numFull, denom);
+    }
+    NSString *dt_damp(const char *shp, NSString *dtShp, NSString *dampRate, NSString *negOne, NSString *one, const char *lo, const char *hi) {
+        return clip(shp, one_minus(shp, bin("mul", shp, dtShp, dampRate), negOne, one), lo, hi);
     }
 };

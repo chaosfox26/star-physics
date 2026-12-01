@@ -1011,7 +1011,7 @@ ANEKernel *physics_compile_volumetric_fog_3d(int gridXY, int gridZ, float tau, f
         addC("c_w0", 2.0f / 9.0f); addC("c_w1", 1.0f / 9.0f); addC("c_w2", 1.0f / 72.0f);
         addC("c_3", 3.0f); addC("c_45", 4.5f); addC("c_15", 1.5f);
         addC("c_buoy", buoyancy); addC("c_fdec", fogDecay); addC("c_tdec", 0.985f);
-        addC("c_adv", 0.35f); addC("c_one", 1.0f); addC("c_zero", 0.0f);
+        addC("c_adv", 0.35f); addC("c_one", 1.0f); addC("c_zero", 0.0f); addC("c_neg1", -1.0f); addC("c_eps", 0.0005f);
         addC("c_invZ", 1.0f / (float)Z);
         addC("c_zcut", -1.0f + 2.0f / (float)Z);
         addC("c_zscale", (float)Z);
@@ -1111,17 +1111,19 @@ ANEKernel *physics_compile_volumetric_fog_3d(int gridXY, int gridZ, float tau, f
             uz = B.bin(cz[q] > 0 ? "add" : "sub", SZ, uz, gS[q]);
         }
 
-        NSString *radCl = B.clip("[1, 1, 1, 1]", @"c_ar", "r_lo", "r_hi");
-        NSString *rad2 = B.bin("mul", "[1, 1, 1, 1]", radCl, radCl);
+        NSString *zeroSZ = B.bin("mul", SZ, @"gx", @"c_zero");
+        NSString *radCl = B.clip_cmd(SZ, zeroSZ, @"c_ar", "r_lo", "r_hi");
+        NSString *rad2 = B.bin("add", SZ, B.bin("mul", SZ, radCl, radCl), @"c_eps");
         NSString *adx = B.bin("sub", SZ, @"gx", @"c_ax");
         NSString *ady = B.bin("sub", SZ, @"gy", @"c_ay");
         NSString *adz = B.bin("sub", SZ, @"gz", @"c_az");
         NSString *ar2 = B.bin("add", SZ, B.bin("add", SZ, B.bin("mul", SZ, adx, adx), B.bin("mul", SZ, ady, ady)), B.bin("mul", SZ, adz, adz));
-        NSString *mAct = B.bin("mul", SZ, B.un("relu", SZ, B.bin("sub", SZ, @"c_one", B.bin("real_div", SZ, ar2, rad2))), B.un("relu", "[1, 1, 1, 1]", @"c_aflg"));
+        NSString *aflg = B.un("relu", SZ, B.bin("add", SZ, zeroSZ, @"c_aflg"));
+        NSString *mAct = B.bin("mul", SZ, B.un("relu", SZ, B.one_minus(SZ, B.bin("real_div", SZ, ar2, rad2), @"c_neg1", @"c_one")), aflg);
 
-        NSString *openMask = B.bin("sub", SZ, @"c_one", @"sol0");
-        NSString *bwx = B.clip("[1, 1, 1, 1]", @"c_bwx_raw", "bw_lo", "bw_hi");
-        NSString *bwy = B.clip("[1, 1, 1, 1]", @"c_bwy_raw", "bw_lo", "bw_hi");
+        NSString *openMask = B.one_minus(SZ, @"sol0", @"c_neg1", @"c_one");
+        NSString *bwx = B.clip_cmd(SZ, zeroSZ, @"c_bwx_raw", "bw_lo", "bw_hi");
+        NSString *bwy = B.clip_cmd(SZ, zeroSZ, @"c_bwy_raw", "bw_lo", "bw_hi");
         ux = B.clip(SZ, B.bin("mul", SZ, B.bin("add", SZ, B.bin("add", SZ, ux, bwx), B.bin("mul", SZ, mAct, @"c_avx")), openMask), "u_lo", "u_hi");
         uy = B.clip(SZ, B.bin("mul", SZ, B.bin("add", SZ, B.bin("add", SZ, uy, bwy), B.bin("mul", SZ, mAct, @"c_avy")), openMask), "u_lo", "u_hi");
         uz = B.clip(SZ, B.bin("mul", SZ, B.bin("add", SZ, B.bin("add", SZ, uz, B.bin("mul", SZ, @"tmp0", @"c_buoy")), B.bin("mul", SZ, mAct, @"c_avz")), openMask), "u_lo", "u_hi");
@@ -1132,10 +1134,16 @@ ANEKernel *physics_compile_volumetric_fog_3d(int gridXY, int gridZ, float tau, f
         NSString *gOut[15];
         for (int q = 0; q < 15; q++) {
             NSString *wName = (q == 0) ? @"c_w0" : ((q <= 6) ? @"c_w1" : @"c_w2");
-            NSString *cu = @"c_zero";
-            if (cx[q] != 0) cu = (cx[q] > 0) ? ux : B.bin("sub", SZ, @"c_zero", ux);
-            if (cy[q] != 0) cu = (cy[q] > 0) ? B.bin("add", SZ, cu, uy) : B.bin("sub", SZ, cu, uy);
-            if (cz[q] != 0) cu = (cz[q] > 0) ? B.bin("add", SZ, cu, uz) : B.bin("sub", SZ, cu, uz);
+            NSString *cu = nil;
+            if (cx[q] != 0) cu = (cx[q] > 0) ? ux : B.negate(SZ, ux, @"c_neg1");
+            if (cy[q] != 0) {
+                if (!cu) cu = (cy[q] > 0) ? uy : B.negate(SZ, uy, @"c_neg1");
+                else cu = (cy[q] > 0) ? B.bin("add", SZ, cu, uy) : B.bin("sub", SZ, cu, uy);
+            }
+            if (cz[q] != 0) {
+                if (!cu) cu = (cz[q] > 0) ? uz : B.negate(SZ, uz, @"c_neg1");
+                else cu = (cz[q] > 0) ? B.bin("add", SZ, cu, uz) : B.bin("sub", SZ, cu, uz);
+            }
             NSString *poly = (q == 0)
                 ? B.bin("sub", SZ, rho, u2t)
                 : B.bin("add", SZ, rho, B.bin("sub", SZ, B.bin("add", SZ, B.bin("mul", SZ, cu, @"c_3"), B.bin("mul", SZ, B.bin("mul", SZ, cu, cu), @"c_45")), u2t));
@@ -1147,9 +1155,9 @@ ANEKernel *physics_compile_volumetric_fog_3d(int gridXY, int gridZ, float tau, f
             NSString *fXm = shX(fld, +1), *fXp = shX(fld, -1);
             NSString *fYm = shY(fld, +1), *fYp = shY(fld, -1);
             NSString *fZm = shZ(fld, +1), *fZp = shZ(fld, -1);
-            NSString *uxP = B.un("relu", SZ, ux), *uxN = B.un("relu", SZ, B.bin("sub", SZ, @"c_zero", ux));
-            NSString *uyP = B.un("relu", SZ, uy), *uyN = B.un("relu", SZ, B.bin("sub", SZ, @"c_zero", uy));
-            NSString *uzP = B.un("relu", SZ, uz), *uzN = B.un("relu", SZ, B.bin("sub", SZ, @"c_zero", uz));
+            NSString *uxP = B.un("relu", SZ, ux), *uxN = B.un("relu", SZ, B.negate(SZ, ux, @"c_neg1"));
+            NSString *uyP = B.un("relu", SZ, uy), *uyN = B.un("relu", SZ, B.negate(SZ, uy, @"c_neg1"));
+            NSString *uzP = B.un("relu", SZ, uz), *uzN = B.un("relu", SZ, B.negate(SZ, uz, @"c_neg1"));
             NSString *dfx = B.bin("add", SZ, B.bin("mul", SZ, uxP, B.bin("sub", SZ, fXm, fld)), B.bin("mul", SZ, uxN, B.bin("sub", SZ, fXp, fld)));
             NSString *dfy = B.bin("add", SZ, B.bin("mul", SZ, uyP, B.bin("sub", SZ, fYm, fld)), B.bin("mul", SZ, uyN, B.bin("sub", SZ, fYp, fld)));
             NSString *dfz = B.bin("add", SZ, B.bin("mul", SZ, uzP, B.bin("sub", SZ, fZm, fld)), B.bin("mul", SZ, uzN, B.bin("sub", SZ, fZp, fld)));
@@ -1157,12 +1165,12 @@ ANEKernel *physics_compile_volumetric_fog_3d(int gridXY, int gridZ, float tau, f
             return B.clip(SZ, B.bin("mul", SZ, B.bin("mul", SZ, upd, decC), openMask), "f_lo", "f_hi");
         };
 
-        NSString *fogParted = B.bin("mul", SZ, @"fog0", B.un("relu", SZ, B.bin("sub", SZ, @"c_one", mAct)));
+        NSString *fogParted = B.bin("mul", SZ, @"fog0", B.un("relu", SZ, B.one_minus(SZ, mAct, @"c_neg1", @"c_one")));
         NSString *fog1 = advect3D(fogParted, @"c_fdec");
         NSString *tmp1 = advect3D(@"tmp0", @"c_tdec");
-        NSString *cEmit = B.clip("[1, 1, 1, 1]", @"c_emit_raw", "f_lo", "e_hi");
-        NSString *cTKeep = B.clip("[1, 1, 1, 1]", @"c_emit_raw", "f_lo", "o_hi");
-        NSString *floorMask = B.clip(SZ, B.bin("mul", SZ, B.un("relu", SZ, B.bin("sub", SZ, @"c_zcut", @"gz")), @"c_zscale"), "f_lo", "o_hi");
+        NSString *cEmit = B.clip_cmd(SZ, zeroSZ, @"c_emit_raw", "f_lo", "e_hi");
+        NSString *cTKeep = B.clip_cmd(SZ, zeroSZ, @"c_emit_raw", "f_lo", "o_hi");
+        NSString *floorMask = B.clip(SZ, B.bin("mul", SZ, B.un("relu", SZ, B.bin("add", SZ, B.negate(SZ, @"gz", @"c_neg1"), @"c_zcut")), @"c_zscale"), "f_lo", "o_hi");
         NSString *tmpFloor = B.bin("mul", SZ, B.bin("mul", SZ, @"tmp0", floorMask), openMask);
         fog1 = B.clip(SZ, B.bin("maximum", SZ, fog1, B.bin("mul", SZ, tmpFloor, cEmit)), "f_lo", "f_hi");
         tmp1 = B.clip(SZ, B.bin("maximum", SZ, tmp1, B.bin("mul", SZ, tmpFloor, cTKeep)), "f_lo", "f_hi");

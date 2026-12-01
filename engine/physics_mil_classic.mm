@@ -1895,6 +1895,7 @@ ANEKernel *physics_compile_pond_wave_2d(int size, int substeps, float damping, f
         };
         addC("c_zero", 0.0f);
         addC("c_one", 1.0f);
+        addC("c_neg1", -1.0f);
         addC("c_beps", 0.0005f);
         addC("c_inv_pr2", invPR2);
         addC("c_nppow", -pPow);
@@ -1933,21 +1934,24 @@ ANEKernel *physics_compile_pond_wave_2d(int size, int substeps, float damping, f
         [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_wz = slice_by_size(begin = cb14, size = szc, x = b_cmd)[name = string(\"c_wz\")];\n"];
 
         MilSSA B(mil);
-        NSString *rCl = B.clip("[1, 1, 1, 1]", @"c_br", "r_lo", "r_hi");
-        NSString *r2 = B.bin("mul", "[1, 1, 1, 1]", rCl, rCl);
-        NSString *bpCl = B.clip("[1, 1, 1, 1]", @"c_bp", "k_lo", "k_hi");
-        NSString *wzCl = B.clip("[1, 1, 1, 1]", @"c_wz", "k_lo", "k_hi");
+        NSString *u0In = B.clip(S1, @"u0", "c_lo", "c_hi");
+        NSString *u1In = B.clip(S1, @"u1", "c_lo", "c_hi");
+        NSString *zeroS1 = B.bin("mul", S1, @"gx", @"c_zero");
+        NSString *rCl = B.clip_cmd(S1, zeroS1, @"c_br", "r_lo", "r_hi");
+        NSString *r2 = B.bin("add", S1, B.bin("mul", S1, rCl, rCl), @"c_beps");
+        NSString *bpCl = B.clip_cmd(S1, zeroS1, @"c_bp", "k_lo", "k_hi");
+        NSString *wzCl = B.clip_cmd(S1, zeroS1, @"c_wz", "k_lo", "k_hi");
 
         NSString *dx1 = B.bin("sub", S1, @"gx", @"c_bx");
         NSString *dy1 = B.bin("sub", S1, @"gy", @"c_by");
         NSString *d1 = B.bin("add", S1, B.bin("mul", S1, dx1, dx1), B.bin("mul", S1, dy1, dy1));
-        NSString *f1 = B.un("relu", S1, B.bin("sub", S1, @"c_one", B.bin("real_div", S1, d1, r2)));
+        NSString *f1 = B.un("relu", S1, B.one_minus(S1, B.bin("real_div", S1, d1, r2), @"c_neg1", @"c_one"));
         NSString *impTotal = B.bin("mul", S1, B.bin("mul", S1, f1, f1), bpCl);
 
         NSString *dx2 = B.bin("sub", S1, @"gx", @"c_wx");
         NSString *dy2 = B.bin("sub", S1, @"gy", @"c_wy");
         NSString *d2 = B.bin("add", S1, B.bin("mul", S1, dx2, dx2), B.bin("mul", S1, dy2, dy2));
-        NSString *f2 = B.un("relu", S1, B.bin("sub", S1, @"c_one", B.bin("real_div", S1, d2, r2)));
+        NSString *f2 = B.un("relu", S1, B.one_minus(S1, B.bin("real_div", S1, d2, r2), @"c_neg1", @"c_one"));
         impTotal = B.bin("add", S1, impTotal, B.bin("mul", S1, B.bin("mul", S1, f2, f2), wzCl));
 
         for (int slot = 0; slot < 8; slot++) {
@@ -1957,18 +1961,18 @@ ANEKernel *physics_compile_pond_wave_2d(int size, int substeps, float damping, f
             [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> %@ = slice_by_size(begin = cb%d, size = szc, x = c_ext)[name = string(\"%@\")];\n", sx, slot * 4 + 0, sx];
             [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> %@ = slice_by_size(begin = cb%d, size = szc, x = c_ext)[name = string(\"%@\")];\n", sy, slot * 4 + 1, sy];
             [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> %@ = slice_by_size(begin = cb%d, size = szc, x = c_ext)[name = string(\"%@\")];\n", sa, slot * 4 + 2, sa];
-            NSString *ampCl = B.clip("[1, 1, 1, 1]", sa, "z_lo", "o_hi");
-            NSString *ampPow = B.bin("mul", "[1, 1, 1, 1]", ampCl, @"c_nppow");
+            NSString *ampCl = B.clip_cmd(S1, zeroS1, sa, "z_lo", "o_hi");
+            NSString *ampPow = B.bin("mul", S1, ampCl, @"c_nppow");
             NSString *pdx = B.bin("sub", S1, @"gx", sx);
             NSString *pdy = B.bin("sub", S1, @"gy", sy);
             NSString *pd2 = B.clip(S1, B.bin("add", S1, B.bin("mul", S1, pdx, pdx), B.bin("mul", S1, pdy, pdy)), "z_lo", "d2_hi");
-            NSString *pf = B.un("relu", S1, B.bin("sub", S1, @"c_one", B.bin("mul", S1, pd2, @"c_inv_pr2")));
+            NSString *pf = B.un("relu", S1, B.one_minus(S1, B.bin("mul", S1, pd2, @"c_inv_pr2"), @"c_neg1", @"c_one"));
             NSString *pbell = B.bin("mul", S1, pf, pf);
             impTotal = B.bin("add", S1, impTotal, B.bin("mul", S1, pbell, ampPow));
         }
 
-        NSString *u0Inj = B.clip(S1, B.bin("mul", S1, B.bin("add", S1, @"u0", impTotal), @"mask"), "c_lo", "c_hi");
-        [mil appendFormat:@"        tensor<fp16, %s> uv0 = concat(axis = ax1, interleave = fls, values = (%@, u1))[name = string(\"uv0\")];\n", S2, u0Inj];
+        NSString *u0Inj = B.clip(S1, B.bin("mul", S1, B.bin("add", S1, u0In, impTotal), @"mask"), "c_lo", "c_hi");
+        [mil appendFormat:@"        tensor<fp16, %s> uv0 = concat(axis = ax1, interleave = fls, values = (%@, %@))[name = string(\"uv0\")];\n", S2, u0Inj, u1In];
 
         for (int i = 0; i < steps; i++) {
             NSString *inp = (i == 0) ? @"uv0" : [NSString stringWithFormat:@"uvm_%d", i - 1];
@@ -1978,14 +1982,14 @@ ANEKernel *physics_compile_pond_wave_2d(int size, int substeps, float damping, f
         }
 
         [mil appendFormat:@"        tensor<fp16, %s> u_fin = slice_by_size(begin = b_u0, size = s_1, x = uvm_%d)[name = string(\"u_fin\")];\n", S1, steps - 1];
-        NSString *bAmp = B.clip("[1, 1, 1, 1]", @"c_ba", "z_lo", "b_hi");
-        NSString *bTime = B.clip("[1, 1, 1, 1]", @"c_bt", "bt_lo", "bt_hi");
-        NSString *ph1 = B.bin("sub", S1, B.bin("add", S1, B.bin("mul", S1, @"gx", @"c_k1x"), B.bin("mul", S1, @"gy", @"c_k1y")), B.bin("mul", "[1, 1, 1, 1]", bTime, @"c_w1"));
-        NSString *ph2 = B.bin("sub", S1, B.bin("add", S1, B.bin("mul", S1, @"gx", @"c_k2x"), B.bin("mul", S1, @"gy", @"c_k2y")), B.bin("mul", "[1, 1, 1, 1]", bTime, @"c_w2"));
-        NSString *ph3 = B.bin("sub", S1, B.bin("add", S1, B.bin("mul", S1, @"gx", @"c_k3x"), B.bin("mul", S1, @"gy", @"c_k3y")), B.bin("mul", "[1, 1, 1, 1]", bTime, @"c_w3"));
+        NSString *bAmp = B.clip_cmd(S1, zeroS1, @"c_ba", "z_lo", "b_hi");
+        NSString *bTime = B.clip_cmd(S1, zeroS1, @"c_bt", "bt_lo", "bt_hi");
+        NSString *ph1 = B.bin("sub", S1, B.bin("add", S1, B.bin("mul", S1, @"gx", @"c_k1x"), B.bin("mul", S1, @"gy", @"c_k1y")), B.bin("mul", S1, bTime, @"c_w1"));
+        NSString *ph2 = B.bin("sub", S1, B.bin("add", S1, B.bin("mul", S1, @"gx", @"c_k2x"), B.bin("mul", S1, @"gy", @"c_k2y")), B.bin("mul", S1, bTime, @"c_w2"));
+        NSString *ph3 = B.bin("sub", S1, B.bin("add", S1, B.bin("mul", S1, @"gx", @"c_k3x"), B.bin("mul", S1, @"gy", @"c_k3y")), B.bin("mul", S1, bTime, @"c_w3"));
         NSString *bMix = B.bin("add", S1, B.bin("add", S1, B.bin("mul", S1, B.un("sin", S1, ph1), @"c_a1"), B.bin("mul", S1, B.un("sin", S1, ph2), @"c_a2")), B.bin("mul", S1, B.un("sin", S1, ph3), @"c_a3"));
         NSString *uBreezeRaw = B.bin("mul", S1, B.bin("mul", S1, bMix, bAmp), @"mask");
-        NSString *uBreeze = B.sel(S1, uBreezeRaw, @"c_zero", B.cmp("greater", "[1, 1, 1, 1]", bAmp, @"c_beps"));
+        NSString *uBreeze = B.sel(S1, uBreezeRaw, zeroS1, B.cmp("greater", S1, bAmp, @"c_beps"));
         NSString *uGradSrc = B.clip(S1, B.bin("add", S1, @"u_fin", uBreeze), "c_lo", "c_hi");
 
         [mil appendFormat:@"        tensor<fp16, %s> grad_raw = conv(bias = zB, dilations = dl, groups = gr, pad = pd, pad_type = pt, strides = st, weight = Wg, x = %@)[name = string(\"grad_conv\")];\n", S2, uGradSrc];

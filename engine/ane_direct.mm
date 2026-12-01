@@ -7,6 +7,7 @@
 #import <dlfcn.h>
 #import <mach/mach_time.h>
 #import <ctype.h>
+#import <math.h>
 #import <string.h>
 #import <stdlib.h>
 #import <stdio.h>
@@ -104,6 +105,13 @@ static std::atomic<uint64_t> g_cpuStateLocks{0};
 static const ANEBackendOps *g_backend = NULL;
 
 static inline uint16_t f32_to_f16(float f) {
+    if (!isfinite(f)) {
+        f = 0.0f;
+    } else if (f > 65504.0f) {
+        f = 65504.0f;
+    } else if (f < -65504.0f) {
+        f = -65504.0f;
+    }
     __fp16 h = (__fp16)f;
     uint16_t bits;
     memcpy(&bits, &h, 2);

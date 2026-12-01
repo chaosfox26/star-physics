@@ -59,6 +59,7 @@ ANEKernel *physics_compile_wet_body_film_3d(int gridSize, int substeps, float gr
         addC("c_mudrp", 0.71f);
         addC("c_muks", 8.0f);
         addC("c_zero", 0.0f);
+        addC("c_neg1", -1.0f);
         [mil appendString:@"        fp16 z_lo = const()[name = string(\"z_lo\"), val = fp16(0.0)];\n"];
         [mil appendString:@"        fp16 o_hi = const()[name = string(\"o_hi\"), val = fp16(1.0)];\n"];
         [mil appendString:@"        fp16 h_hi = const()[name = string(\"h_hi\"), val = fp16(4.0)];\n"];
@@ -97,7 +98,7 @@ ANEKernel *physics_compile_wet_body_film_3d(int gridSize, int substeps, float gr
             return o;
         };
 
-        NSString *hf = @"hf", *vx = @"vxf", *vy = @"vyf", *dripAcc = @"c_zero";
+        NSString *hf = B.clip(SS, @"hf", "z_lo", "h_hi"), *vx = @"vxf", *vy = @"vyf", *dripAcc = @"c_zero";
         NSString *pinMap = B.bin("mul", SS, @"rough", @"c_pin");
         NSString *evMap = B.bin("mul", SS, @"c_evap", B.un("relu", SS, B.bin("add", SS, @"c_evbase", @"temps")));
 
@@ -128,7 +129,7 @@ ANEKernel *physics_compile_wet_body_film_3d(int gridSize, int substeps, float gr
         }
 
         NSString *wetFrac = B.clip(SS, B.bin("mul", SS, hf, @"c_muks"), "z_lo", "o_hi");
-        NSString *muOut = B.bin("sub", SS, @"c_mudry", B.bin("mul", SS, wetFrac, @"c_mudrp"));
+        NSString *muOut = B.bin("add", SS, B.negate(SS, B.bin("mul", SS, wetFrac, @"c_mudrp"), @"c_neg1"), @"c_mudry");
 
         [mil appendFormat:@"        tensor<fp16, [1, 8, %d, %d]> out = concat(axis = ax1, interleave = fls, values = (%@, %@, %@, slope, rough, temps, %@, %@))[name = string(\"out_cat\")];\n",
          S, S, hf, vx, vy, dripAcc, muOut];
