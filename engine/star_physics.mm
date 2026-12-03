@@ -34,6 +34,16 @@ static_assert(sizeof(SPFoliageConfig) == sizeof(PhysicsFoliageConfig), "SPFoliag
 static_assert(offsetof(SPFoliageConfig, dt) == offsetof(PhysicsFoliageConfig, dt) &&
               offsetof(SPFoliageConfig, water_drift_scale) == offsetof(PhysicsFoliageConfig, waterDriftScale),
               "SPFoliageConfig offset mismatch");
+static_assert(sizeof(SPCharacterMotionConfig) == sizeof(PhysicsCharacterMotionConfig), "SPCharacterMotionConfig size mismatch");
+static_assert(offsetof(SPCharacterMotionConfig, dt) == offsetof(PhysicsCharacterMotionConfig, dt) &&
+              offsetof(SPCharacterMotionConfig, jump_velocity) == offsetof(PhysicsCharacterMotionConfig, jumpVelocity) &&
+              offsetof(SPCharacterMotionConfig, water_speed_penalty) == offsetof(PhysicsCharacterMotionConfig, waterSpeedPenalty),
+              "SPCharacterMotionConfig offset mismatch");
+static_assert(sizeof(SPCombatDynamicsConfig) == sizeof(PhysicsCombatDynamicsConfig), "SPCombatDynamicsConfig size mismatch");
+static_assert(offsetof(SPCombatDynamicsConfig, dt) == offsetof(PhysicsCombatDynamicsConfig, dt) &&
+              offsetof(SPCombatDynamicsConfig, launch_horiz_speed) == offsetof(PhysicsCombatDynamicsConfig, launchHorizSpeed) &&
+              offsetof(SPCombatDynamicsConfig, ribbon_max_len) == offsetof(PhysicsCombatDynamicsConfig, ribbonMaxLen),
+              "SPCombatDynamicsConfig offset mismatch");
 
 static inline void pack_cmd_packet(const SPCommandPacket *cmd, float out[16]) {
     out[0]  = cmd->gravity_y;
@@ -470,6 +480,85 @@ SPKernel *sp_create_foliage_drift_3d(int grid_h, int grid_w, const SPFoliageConf
     return as_sp(physics_compile_foliage_drift_3d(grid_h, grid_w, &pc, ps.data(), num_specs, err_buf, err_size));
 }
 
+SPCharacterMotionConfig sp_character_motion_config_default(void) {
+    SPCharacterMotionConfig c;
+    memset(&c, 0, sizeof(c));
+    c.dt = 1.0f / 60.0f;
+    c.gravity = 20.0f;
+    c.half_arena = 256.0f;
+    c.base_speed = 6.0f;
+    c.ground_accel = 28.0f;
+    c.ground_brake = 34.0f;
+    c.air_accel = 10.0f;
+    c.air_drag = 0.35f;
+    c.jump_velocity = 8.0f;
+    c.double_jump_velocity = 7.2f;
+    c.max_air_jumps = 1.0f;
+    c.min_walkable_ny = 0.67f;
+    c.slope_uphill_penalty = 0.35f;
+    c.min_uphill_scale = 0.50f;
+    c.dodge_speed = 11.5f;
+    c.dodge_duration = 0.25f;
+    c.dodge_drag = 7.0f;
+    c.lunge_speed = 14.5f;
+    c.lunge_duration = 0.50f;
+    c.lunge_drag = 3.8f;
+    c.water_drag = 5.5f;
+    c.water_speed_penalty = 0.45f;
+    return c;
+}
+
+SPCombatDynamicsConfig sp_combat_dynamics_config_default(void) {
+    SPCombatDynamicsConfig c;
+    memset(&c, 0, sizeof(c));
+    c.dt = 1.0f / 60.0f;
+    c.gravity = 22.0f;
+    c.half_arena = 256.0f;
+    c.knockback_speed = 7.5f;
+    c.knockback_duration = 0.50f;
+    c.knockback_friction = 8.5f;
+    c.pull_max_speed = 14.0f;
+    c.pull_duration = 0.50f;
+    c.pull_stop_radius = 1.20f;
+    c.launch_horiz_speed = 6.0f;
+    c.launch_vert_speed = 9.5f;
+    c.launch_recovery_duration = 1.0f;
+    c.launch_land_friction = 0.35f;
+    c.air_drag = 0.25f;
+    c.parry_recoil_speed = 6.5f;
+    c.parry_stagger_duration = 0.62f;
+    c.ribbon_stiffness = 55.0f;
+    c.ribbon_damping = 11.0f;
+    c.ribbon_coupling = 0.45f;
+    c.ribbon_gravity = 2.5f;
+    c.ribbon_max_len = 1.50f;
+    return c;
+}
+
+static inline PhysicsCharacterMotionConfig to_phys_char_motion(const SPCharacterMotionConfig &c) {
+    PhysicsCharacterMotionConfig p;
+    memcpy(&p, &c, sizeof(p));
+    return p;
+}
+
+static inline PhysicsCombatDynamicsConfig to_phys_combat_dyn(const SPCombatDynamicsConfig &c) {
+    PhysicsCombatDynamicsConfig p;
+    memcpy(&p, &c, sizeof(p));
+    return p;
+}
+
+SPKernel *sp_create_character_motion_3d(int grid_h, int grid_w, const SPCharacterMotionConfig *cfg, char *err_buf, size_t err_size) {
+    SPCharacterMotionConfig local = cfg ? *cfg : sp_character_motion_config_default();
+    PhysicsCharacterMotionConfig pc = to_phys_char_motion(local);
+    return as_sp(physics_compile_character_motion_3d(grid_h, grid_w, &pc, err_buf, err_size));
+}
+
+SPKernel *sp_create_combat_dynamics_3d(int grid_h, int grid_w, const SPCombatDynamicsConfig *cfg, char *err_buf, size_t err_size) {
+    SPCombatDynamicsConfig local = cfg ? *cfg : sp_combat_dynamics_config_default();
+    PhysicsCombatDynamicsConfig pc = to_phys_combat_dyn(local);
+    return as_sp(physics_compile_combat_dynamics_3d(grid_h, grid_w, &pc, err_buf, err_size));
+}
+
 SPKernel *sp_create_blast_2d(int size, int substeps, char *err_buf, size_t err_size) {
     return as_sp(physics_compile_destruction_blast(size, substeps, 0.72f, 0.85f, err_buf, err_size));
 }
@@ -830,6 +919,26 @@ static ANEKernel *compile_bus_module(const SPSceneManifest &m, SPModuleKind mod,
         case SP_MOD_RADIATIVE_GI:
             k = physics_compile_radiative_gi_2d(64, 8, 0.985f, err_buf, err_size);
             break;
+        case SP_MOD_CHARACTER_MOTION_3D: {
+            SPCharacterMotionConfig cm = sp_character_motion_config_default();
+            cm.dt = fminf(fmaxf(m.dt, 1e-4f), 0.25f);
+            cm.gravity = fminf(fabsf(m.gravity), 100.0f);
+            cm.half_arena = fminf(fmaxf(m.half_arena, 1.0f), 4096.0f);
+            PhysicsCharacterMotionConfig pcm = to_phys_char_motion(cm);
+            k = physics_compile_character_motion_3d(16, 32, &pcm, err_buf, err_size);
+            needsCmd = true;
+            break;
+        }
+        case SP_MOD_COMBAT_DYNAMICS_3D: {
+            SPCombatDynamicsConfig cd = sp_combat_dynamics_config_default();
+            cd.dt = fminf(fmaxf(m.dt, 1e-4f), 0.25f);
+            cd.gravity = fminf(fabsf(m.gravity), 100.0f);
+            cd.half_arena = fminf(fmaxf(m.half_arena, 1.0f), 4096.0f);
+            PhysicsCombatDynamicsConfig pcd = to_phys_combat_dyn(cd);
+            k = physics_compile_combat_dynamics_3d(16, 32, &pcd, err_buf, err_size);
+            needsCmd = true;
+            break;
+        }
         default:
             break;
     }
@@ -895,7 +1004,7 @@ SPWorldBus *sp_bus_create(const SPSceneManifest *manifest, char *err_buf, size_t
         return NULL;
     }
 
-    for (int i = 0; i < SP_MOD_COUNT; i++) {
+    for (int i = 0; i < SP_MOD_COUNT && i < 32; i++) {
         if (bus->manifest.module_mask & (1u << i)) {
             if (!sp_bus_load_module(bus, (SPModuleKind)i, err_buf, err_size)) {
                 sp_bus_destroy(bus);

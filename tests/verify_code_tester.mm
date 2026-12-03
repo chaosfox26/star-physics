@@ -1893,6 +1893,164 @@ int main() {
             }
         }
 
+        {
+            SPSceneManifest man = sp_scene_manifest_default(0);
+            SPWorldBus *bus = sp_bus_create(&man, err, sizeof(err));
+            if (!bus ||
+                !sp_bus_load_module(bus, SP_MOD_CHARACTER_MOTION_3D, err, sizeof(err)) ||
+                !sp_bus_load_module(bus, SP_MOD_COMBAT_DYNAMICS_3D, err, sizeof(err))) {
+                printf("FAIL [M8-CHAR-COMBAT-BUS]: bus load failed (%s)\n", err);
+                if (bus) sp_bus_destroy(bus);
+                fails++;
+            } else {
+                SPKernel *mk = sp_bus_get_kernel(bus, SP_MOD_CHARACTER_MOTION_3D);
+                SPKernel *ck = sp_bus_get_kernel(bus, SP_MOD_COMBAT_DYNAMICS_3D);
+                SPPlaneLayout layM{}, layC{};
+                bool layOk = sp_get_plane_layout(mk, 24, 16, 32, &layM) &&
+                             sp_get_plane_layout(ck, 24, 16, 32, &layC) &&
+                             layM.plane_bytes == 1024 && layC.plane_bytes == 1024;
+                bool linkOk = sp_link_kernels(ck, mk);
+
+                const size_t N = 16 * 32;
+                std::vector<float> mst(24 * N, 0.0f), cst(24 * N, 0.0f);
+                for (size_t i = 0; i < N; i++) {
+                    mst[8 * N + i] = 1.0f; mst[15 * N + i] = 1.0f; mst[16 * N + i] = 1.0f; mst[21 * N + i] = 1.0f;
+                    cst[7 * N + i] = 1.0f;
+                }
+                sp_write_state_f32(mk, mst.data(), mst.size());
+                sp_write_state_f32(ck, cst.data(), cst.size());
+
+                void *pa = NULL, *pb = NULL;
+                size_t abytes = 0;
+                int cidx = 0;
+                sp_get_zero_copy_buffers(mk, &pa, &pb, &abytes, &cidx);
+                id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+                id<MTLBuffer> bufM = [dev newBufferWithBytesNoCopy:pa length:abytes options:MTLResourceStorageModeShared deallocator:nil];
+                MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Float width:layM.width height:layM.height mipmapped:NO];
+                td.usage = MTLTextureUsageShaderRead;
+                td.storageMode = MTLStorageModeShared;
+                id<MTLTexture> texM = [bufM newTextureWithDescriptor:td offset:0 bytesPerRow:layM.row_bytes];
+
+                id<MTLSharedEvent> ev = [dev newSharedEvent];
+                uint64_t seq = 0;
+                sp_reset_cpu_state_lock_count();
+
+                SPCommandPacket cmd{};
+                cmd.dt_scale = 1.0f;
+                cmd.throttle = 1.0f;
+                cmd.steer = 0.0f;
+                cmd.blast_power = 8.0f;
+                cmd.flags = 1.0f;
+                sp_bus_set_command(bus, &cmd);
+                bool asyncOk = sp_step_async_chain_metal(ck, 1, (__bridge void *)ev, &seq, NULL, 0, err, sizeof(err)) &&
+                               sp_step_async_chain_metal(mk, 1, (__bridge void *)ev, &seq, NULL, 0, err, sizeof(err));
+
+                cmd.flags = 0.0f;
+                cmd.quake_amp = 0.0f;
+                sp_bus_set_command(bus, &cmd);
+                for (int f = 0; f < 19 && asyncOk; f++) {
+                    asyncOk = sp_step_async_chain_metal(ck, 1, (__bridge void *)ev, &seq, NULL, 0, err, sizeof(err)) &&
+                              sp_step_async_chain_metal(mk, 1, (__bridge void *)ev, &seq, NULL, 0, err, sizeof(err));
+                }
+                bool waited = asyncOk && [ev waitUntilSignaledValue:seq timeoutMS:2000];
+                uint64_t locks = sp_get_cpu_state_lock_count();
+
+                sp_read_state_f32(mk, mst.data(), mst.size());
+                sp_read_state_f32(ck, cst.data(), cst.size());
+                int bad = 0;
+                for (float v : mst) if (!isfinite(v)) bad++;
+                for (float v : cst) if (!isfinite(v)) bad++;
+                float pxM = mst[0 * N + 0];
+                float pxC = cst[0 * N + 0];
+
+                sp_bind_ext_input_surface(mk, NULL);
+                sp_bus_destroy(bus);
+
+                if (!layOk || !linkOk || !texM || !waited || locks != 0 || bad != 0 || pxM < 0.25f || pxC < 0.25f) {
+                    printf("FAIL [M8-CHAR-COMBAT-BUS]: lay=%d link=%d tex=%d wait=%d locks=%llu bad=%d pxM=%.3f pxC=%.3f err='%s'\n",
+                           layOk, linkOk, texM != nil, waited, (unsigned long long)locks, bad, pxM, pxC, err);
+                    fails++;
+                } else {
+                    printf("PASS [M8-CHAR-COMBAT-BUS]: 20 async HW-fenced linked frames on SPWorldBus(32,33) (0 CPU locks, pxM=%.2f pxC=%.2f)\n",
+                           pxM, pxC);
+                }
+            }
+        }
+
+        {
+            const size_t N = 8 * 32;
+            SPKernel *m1 = sp_create_character_motion_3d(8, 32, NULL, err, sizeof(err));
+            SPKernel *m2 = sp_create_character_motion_3d(8, 32, NULL, err, sizeof(err));
+            SPKernel *c1 = sp_create_combat_dynamics_3d(8, 32, NULL, err, sizeof(err));
+            SPKernel *c2 = sp_create_combat_dynamics_3d(8, 32, NULL, err, sizeof(err));
+            if (!m1 || !m2 || !c1 || !c2) {
+                printf("FAIL [M8-CHAR-COMBAT-DET]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                std::vector<float> ms1(24 * N, 0.0f), ms2(24 * N, 0.0f), cs1(24 * N, 0.0f), cs2(24 * N, 0.0f);
+                for (size_t i = 0; i < N; i++) {
+                    ms1[8 * N + i] = 1.0f; ms1[15 * N + i] = 1.0f; ms1[16 * N + i] = 1.0f; ms1[21 * N + i] = 1.0f;
+                    cs1[7 * N + i] = 1.0f;
+                }
+                ms2 = ms1; cs2 = cs1;
+                sp_write_state_f32(m1, ms1.data(), ms1.size());
+                sp_write_state_f32(m2, ms2.data(), ms2.size());
+                sp_write_state_f32(c1, cs1.data(), cs1.size());
+                sp_write_state_f32(c2, cs2.data(), cs2.size());
+
+                bool ok = true;
+                for (int t = 0; t < 60 && ok; t++) {
+                    SPCommandPacket mc{}, cc{};
+                    mc.dt_scale = 1.0f; mc.throttle = cosf((float)t * 0.13f); mc.steer = sinf((float)t * 0.13f);
+                    mc.wind_x = 1.25f; mc.quake_amp = (t == 5 || t == 15) ? 1.0f : 0.0f;
+                    mc.quake_phase = (t == 30) ? 2.0f : 0.0f; mc.flags = 1.0f;
+                    cc.dt_scale = 1.0f; cc.throttle = -0.8f; cc.steer = 0.6f;
+                    cc.flags = (t == 10) ? 3.0f : ((t == 40) ? 5.0f : 0.0f);
+                    cc.blast_power = 9.0f; cc.blast_radius = 8.0f;
+                    cc.quake_amp = (t == 10) ? 0.05f : 0.0f; cc.quake_phase = 0.04f;
+                    sp_write_cmd(m1, &mc); sp_write_cmd(m2, &mc);
+                    sp_write_cmd(c1, &cc); sp_write_cmd(c2, &cc);
+                    if (sp_step(m1, err, sizeof(err)) < 0.0 || sp_step(m2, err, sizeof(err)) < 0.0 ||
+                        sp_step(c1, err, sizeof(err)) < 0.0 || sp_step(c2, err, sizeof(err)) < 0.0) ok = false;
+                }
+                sp_read_state_f32(m1, ms1.data(), ms1.size());
+                sp_read_state_f32(m2, ms2.data(), ms2.size());
+                sp_read_state_f32(c1, cs1.data(), cs1.size());
+                sp_read_state_f32(c2, cs2.data(), cs2.size());
+                int diffBits = 0;
+                for (size_t i = 0; i < ms1.size(); i++) if (memcmp(&ms1[i], &ms2[i], 4) != 0) diffBits++;
+                for (size_t i = 0; i < cs1.size(); i++) if (memcmp(&cs1[i], &cs2[i], 4) != 0) diffBits++;
+
+                SPCommandPacket hostile{};
+                hostile.gravity_y = NAN; hostile.dt_scale = INFINITY;
+                hostile.blast_x = 1e9f; hostile.blast_y = -1e9f; hostile.blast_z = NAN;
+                hostile.blast_power = INFINITY; hostile.blast_radius = -5.0f;
+                hostile.quake_amp = 1e6f; hostile.quake_phase = -99.0f;
+                hostile.throttle = INFINITY; hostile.steer = -INFINITY; hostile.brake = NAN;
+                hostile.wind_x = 1e7f; hostile.wind_y = -1e7f; hostile.wind_z = NAN; hostile.flags = 5.0f;
+                sp_write_cmd(m1, &hostile);
+                sp_write_cmd(c1, &hostile);
+                if (sp_step(m1, err, sizeof(err)) < 0.0 || sp_step(c1, err, sizeof(err)) < 0.0) ok = false;
+                sp_read_state_f32(m1, ms1.data(), ms1.size());
+                sp_read_state_f32(c1, cs1.data(), cs1.size());
+                std::vector<float> aux(4 * N, 0.0f);
+                sp_read_aux_output_f32(c1, aux.data(), aux.size());
+                int hostileBad = 0;
+                for (float v : ms1) if (!isfinite(v)) hostileBad++;
+                for (float v : cs1) if (!isfinite(v)) hostileBad++;
+                for (float v : aux) if (!isfinite(v)) hostileBad++;
+
+                if (!ok || diffBits != 0 || hostileBad != 0) {
+                    printf("FAIL [M8-CHAR-COMBAT-DET]: ok=%d diffBits=%d hostileBad=%d\n", ok, diffBits, hostileBad);
+                    fails++;
+                } else {
+                    printf("PASS [M8-CHAR-COMBAT-DET]: 60-tick bitwise determinism (0 diff bits) + hostile NaN/Inf cmd sanitization (0 bad)\n");
+                }
+            }
+            sp_destroy_kernel(m1); sp_destroy_kernel(m2);
+            sp_destroy_kernel(c1); sp_destroy_kernel(c2);
+        }
+
         printf("=== REPRODUCTION SUMMARY: %d FAILED CHECKS ===\n", fails);
         return fails > 0 ? 1 : 0;
     }

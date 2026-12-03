@@ -151,6 +151,71 @@ ANEKernel *physics_compile_parareal_coarse_2d(int gridSize, float alphaCoarse, c
 
 ANEKernel *physics_compile_radiative_gi_2d(int gridSize, int bounces, float decay, char *errBuf, size_t errBufSize);
 
+typedef struct {
+    float dt;
+    float gravity;
+    float halfArena;
+    float baseSpeed;
+    float groundAccel;
+    float groundBrake;
+    float airAccel;
+    float airDrag;
+    float jumpVelocity;
+    float doubleJumpVelocity;
+    float maxAirJumps;
+    float minWalkableNy;
+    float slopeUphillPenalty;
+    float minUphillScale;
+    float dodgeSpeed;
+    float dodgeDuration;
+    float dodgeDrag;
+    float lungeSpeed;
+    float lungeDuration;
+    float lungeDrag;
+    float waterDrag;
+    float waterSpeedPenalty;
+} PhysicsCharacterMotionConfig;
+
+typedef struct {
+    float dt;
+    float gravity;
+    float halfArena;
+    float knockbackSpeed;
+    float knockbackDuration;
+    float knockbackFriction;
+    float pullMaxSpeed;
+    float pullDuration;
+    float pullStopRadius;
+    float launchHorizSpeed;
+    float launchVertSpeed;
+    float launchRecoveryDuration;
+    float launchLandFriction;
+    float airDrag;
+    float parryRecoilSpeed;
+    float parryStaggerDuration;
+    float ribbonStiffness;
+    float ribbonDamping;
+    float ribbonCoupling;
+    float ribbonGravity;
+    float ribbonMaxLen;
+} PhysicsCombatDynamicsConfig;
+
+ANEKernel *physics_compile_character_motion_3d(
+    int gridH,
+    int gridW,
+    const PhysicsCharacterMotionConfig *cfg,
+    char *errBuf,
+    size_t errBufSize
+);
+
+ANEKernel *physics_compile_combat_dynamics_3d(
+    int gridH,
+    int gridW,
+    const PhysicsCombatDynamicsConfig *cfg,
+    char *errBuf,
+    size_t errBufSize
+);
+
 #ifdef __cplusplus
 }
 #endif

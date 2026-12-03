@@ -1,6 +1,6 @@
 # Star Physics — Internal Contributor Code Map
 
-Internal contributor map indexing every file, internal `ANEBackendOps` runtime boundary, `engine/star_physics.mm` facade/bus implementation, shared MIL helpers, all 47 MIL 1.3 physics compilers (with verified tensor shapes and safety invariants), all 17 showcase app modes, all 28 Metal display shaders, and all 17 verification suites.
+Internal contributor map indexing every file, internal `ANEBackendOps` runtime boundary, `engine/star_physics.mm` facade/bus implementation, shared MIL helpers, all 49 MIL 1.3 physics compilers (with verified tensor shapes and safety invariants), all 17 showcase app modes, all 28 Metal display shaders, and all 18 verification suites.
 
 > **Public Caller Contract:** External SDK callers should use [API_MAP.md](API_MAP.md) (`include/star_physics.h` + `build/libstarphysics.a`), which documents public types, stability tiers, ownership, error semantics, and thread safety without internal engine clutter.
 >
@@ -12,41 +12,42 @@ Internal contributor map indexing every file, internal `ANEBackendOps` runtime b
 
 | Path | Layer | Role |
 |---|---|---|
-| `include/star_physics.h` | Public C11 SDK | Pure-C11 public ABI: opaque handles, structs, enums, 96 exported `sp_*` entry points. |
+| `include/star_physics.h` | Public C11 SDK | Pure-C11 public ABI: opaque handles, structs, enums, 100 exported `sp_*` entry points. |
 | `engine/star_physics.mm` | SDK Facade & Bus | C11 wrapper implementations, `SPTiledWorld` cross-tile migration, `SPParticleStream` Dual-ANE streaming, dynamic N-lane `SPWorldBus`. |
 | `engine/ane_direct.h` | Internal Runtime API | Internal C/ObjC++ header for ANE probing, `ANE_MIN_GENERATION` (`16`), `MIL_OPSET` (`"ios18"`), compilation, zero-copy `IOSurface`, multi-IO kernel linking (`c_ext`/`b_aux`), and HW fences. |
 | `engine/ane_direct.mm` | Internal ANE Bridge | Sole file touching private `AppleNeuralEngine.framework`; upfront selector probing, `ANEBackendOps` vtable, FW-to-FW fence self-probe + sync fallback, dynamic IORegistry power-state enumeration, 8-slot command ring, content-addressed kernel cache. |
-| `engine/physics_mil_compiler.h` | Internal Compiler API | Declarations for all 47 `physics_compile_*` MIL 1.3 graph generators + `PhysicsTri3D`, `PhysicsColliderSphere`, `PhysicsJoint3D`, `PhysicsFoliageSpec`, `PhysicsFoliageConfig`. |
+| `engine/physics_mil_compiler.h` | Internal Compiler API | Declarations for all 49 `physics_compile_*` MIL 1.3 graph generators + `PhysicsTri3D`, `PhysicsColliderSphere`, `PhysicsJoint3D`, `PhysicsFoliageSpec`, `PhysicsFoliageConfig`, `PhysicsCharacterMotionConfig`, `PhysicsCombatDynamicsConfig`. |
 | `engine/physics_mil_common.h` | Shared MIL Helpers | `MIL_HEADER`, `pack_multi_fp16_chunks`, `mil_align32_bounded`, `mil_all_finite`, `mil_pack_chunks_checked`, `mil_make_blob_checked`, and `MilSSA` flat-SSA builder. |
 | `engine/physics_mil_classic.mm` | MIL Compilers (15) | Wave, command-driven wave + normals, calm absorbing pond wave + 8-slot external ripple coupling, cloth, 2D/3D rigid bodies, blast, 65k particles, hair strands, N-body, 2D Navier-Stokes fluid, 3D softbody, ragdolls, gameplay 3D, sphere raycast batch. |
 | `engine/physics_mil_geometry.mm` | MIL Compilers (15) | OBBs, trimesh raycast, trimesh-capsule, spatial-tiled 3D, massive particles, joint constraints, vehicles (regular & cmd), shape sweeps, neural SDF, XPBD breakable, Mach-2 CCD, dynamic trimesh, rigid bodies cmd, aerodynamic 3D foliage drift + 8-bank water-touch extractor. |
 | `engine/physics_mil_continuum.mm` | MIL Compilers (7) | Double-FP16 stacker, Morton bitonic broadphase, 2.5D sand/mud/Oobleck continuum, unified `L_mat+` material fracture, 2.5D peridynamic shatter shell, 3D D3Q15 volumetric fog (with autonomous floor emitter & ambient breeze), 3D compressible Euler shockwave. |
 | `engine/physics_mil_wet_audio.mm` | MIL Compilers (4) | Wet-body surface film, capillary wet cloth, 100%-NPU self-colliding/wet-clumping hair, 2.5D acoustic diffraction. |
 | `engine/physics_mil_moonshots.mm` | MIL Compilers (6) | Neural/Chebyshev 4-level multigrid V-cycle, QTT compressed `128³` diffusion + Newton-Schulz, Koopman + Port-Hamiltonian coupler, Parareal batched fine & coarse integrators, multi-bounce radiative GI. |
+| `engine/physics_mil_character_combat.mm` | MIL Compilers (2) | Multi-actor 3D character locomotion (360° normalized steering, slope projection/slide, jump/double-jump, sprint, dodge/lunge decay, water drag, `c_ext` link) and multi-actor 3D combat dynamics (knockback, collision-safe pull, launch+ground landing, parry recoil, shockwave, Backward-Euler ribbon inertia, exact-resume hitstop, `b_aux` link). |
 | `app/ANEPhysicsApp.mm` | Retina Metal Showcase | Interactive 17-mode macOS `NSView` + `CAMetalLayer` showcase app (`FullSuiteView`, `AppController`) with lazy ANE compilation and zero-copy `MTLBuffer` rendering. |
 | `app/ANEPhysicsShaders.h` | Metal Display Shaders | 28 vertex/fragment Metal rendering shaders (`0` compute kernels) reading ANE `IOSurface` FP16 buffers directly. |
-| `Makefile` | Build & Test Driver | Builds `build/libstarphysics.a`, `ANEPhysics.app`, all 17 live ANE silicon verification/benchmark binaries (`-Os -flto=thin -Wl,-dead_strip`), and runs `make sync-starmap` / `make check-maps`. |
+| `Makefile` | Build & Test Driver | Atomically builds `build/libstarphysics.a`, `ANEPhysics.app`, all 18 live ANE silicon verification/benchmark binaries (`-Os -flto=thin -Wl,-dead_strip`), and runs `make sync-starmap` / `make check-maps`. |
 | `docs/index.html`, `docs/starmap-preview.jpg` | Interactive Code GPS | **Starmap Quest**: self-contained celestial turn-by-turn API & Code Map navigator with splash screen & social link-preview card (GitHub Pages online + full offline local-folder viewer, zero external dependencies). |
 | `docs/sync_starmap.py` | Map & Starmap Sync | Zero-dependency Python 3 validator & generator (`make sync-starmap` / `make check-maps`) enforcing 1:1 parity across headers, `Makefile`, `API_MAP.md`, `CODE_MAP.md`, and `docs/index.html`. |
-| `tests/` | Verification Suites | 17 hardware-verified test & benchmark programs covering C11 ABI, numerical stability, multi-lane scheduling, NPU-to-NPU foliage/pond coupling, fail-closed checks, and benchmarks. |
+| `tests/` | Verification Suites | 18 hardware-verified test & benchmark programs covering C11 ABI, numerical stability, multi-lane scheduling, NPU-to-NPU foliage/pond & combat/motion coupling, fail-closed checks, and benchmarks. |
 
 ---
 
 ## 2. Internal SDK Facade & Bus Implementation (`engine/star_physics.mm`)
 
-> Complete caller-facing public types, parameter bounds, ownership, error contracts, thread safety, and stability tiers for all 96 `sp_*` symbols live in [API_MAP.md](API_MAP.md).
+> Complete caller-facing public types, parameter bounds, ownership, error contracts, thread safety, and stability tiers for all 100 `sp_*` symbols live in [API_MAP.md](API_MAP.md).
 
 ### 2.1 Internal Structs, Casts & Compile-Time ABI Parity
 
 | Symbol / Construct | Location | Role |
 |---|---|---|
-| `static_assert` ABI checks | `engine/star_physics.mm` | Verifies `sizeof` and `offsetof` parity between `SPTriangle3D`↔`PhysicsTri3D`, `SPColliderSphere`↔`PhysicsColliderSphere`, `SPJoint3D`↔`PhysicsJoint3D`, `SPFoliageSpec`↔`PhysicsFoliageSpec`, `SPFoliageConfig`↔`PhysicsFoliageConfig`, and `sizeof(SPCommandPacket) == 16 * sizeof(float)`. |
+| `static_assert` ABI checks | `engine/star_physics.mm` | Verifies `sizeof` and `offsetof` parity between `SPTriangle3D`↔`PhysicsTri3D`, `SPColliderSphere`↔`PhysicsColliderSphere`, `SPJoint3D`↔`PhysicsJoint3D`, `SPFoliageSpec`↔`PhysicsFoliageSpec`, `SPFoliageConfig`↔`PhysicsFoliageConfig`, `SPCharacterMotionConfig`↔`PhysicsCharacterMotionConfig`, `SPCombatDynamicsConfig`↔`PhysicsCombatDynamicsConfig`, and `sizeof(SPCommandPacket) == 16 * sizeof(float)`. |
 | `pack_cmd_packet` / `copy_tris` / `copy_joints` / `copy_obstacles` | `engine/star_physics.mm` | Strict-aliasing-safe and bounds-safe conversion helpers bridging public C11 POD structs to internal compiler structs. |
 | `as_ane(SPKernel *)` / `as_sp(ANEKernel *)` | `engine/star_physics.mm` | Zero-overhead opaque-handle cast boundary between `SPKernel` and `ANEKernel`. |
 | `struct SPTiledWorld` | `engine/star_physics.mm` | Owns `ANEKernel *kernel`, `gridX/gridZ`, `numTiles`, `bodiesPerTile`, `tileSpan`, `halfWorldX/Z`, and `parkY`; performs in-place `O(b)` amortized cross-tile migration via stack `freeCursor[64]`. |
 | `struct SPParticleStream` | `engine/star_physics.mm` | Owns `std::vector<ANEKernel *> chunks` stepped in concurrent pairs via `ane_step_dual`. |
 | `struct SPWorldBus` | `engine/star_physics.mm` | Owns `SPSceneManifest manifest`, `ANEKernel *kernels[SP_MOD_COUNT]`, `void *cmdRing[8]` (shared 8-slot command `IOSurface` ring), `cmdRingIdx`, and `numANEs` lane capacity. |
-| `compile_bus_module` | `engine/star_physics.mm` | Maps each `SPModuleKind` (`0..31`) to its `physics_compile_*` compiler and binds the shared command surface (destroying `k` cleanly on bind failure). |
+| `compile_bus_module` | `engine/star_physics.mm` | Maps each `SPModuleKind` (`0..33`) to its `physics_compile_*` compiler and binds the shared command surface (destroying `k` cleanly on bind failure; `sp_bus_create` guards `module_mask` shifts to `i < 32` while modules `32..33` lazy-load via `sp_bus_load_module`). |
 | `validate_bus_lane_batch` | `engine/star_physics.mm` | Zero-heap (stack fast-path) pre-validation of all `SPBusLaneDispatch` entries atomically before any hardware dispatch (loaded modules, `ane_validate_shared_event` on all `signal_event`s and `gpu_done_ev`, `signal_event`/`io_seq` aliasing consistency, cumulative per-`io_seq` `UINT64_MAX` overflow). |
 
 ### 2.2 Public Constructor → Internal MIL Compiler Mapping (`sp_create_*` → `physics_compile_*`)
@@ -96,6 +97,8 @@ Internal contributor map indexing every file, internal `ANEBackendOps` runtime b
 | `sp_create_wave_cmd_2d` | `physics_compile_wave_cmd_2d` |
 | `sp_create_pond_wave_2d` | `physics_compile_pond_wave_2d` |
 | `sp_create_foliage_drift_3d` | `physics_compile_foliage_drift_3d` |
+| `sp_create_character_motion_3d` | `physics_compile_character_motion_3d` |
+| `sp_create_combat_dynamics_3d` | `physics_compile_combat_dynamics_3d` |
 | `sp_create_blast_2d` | `physics_compile_destruction_blast` |
 
 ---
@@ -143,7 +146,7 @@ All private `AppleNeuralEngine.framework` interaction is localized inside `engin
 
 ---
 
-## 4. Shared MIL Helpers & All 47 MIL 1.3 Physics Compilers
+## 4. Shared MIL Helpers & All 49 MIL 1.3 Physics Compilers
 
 ### 4.1 Shared Helpers (`engine/physics_mil_common.h`)
 
@@ -229,6 +232,13 @@ All private `AppleNeuralEngine.framework` interaction is localized inside `engin
 | `physics_compile_parareal_coarse_2d` | `[1, 1, S, S]` | Fast Parareal coarse propagator `G` paired on ANE #0 against batched fine `F` on ANE #1. |
 | `physics_compile_radiative_gi_2d` | `[1, 8, S, S]` | Direct-ANE multi-bounce colored radiative global illumination around opaque walls (`0.0` wall leak). |
 
+### 4.7 Character Motion & Combat Dynamics Solvers (`engine/physics_mil_character_combat.mm` — 2 compilers)
+
+| Compiler | State Shape | Key Method & Safety Invariants |
+|---|---|---|
+| `physics_compile_character_motion_3d` | `[1, 24, H, W]` + `b_cmd[32]` + `c_ext[4*H*W]` | Multi-actor 3D character locomotion (`H*W <= 2048` exact FP16 actor slot indexing via `w_idx`): continuous 360° normalized desired heading (zero diagonal speed boost, zero snapping), smooth isotropic bounded acceleration & braking, walkable slope normal projection & unwalkable steep-slope slide, jump/double-jump/gravity arc, sprint momentum scaling, dodge/lunge burst impulses with Padé `[0/2]` exponential friction decay, air control, water wading drag, exact pause freeze (`dt_scale == 0`), and direct NPU-to-NPU `c_ext` combat/hitstop coupling (`0` CPU locks). |
+| `physics_compile_combat_dynamics_3d` | `[1, 24, H, W]` + `b_cmd[32]` → `(a_out, b_aux[4*H*W])` | Multi-actor 3D combat dynamics (`H*W <= 2048` exact FP16 actor slot indexing via `w_idx`): knockback stumble decay, collision-safe pull-toward-anchor velocity clamping & early stop, upward+backward ballistic launch with ground-plane contact detection/damping & post-land recovery, parry-deflect recoil + ribbon clang whip, quadratic-falloff radial shockwaves (`r == 0` safe), unconditionally stable Backward-Euler weapon/ribbon spring inertia, exact-resume hitstop time-dilation, static `inv_mass == 0` preservation, and `b_aux` `(eff_vx, eff_vy, eff_vz, hitstop_freeze)` export (`0` CPU locks). |
+
 ---
 
 ## 5. Showcase Application (`app/ANEPhysicsApp.mm` & `app/ANEPhysicsShaders.h`)
@@ -287,7 +297,8 @@ All private `AppleNeuralEngine.framework` interaction is localized inside `engin
 
 | Make Target | Source File | What It Verifies on Live ANE Silicon |
 |---|---|---|
-| `make verify-code-tester` | `tests/verify_code_tester.mm` | 58 pass/fail regression & Principal-Engine gates + 1 informational lifecycle sanity check: runtime selector/generation probing, IORegistry power enumeration, N-lane bus aliasing/overflow/pre-flight event validation, handle churn (240 cycles), seeded bus & scalar fuzzing + atomic rollback, domain symmetry, 60-step bitwise determinism + save/reload roundtrip, hot-path 0-lock latency + concurrent telemetry, M6 zero-copy plane layout/command wave/autonomous fog emitter, and FP16 edge-case numerics across all solvers. |
+| `make verify-code-tester` | `tests/verify_code_tester.mm` | 60 pass/fail regression & Principal-Engine gates + 1 informational lifecycle sanity check: runtime selector/generation probing, IORegistry power enumeration, N-lane bus aliasing/overflow/pre-flight event validation, handle churn (240 cycles), seeded bus & scalar fuzzing + atomic rollback, domain symmetry, 60-step bitwise determinism + save/reload roundtrip, hot-path 0-lock latency + concurrent telemetry, M6 zero-copy plane layout/command wave/autonomous fog emitter, M8 `SPWorldBus(32,33)` async HW-fenced character/combat chaining + 60-tick determinism/hostile-NaN sanitization, and FP16 edge-case numerics across all solvers. |
+| `make verify-character-combat` | `tests/verify_character_combat.c` | Pure-C11 (`-std=c11 -Wall -Wextra -Wpedantic -Werror`) live ANE suite verifying `sp_create_character_motion_3d` & `sp_create_combat_dynamics_3d` (`0` steady-state CPU locks, 360° normalization, smooth accel/braking, slope/steep-slide, jump/double-jump, dodge vs lunge, water drag, knockback, pull clamp, launch+landing, parry, shockwave, ribbon spring, hitstop freeze & exact resume, `sp_link_kernels` NPU-to-NPU coupling, `SPWorldBus(32,33)`, 640-tick finite stress, and `< 0.5 ms` ANE latency). |
 | `make verify-foliage` | `tests/verify_foliage_pond_coupling.mm` | Hardware-fenced NPU-to-NPU foliage→pond ripple coupling (`0` CPU locks), dry-leaf gust lift vs wet-petal floating retention, under-bridge floating clearance, pause freeze, extreme FP16 phase safety, self-link rejection, `NULL` unbind, and 300-step stability + wind-drifted volumetric fog. |
 | `make verify-sdk` | `tests/verify_c_sdk.c` | Pure-C11 (`-std=c11`) link & execution proof against `build/libstarphysics.a` (`SPTiledWorld` migration, 2.1M streamed particles, XPBD, CCD, dynamic trimesh). |
 | `make verify` | `tests/verify_ane_only.mm` | Core 8-part fail-closed & Dual-ANE verification (wave, cloth, rigid, blast, power states). |

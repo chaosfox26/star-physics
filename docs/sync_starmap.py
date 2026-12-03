@@ -268,7 +268,7 @@ def parse_code_map(rel_path: str) -> Dict[str, object]:
             m = re.search(r"`([A-Za-z_][A-Za-z0-9_]*)", cells[0])
             if m:
                 helpers.append((m.group(1), cells[1]))
-        elif section.startswith("4.") and subsection.startswith(("4.2", "4.3", "4.4", "4.5", "4.6")) and len(cells) >= 3:
+        elif section.startswith("4.") and subsection.startswith(("4.2", "4.3", "4.4", "4.5", "4.6", "4.7")) and len(cells) >= 3:
             sym = strip_backticks(cells[0])
             if sym.startswith("physics_compile_"):
                 compilers[sym] = {"shape": cells[1].replace("`", "").strip(), "desc": cells[2]}
@@ -347,6 +347,7 @@ def parse_shaders(rel_path: str) -> List[Tuple[str, str, int, str]]:
 def pick_test_for_symbol(sym: str, suites: Dict[str, Dict[str, str]]) -> Tuple[str, str]:
     s = sym.lower()
     rules = [
+        (("character_motion", "combat_dynamics"), "verify-character-combat"),
         (("foliage", "pond", "link_kernels", "aux_output", "ext_input", "compile_mil_ex"), "verify-foliage"),
         (("wet_body", "wet_cloth", "wet_hair", "acoustic"), "verify-wet-hair-audio"),
         (("multigrid", "qtt", "koopman", "parareal", "radiative_gi"), "verify-moonshots"),
@@ -377,7 +378,7 @@ def collect_repo_files(make_suites: List[Tuple[str, int, str, str]]) -> List[Dic
         "engine/physics_mil_compiler.h", "engine/physics_mil_common.h",
         "engine/physics_mil_classic.mm", "engine/physics_mil_geometry.mm",
         "engine/physics_mil_continuum.mm", "engine/physics_mil_wet_audio.mm",
-        "engine/physics_mil_moonshots.mm",
+        "engine/physics_mil_moonshots.mm", "engine/physics_mil_character_combat.mm",
         "app/ANEPhysicsApp.mm", "app/ANEPhysicsShaders.h",
     ]
     for folder in ("include", "engine", "app"):

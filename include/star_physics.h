@@ -64,7 +64,9 @@ typedef enum {
     SP_MOD_KOOPMAN_PHNN = 29,
     SP_MOD_PARAREAL_FINE = 30,
     SP_MOD_RADIATIVE_GI = 31,
-    SP_MOD_COUNT = 32
+    SP_MOD_CHARACTER_MOTION_3D = 32,
+    SP_MOD_COMBAT_DYNAMICS_3D = 33,
+    SP_MOD_COUNT = 34
 } SPModuleKind;
 
 typedef struct {
@@ -169,6 +171,55 @@ typedef struct {
     size_t total_bytes;
 } SPPlaneLayout;
 
+typedef struct {
+    float dt;
+    float gravity;
+    float half_arena;
+    float base_speed;
+    float ground_accel;
+    float ground_brake;
+    float air_accel;
+    float air_drag;
+    float jump_velocity;
+    float double_jump_velocity;
+    float max_air_jumps;
+    float min_walkable_ny;
+    float slope_uphill_penalty;
+    float min_uphill_scale;
+    float dodge_speed;
+    float dodge_duration;
+    float dodge_drag;
+    float lunge_speed;
+    float lunge_duration;
+    float lunge_drag;
+    float water_drag;
+    float water_speed_penalty;
+} SPCharacterMotionConfig;
+
+typedef struct {
+    float dt;
+    float gravity;
+    float half_arena;
+    float knockback_speed;
+    float knockback_duration;
+    float knockback_friction;
+    float pull_max_speed;
+    float pull_duration;
+    float pull_stop_radius;
+    float launch_horiz_speed;
+    float launch_vert_speed;
+    float launch_recovery_duration;
+    float launch_land_friction;
+    float air_drag;
+    float parry_recoil_speed;
+    float parry_stagger_duration;
+    float ribbon_stiffness;
+    float ribbon_damping;
+    float ribbon_coupling;
+    float ribbon_gravity;
+    float ribbon_max_len;
+} SPCombatDynamicsConfig;
+
 bool sp_init(void);
 SPRuntimeStatus sp_get_runtime_status(void);
 SPHardwareInfo sp_get_hardware_info(void);
@@ -243,6 +294,10 @@ SPKernel *sp_create_wave_2d(int size, int substeps, char *err_buf, size_t err_si
 SPKernel *sp_create_wave_cmd_2d(int size, int substeps, char *err_buf, size_t err_size);
 SPKernel *sp_create_pond_wave_2d(int size, int substeps, float damping, float c2, float ripple_power, float ripple_radius, char *err_buf, size_t err_size);
 SPKernel *sp_create_foliage_drift_3d(int grid_h, int grid_w, const SPFoliageConfig *cfg, const SPFoliageSpec *specs, int num_specs, char *err_buf, size_t err_size);
+SPCharacterMotionConfig sp_character_motion_config_default(void);
+SPCombatDynamicsConfig sp_combat_dynamics_config_default(void);
+SPKernel *sp_create_character_motion_3d(int grid_h, int grid_w, const SPCharacterMotionConfig *cfg, char *err_buf, size_t err_size);
+SPKernel *sp_create_combat_dynamics_3d(int grid_h, int grid_w, const SPCombatDynamicsConfig *cfg, char *err_buf, size_t err_size);
 SPKernel *sp_create_blast_2d(int size, int substeps, char *err_buf, size_t err_size);
 
 SPTiledWorld *sp_tiled_create(int grid_x, int grid_z, int bodies_per_tile, float tile_span, float dt, float floor_y, float gravity, char *err_buf, size_t err_size);
