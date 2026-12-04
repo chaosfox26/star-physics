@@ -764,6 +764,181 @@ int main(void) {
         }
     }
 
+    {
+        printf("[6] FP16 Range Regression: Weather domain_half_xz=256 Corners (Clear & Tornado) + Ecosystem Player >220m...\n");
+        SPWeatherSimConfig wcfg_max = sp_weather_sim_config_default();
+        wcfg_max.domain_half_xz = 256.0f;
+        SPKernel *wk_max = sp_create_weather_sim_3d(GRID_H, GRID_W, &wcfg_max, err, sizeof(err));
+        if (!wk_max) {
+            fprintf(stderr, "FAIL [6]: sp_create_weather_sim_3d(domain_half_xz=256) failed: %s\n", err);
+            fails++;
+        } else {
+            static const float kCorners240[4][2] = {
+                { 240.0f,  240.0f}, {-240.0f,  240.0f},
+                { 240.0f, -240.0f}, {-240.0f, -240.0f}
+            };
+            static const float kCorners255[4][2] = {
+                { 255.0f,  255.0f}, {-255.0f,  255.0f},
+                { 255.0f, -255.0f}, {-255.0f, -255.0f}
+            };
+
+            init_weather_state(wst, wcfg_max.domain_half_xz, wcfg_max.domain_height, wcfg_max.ground_y);
+            for (int i = 0; i < 32; i++) {
+                st_set(wst, 0, i, kCorners240[i & 3][0]);
+                st_set(wst, 1, i, 5.0f + (float)(i & 7));
+                st_set(wst, 2, i, kCorners240[i & 3][1]);
+                st_set(wst, 3, i, 0.0f); st_set(wst, 4, i, 0.0f); st_set(wst, 5, i, 0.0f);
+            }
+            for (int i = 32; i < 64; i++) {
+                st_set(wst, 0, i, kCorners255[i & 3][0]);
+                st_set(wst, 1, i, 6.0f + (float)(i & 7));
+                st_set(wst, 2, i, kCorners255[i & 3][1]);
+                st_set(wst, 3, i, 0.0f); st_set(wst, 4, i, 0.0f); st_set(wst, 5, i, 0.0f);
+            }
+            for (int i = 64; i < 128; i++) {
+                float ang = (float)(i - 64) * (6.2831853f / 64.0f);
+                float rad = 2.5f + 9.5f * fmodf((float)(i + 1) * 0.61803399f, 1.0f);
+                st_set(wst, 0, i, cosf(ang) * rad);
+                st_set(wst, 1, i, 2.0f + 8.0f * fmodf((float)(i + 5) * 0.38196601f, 1.0f));
+                st_set(wst, 2, i, sinf(ang) * rad);
+                st_set(wst, 3, i, 0.0f); st_set(wst, 4, i, 0.0f); st_set(wst, 5, i, 0.0f);
+            }
+            sp_write_state_f32(wk_max, wst, STATE_ELEMS);
+
+            SPCommandPacket wcmd;
+            memset(&wcmd, 0, sizeof(wcmd));
+            wcmd.dt_scale = 1.0f;
+            wcmd.flags = 0.0f;
+            wcmd.blast_power = 0.0f;
+            wcmd.wind_x = 3.0f;
+            wcmd.wind_z = -2.0f;
+            sp_write_cmd(wk_max, &wcmd);
+            sp_reset_cpu_state_lock_count();
+            int step_ok = 1;
+            for (int t = 0; t < 30; t++) {
+                if (sp_step(wk_max, err, sizeof(err)) < 0.0) { step_ok = 0; break; }
+            }
+            uint64_t locks_clear256 = sp_get_cpu_state_lock_count();
+            sp_read_state_f32(wk_max, wst, STATE_ELEMS);
+            sp_read_aux_output_f32(wk_max, waux, AUX_ELEMS);
+            int clear256_finite = check_all_finite(wst, STATE_ELEMS) && check_all_finite(waux, AUX_ELEMS);
+
+            init_weather_state(wst, wcfg_max.domain_half_xz, wcfg_max.domain_height, wcfg_max.ground_y);
+            for (int i = 0; i < 32; i++) {
+                st_set(wst, 0, i, kCorners240[i & 3][0]);
+                st_set(wst, 1, i, 5.0f + (float)(i & 7));
+                st_set(wst, 2, i, kCorners240[i & 3][1]);
+                st_set(wst, 3, i, 0.0f); st_set(wst, 4, i, 0.0f); st_set(wst, 5, i, 0.0f);
+            }
+            for (int i = 32; i < 64; i++) {
+                st_set(wst, 0, i, kCorners255[i & 3][0]);
+                st_set(wst, 1, i, 6.0f + (float)(i & 7));
+                st_set(wst, 2, i, kCorners255[i & 3][1]);
+                st_set(wst, 3, i, 0.0f); st_set(wst, 4, i, 0.0f); st_set(wst, 5, i, 0.0f);
+            }
+            for (int i = 64; i < 128; i++) {
+                float ang = (float)(i - 64) * (6.2831853f / 64.0f);
+                float rad = 2.5f + 9.5f * fmodf((float)(i + 1) * 0.61803399f, 1.0f);
+                st_set(wst, 0, i, cosf(ang) * rad);
+                st_set(wst, 1, i, 2.0f + 8.0f * fmodf((float)(i + 5) * 0.38196601f, 1.0f));
+                st_set(wst, 2, i, sinf(ang) * rad);
+                st_set(wst, 3, i, 0.0f); st_set(wst, 4, i, 0.0f); st_set(wst, 5, i, 0.0f);
+            }
+            sp_write_state_f32(wk_max, wst, STATE_ELEMS);
+
+            memset(&wcmd, 0, sizeof(wcmd));
+            wcmd.dt_scale = 1.0f;
+            wcmd.flags = 6.0f;
+            wcmd.blast_power = 1.0f;
+            wcmd.blast_radius = 12.0f;
+            sp_write_cmd(wk_max, &wcmd);
+            sp_reset_cpu_state_lock_count();
+            for (int t = 0; t < 45; t++) {
+                if (sp_step(wk_max, err, sizeof(err)) < 0.0) { step_ok = 0; break; }
+            }
+            uint64_t locks_torn256 = sp_get_cpu_state_lock_count();
+            sp_read_state_f32(wk_max, wst, STATE_ELEMS);
+            sp_read_aux_output_f32(wk_max, waux, AUX_ELEMS);
+            int torn256_finite = check_all_finite(wst, STATE_ELEMS) && check_all_finite(waux, AUX_ELEMS);
+
+            float torn256_ang_mom = 0.0f, torn256_inner_vy = 0.0f;
+            int torn256_inner_cnt = 0;
+            for (int i = 64; i < 128; i++) {
+                float rx = st_get(wst, 0, i);
+                float rz = st_get(wst, 2, i);
+                float vx = st_get(wst, 3, i);
+                float vy = st_get(wst, 4, i);
+                float vz = st_get(wst, 5, i);
+                torn256_ang_mom += (rx * vz - rz * vx);
+                if (hypotf(rx, rz) < 12.0f) {
+                    torn256_inner_vy += vy;
+                    torn256_inner_cnt++;
+                }
+            }
+            torn256_ang_mom /= 64.0f;
+            torn256_inner_vy = torn256_inner_cnt > 0 ? (torn256_inner_vy / (float)torn256_inner_cnt) : 0.0f;
+            sp_destroy_kernel(wk_max);
+
+            init_ecosystem_state(est);
+            st_set(est, 0, SLOTS - 1, -240.0f);
+            st_set(est, 1, SLOTS - 1, 0.05f);
+            st_set(est, 2, SLOTS - 1, -240.0f);
+            float min_pl_dist = 1e9f;
+            const float far_px = 240.0f, far_py = 120.0f, far_pz = 240.0f;
+            for (int i = 0; i < SLOTS; i++) {
+                float dx = st_get(est, 0, i) - far_px;
+                float dy = st_get(est, 1, i) - far_py;
+                float dz = st_get(est, 2, i) - far_pz;
+                float d = sqrtf(dx * dx + dy * dy + dz * dz);
+                if (d < min_pl_dist) min_pl_dist = d;
+            }
+            sp_write_state_f32(ek, est, STATE_ELEMS);
+
+            SPCommandPacket ecmd;
+            memset(&ecmd, 0, sizeof(ecmd));
+            ecmd.dt_scale = 1.0f;
+            ecmd.blast_x = far_px;
+            ecmd.blast_y = far_py;
+            ecmd.blast_z = far_pz;
+            ecmd.blast_power = 1.5f;
+            ecmd.blast_radius = 64.0f;
+            ecmd.quake_phase = 0.50f;
+            ecmd.flags = 1.0f;
+            sp_write_cmd(ek, &ecmd);
+            sp_reset_cpu_state_lock_count();
+            for (int t = 0; t < 60; t++) {
+                if (sp_step(ek, err, sizeof(err)) < 0.0) { step_ok = 0; break; }
+            }
+            uint64_t locks_eco_far = sp_get_cpu_state_lock_count();
+            sp_read_state_f32(ek, est, STATE_ELEMS);
+            int eco_far_finite = check_all_finite(est, STATE_ELEMS);
+            int eco_far_bounds_bad = 0, eco_far_head_bad = 0;
+            for (int i = 0; i < SLOTS; i++) {
+                float px = st_get(est, 0, i), pz = st_get(est, 2, i);
+                float hx = st_get(est, 7, i), hz = st_get(est, 9, i), hr = st_get(est, 10, i);
+                if (hypotf(px - hx, pz - hz) > hr * 1.25f + 0.15f) eco_far_bounds_bad++;
+                float hl = hypotf(st_get(est, 11, i), st_get(est, 12, i));
+                if (!isfinite(hl) || fabsf(hl - 1.0f) > 0.05f) eco_far_head_bad++;
+            }
+
+            printf("    Weather dom=256 Clear finite=%d (locks=%llu) | Tornado finite=%d L_y=%.1f innerVy=%.2f (locks=%llu)\n",
+                   clear256_finite, (unsigned long long)locks_clear256,
+                   torn256_finite, torn256_ang_mom, torn256_inner_vy, (unsigned long long)locks_torn256);
+            printf("    Ecosystem player@(240,120,240) minDist=%.1fm>220m: finite=%d boundsBad=%d headBad=%d (locks=%llu)\n",
+                   min_pl_dist, eco_far_finite, eco_far_bounds_bad, eco_far_head_bad, (unsigned long long)locks_eco_far);
+
+            if (!step_ok || locks_clear256 != 0 || locks_torn256 != 0 || locks_eco_far != 0 ||
+                !clear256_finite || !torn256_finite || !eco_far_finite ||
+                torn256_ang_mom < 10.0f || torn256_inner_vy < 1.0f ||
+                min_pl_dist <= 220.0f || eco_far_bounds_bad != 0 || eco_far_head_bad != 0) {
+                fprintf(stderr, "FAIL [6]: FP16 range regression (dom=256 weather or >220m ecosystem) failed!\n");
+                fails++;
+            } else {
+                printf("    PASS [6]: Weather dom=256 corners (Clear & Tornado) & Ecosystem >220m player distance 100%% finite (0 locks)!\n\n");
+            }
+        }
+    }
+
     sp_destroy_kernel(ek);
     sp_destroy_kernel(wk);
     free(wst);

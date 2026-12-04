@@ -86,6 +86,10 @@ ANEKernel *physics_compile_weather_sim_3d(
 
         const float domSpan = 2.0f * cfg->domainHalfXZ;
         const float defVRad = fmaxf(2.0f, fminf(64.0f, 0.40f * cfg->domainHalfXZ));
+        const float rScale = fmaxf(cfg->domainHalfXZ / 32.0f, 1.0f);
+        const float invRScale = 1.0f / rScale;
+        const float rSafeNorm = 0.25f * invRScale;
+        const float r2EpsNorm = fmaxf(0.0005f * invRScale * invRScale, 0.0001f);
 
         NSMutableString *mil = [NSMutableString stringWithUTF8String:MIL_HEADER];
         [mil appendFormat:
@@ -167,6 +171,9 @@ ANEKernel *physics_compile_weather_sim_3d(
         addC("c_dom_h", cfg->domainHalfXZ);
         addC("c_dom_sp", domSpan);
         addC("c_dom_isp", 1.0f / domSpan);
+        addC("c_r_inv", invRScale);
+        addC("c_rsafe_n", rSafeNorm);
+        addC("c_r2_eps", r2EpsNorm);
         addC("c_dom_y", cfg->domainHeight);
         addC("c_gndy", cfg->groundY);
         addC("c_rfall", cfg->rainFallSpeed);
@@ -360,25 +367,28 @@ ANEKernel *physics_compile_weather_sim_3d(
 
         NSString *rx0 = wrapXZ(B.bin("sub", S1, px0c, cx));
         NSString *rz0 = wrapXZ(B.bin("sub", S1, pz0c, cz));
-        NSString *r2 = B.bin("add", S1, B.bin("mul", S1, rx0, rx0), B.bin("mul", S1, rz0, rz0));
-        NSString *rDist = B.un("sqrt", S1, B.bin("add", S1, r2, @"c_eps"));
-        NSString *rSafe = B.bin("maximum", S1, rDist, @"c_025");
-        NSString *urx = B.bin("real_div", S1, rx0, rSafe);
-        NSString *urz = B.bin("real_div", S1, rz0, rSafe);
+        NSString *rxN = B.bin("mul", S1, rx0, @"c_r_inv");
+        NSString *rzN = B.bin("mul", S1, rz0, @"c_r_inv");
+        NSString *vRadN = B.bin("mul", S1, vRad, @"c_r_inv");
+        NSString *r2N = B.bin("add", S1, B.bin("mul", S1, rxN, rxN), B.bin("mul", S1, rzN, rzN));
+        NSString *rDistN = B.un("sqrt", S1, B.bin("add", S1, r2N, @"c_r2_eps"));
+        NSString *rSafeN = B.bin("maximum", S1, rDistN, @"c_rsafe_n");
+        NSString *urx = B.bin("real_div", S1, rxN, rSafeN);
+        NSString *urz = B.bin("real_div", S1, rzN, rSafeN);
         NSString *utx = B.negate(S1, urz, @"c_neg1");
         NSString *utz = urx;
 
-        NSString *vCoreDen = B.bin("add", S1, rSafe, B.bin("mul", S1, vRad, @"c_035"));
-        NSString *vOutDen = B.bin("add", S1, rSafe, vRad);
-        NSString *ringW = B.clip(S1, B.bin("mul", S1, B.bin("mul", S1, B.bin("real_div", S1, rSafe, vCoreDen), B.bin("real_div", S1, vRad, vOutDen)), @"c_2p5"), "z_lo", "rw_hi");
+        NSString *vCoreDen = B.bin("add", S1, rSafeN, B.bin("mul", S1, vRadN, @"c_035"));
+        NSString *vOutDen = B.bin("add", S1, rSafeN, vRadN);
+        NSString *ringW = B.clip(S1, B.bin("mul", S1, B.bin("mul", S1, B.bin("real_div", S1, rSafeN, vCoreDen), B.bin("real_div", S1, vRadN, vOutDen)), @"c_2p5"), "z_lo", "rw_hi");
         NSString *tornEff = B.bin("mul", S1, mTorn, B.bin("maximum", S1, intS1, @"c_035"));
         NSString *aTan = B.bin("mul", S1, B.bin("mul", S1, @"c_tswirl", ringW), tornEff);
-        NSString *rWall = B.bin("mul", S1, vRad, @"c_025");
-        NSString *rErr = B.clip(S1, B.bin("real_div", S1, B.bin("sub", S1, rDist, rWall), vRad), "r_lo", "o_hi");
+        NSString *rWallN = B.bin("mul", S1, vRadN, @"c_025");
+        NSString *rErr = B.clip(S1, B.bin("real_div", S1, B.bin("sub", S1, rDistN, rWallN), vRadN), "r_lo", "o_hi");
         NSString *aRad = B.bin("mul", S1, B.negate(S1, B.bin("mul", S1, B.bin("mul", S1, rErr, @"c_tswirl"), @"c_045"), @"c_neg1"), tornEff);
         NSString *aTornX = B.bin("add", S1, B.bin("mul", S1, utx, aTan), B.bin("mul", S1, urx, aRad));
         NSString *aTornZ = B.bin("add", S1, B.bin("mul", S1, utz, aTan), B.bin("mul", S1, urz, aRad));
-        NSString *upW = B.clip(S1, B.bin("real_div", S1, vRad, B.bin("add", S1, rDist, B.bin("mul", S1, vRad, @"c_half"))), "z_lo", "up_hi");
+        NSString *upW = B.clip(S1, B.bin("real_div", S1, vRadN, B.bin("add", S1, rDistN, B.bin("mul", S1, vRadN, @"c_half"))), "z_lo", "up_hi");
         NSString *aTornY = B.bin("mul", S1, B.bin("mul", S1, @"c_tup", upW), tornEff);
 
         NSString *vFall = B.bin("add", S1,
@@ -722,8 +732,10 @@ ANEKernel *physics_compile_ecosystem_boids_3d(
         addS("hr_hi", 128.0f);
         addS("fr_lo", 0.5f);
         addS("fr_hi", 64.0f);
-        addS("rel_lo", -256.0f);
-        addS("rel_hi", 256.0f);
+        addS("rel_lo", -160.0f);
+        addS("rel_hi", 160.0f);
+        addS("prel_lo", -128.0f);
+        addS("prel_hi", 128.0f);
         addS("ry_lo", -128.0f);
         addS("ry_hi", 128.0f);
         addS("act_lo", 0.20f);
@@ -847,9 +859,9 @@ ANEKernel *physics_compile_ecosystem_boids_3d(
         NSString *stormShelt = B.clip(S1, B.bin("mul", S1, storm, @"c_135"), "z_lo", "o_hi");
         NSString *shelterW = B.clip(S1, B.bin("maximum", S1, stormShelt, restSeek), "z_lo", "o_hi");
 
-        NSString *pdx = B.clip(S1, B.bin("sub", S1, px0c, plX), "rel_lo", "rel_hi");
+        NSString *pdx = B.clip(S1, B.bin("sub", S1, px0c, plX), "prel_lo", "prel_hi");
         NSString *pdy = B.clip(S1, B.bin("sub", S1, py0c, plY), "ry_lo", "ry_hi");
-        NSString *pdz = B.clip(S1, B.bin("sub", S1, pz0c, plZ), "rel_lo", "rel_hi");
+        NSString *pdz = B.clip(S1, B.bin("sub", S1, pz0c, plZ), "prel_lo", "prel_hi");
         NSString *pDist = B.un("sqrt", S1, B.bin("add", S1, B.bin("add", S1, B.bin("add", S1, B.bin("mul", S1, pdx, pdx), B.bin("mul", S1, pdy, pdy)), B.bin("mul", S1, pdz, pdz)), @"c_eps"));
         NSString *pdh2 = B.bin("add", S1, B.bin("mul", S1, pdx, pdx), B.bin("mul", S1, pdz, pdz));
         NSString *pdh = B.bin("maximum", S1, B.un("sqrt", S1, B.bin("add", S1, pdh2, @"c_eps")), @"c_005");
