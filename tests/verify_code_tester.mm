@@ -2051,6 +2051,176 @@ int main() {
             sp_destroy_kernel(c1); sp_destroy_kernel(c2);
         }
 
+        {
+            SPSceneManifest man = sp_scene_manifest_default(0);
+            SPWorldBus *bus = sp_bus_create(&man, err, sizeof(err));
+            if (!bus ||
+                !sp_bus_load_module(bus, SP_MOD_WEATHER_SIM_3D, err, sizeof(err)) ||
+                !sp_bus_load_module(bus, SP_MOD_ECOSYSTEM_BOIDS_3D, err, sizeof(err))) {
+                printf("FAIL [M9-WEATHER-ECO-BUS]: bus load failed (%s)\n", err);
+                if (bus) sp_bus_destroy(bus);
+                fails++;
+            } else {
+                SPKernel *wk = sp_bus_get_kernel(bus, SP_MOD_WEATHER_SIM_3D);
+                SPKernel *ek = sp_bus_get_kernel(bus, SP_MOD_ECOSYSTEM_BOIDS_3D);
+                SPPlaneLayout layW{}, layE{};
+                bool layOk = sp_get_plane_layout(wk, 16, 16, 32, &layW) &&
+                             sp_get_plane_layout(ek, 16, 16, 32, &layE) &&
+                             layW.plane_bytes == 1024 && layE.plane_bytes == 1024;
+                bool linkOk = sp_link_kernels(wk, ek);
+
+                const size_t N = 16 * 32;
+                std::vector<float> wst(16 * N, 0.0f), est(16 * N, 0.0f);
+                for (size_t i = 0; i < N; i++) {
+                    wst[1 * N + i] = 8.0f;
+                    wst[11 * N + i] = 0.4f;
+                    est[0 * N + i] = 10.0f;
+                    est[1 * N + i] = 10.0f;
+                    est[6 * N + i] = (float)(i % 4);
+                    est[10 * N + i] = 14.0f;
+                    est[12 * N + i] = 1.0f;
+                }
+                sp_write_state_f32(wk, wst.data(), wst.size());
+                sp_write_state_f32(ek, est.data(), est.size());
+
+                void *pa = NULL, *pb = NULL;
+                size_t abytes = 0;
+                int cidx = 0;
+                sp_get_zero_copy_buffers(wk, &pa, &pb, &abytes, &cidx);
+                id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+                id<MTLBuffer> bufW = [dev newBufferWithBytesNoCopy:pa length:abytes options:MTLResourceStorageModeShared deallocator:nil];
+                MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Float width:layW.width height:layW.height mipmapped:NO];
+                td.usage = MTLTextureUsageShaderRead;
+                td.storageMode = MTLStorageModeShared;
+                id<MTLTexture> texW = [bufW newTextureWithDescriptor:td offset:0 bytesPerRow:layW.row_bytes];
+
+                id<MTLSharedEvent> ev = [dev newSharedEvent];
+                uint64_t seq = 0;
+                sp_reset_cpu_state_lock_count();
+
+                SPCommandPacket cmd{};
+                cmd.dt_scale = 1.0f;
+                cmd.blast_power = 1.0f;
+                cmd.wind_x = 10.0f;
+                cmd.flags = 2.0f;
+                sp_bus_set_command(bus, &cmd);
+                bool asyncOk = true;
+                SPBusLaneDispatch lanes[2] = {
+                    {SP_MOD_WEATHER_SIM_3D, 1, (__bridge void *)ev, &seq},
+                    {SP_MOD_ECOSYSTEM_BOIDS_3D, 1, (__bridge void *)ev, &seq},
+                };
+                for (int f = 0; f < 25 && asyncOk; f++) {
+                    asyncOk = sp_bus_step_lanes_async_metal(bus, lanes, 2, NULL, 0, err, sizeof(err));
+                }
+                bool waited = asyncOk && [ev waitUntilSignaledValue:seq timeoutMS:2000];
+                uint64_t locks = sp_get_cpu_state_lock_count();
+
+                sp_read_state_f32(wk, wst.data(), wst.size());
+                sp_read_state_f32(ek, est.data(), est.size());
+                std::vector<float> aux(4 * N, 0.0f);
+                sp_read_aux_output_f32(wk, aux.data(), aux.size());
+                int bad = 0;
+                for (float v : wst) if (!isfinite(v)) bad++;
+                for (float v : est) if (!isfinite(v)) bad++;
+                for (float v : aux) if (!isfinite(v)) bad++;
+                float wet0 = aux[0];
+                float chg0 = aux[3 * N + 0];
+
+                sp_bind_ext_input_surface(ek, NULL);
+                sp_bus_destroy(bus);
+
+                if (!layOk || !linkOk || !texW || !waited || locks != 0 || bad != 0 || wet0 < 0.01f || chg0 < 0.01f) {
+                    printf("FAIL [M9-WEATHER-ECO-BUS]: lay=%d link=%d tex=%d wait=%d locks=%llu bad=%d wet=%.4f chg=%.4f err='%s'\n",
+                           layOk, linkOk, texW != nil, waited, (unsigned long long)locks, bad, wet0, chg0, err);
+                    fails++;
+                } else {
+                    printf("PASS [M9-WEATHER-ECO-BUS]: 25 async HW-fenced linked frames on SPWorldBus(34,35) (0 CPU locks, wet=%.3f chg=%.3f)\n",
+                           wet0, chg0);
+                }
+            }
+        }
+
+        {
+            const size_t N = 8 * 32;
+            SPKernel *w1 = sp_create_weather_sim_3d(8, 32, NULL, err, sizeof(err));
+            SPKernel *w2 = sp_create_weather_sim_3d(8, 32, NULL, err, sizeof(err));
+            SPKernel *e1 = sp_create_ecosystem_boids_3d(8, 32, NULL, err, sizeof(err));
+            SPKernel *e2 = sp_create_ecosystem_boids_3d(8, 32, NULL, err, sizeof(err));
+            if (!w1 || !w2 || !e1 || !e2) {
+                printf("FAIL [M9-WEATHER-ECO-DET]: compile failed (%s)\n", err);
+                fails++;
+            } else {
+                std::vector<float> ws1(16 * N, 0.0f), ws2(16 * N, 0.0f), es1(16 * N, 0.0f), es2(16 * N, 0.0f);
+                for (size_t i = 0; i < N; i++) {
+                    ws1[0 * N + i] = (float)(i % 16) - 8.0f;
+                    ws1[1 * N + i] = 6.0f + (float)(i % 8);
+                    ws1[2 * N + i] = (float)(i / 16) - 8.0f;
+                    ws1[11 * N + i] = 0.5f;
+                    es1[0 * N + i] = 5.0f;
+                    es1[1 * N + i] = 8.0f;
+                    es1[6 * N + i] = (float)(i % 4);
+                    es1[10 * N + i] = 12.0f;
+                    es1[12 * N + i] = 1.0f;
+                }
+                ws2 = ws1; es2 = es1;
+                sp_write_state_f32(w1, ws1.data(), ws1.size());
+                sp_write_state_f32(w2, ws2.data(), ws2.size());
+                sp_write_state_f32(e1, es1.data(), es1.size());
+                sp_write_state_f32(e2, es2.data(), es2.size());
+
+                bool ok = true;
+                for (int t = 0; t < 60 && ok; t++) {
+                    SPCommandPacket wc{}, ec{};
+                    wc.dt_scale = 1.0f; wc.flags = (float)((t / 10) % 7);
+                    wc.blast_power = (wc.flags > 0.5f) ? 0.9f : 0.0f;
+                    wc.wind_x = 6.0f * cosf((float)t * 0.1f);
+                    wc.wind_z = 6.0f * sinf((float)t * 0.1f);
+                    ec.dt_scale = 1.0f; ec.blast_x = 3.0f; ec.blast_power = 1.2f;
+                    ec.quake_amp = (t >= 30) ? 0.8f : 0.0f;
+                    ec.quake_phase = (float)t / 60.0f; ec.flags = 1.0f;
+                    sp_write_cmd(w1, &wc); sp_write_cmd(w2, &wc);
+                    sp_write_cmd(e1, &ec); sp_write_cmd(e2, &ec);
+                    if (sp_step(w1, err, sizeof(err)) < 0.0 || sp_step(w2, err, sizeof(err)) < 0.0 ||
+                        sp_step(e1, err, sizeof(err)) < 0.0 || sp_step(e2, err, sizeof(err)) < 0.0) ok = false;
+                }
+                sp_read_state_f32(w1, ws1.data(), ws1.size());
+                sp_read_state_f32(w2, ws2.data(), ws2.size());
+                sp_read_state_f32(e1, es1.data(), es1.size());
+                sp_read_state_f32(e2, es2.data(), es2.size());
+                int diffBits = 0;
+                for (size_t i = 0; i < ws1.size(); i++) if (memcmp(&ws1[i], &ws2[i], 4) != 0) diffBits++;
+                for (size_t i = 0; i < es1.size(); i++) if (memcmp(&es1[i], &es2[i], 4) != 0) diffBits++;
+
+                SPCommandPacket hostile{};
+                hostile.gravity_y = NAN; hostile.dt_scale = INFINITY;
+                hostile.blast_x = 1e9f; hostile.blast_y = -1e9f; hostile.blast_z = NAN;
+                hostile.blast_power = INFINITY; hostile.blast_radius = -5.0f;
+                hostile.quake_amp = 1e6f; hostile.quake_phase = -99.0f;
+                hostile.throttle = INFINITY; hostile.steer = -INFINITY; hostile.brake = NAN;
+                hostile.wind_x = 1e7f; hostile.wind_y = -1e7f; hostile.wind_z = NAN; hostile.flags = 42.0f;
+                sp_write_cmd(w1, &hostile);
+                sp_write_cmd(e1, &hostile);
+                if (sp_step(w1, err, sizeof(err)) < 0.0 || sp_step(e1, err, sizeof(err)) < 0.0) ok = false;
+                sp_read_state_f32(w1, ws1.data(), ws1.size());
+                sp_read_state_f32(e1, es1.data(), es1.size());
+                std::vector<float> aux(4 * N, 0.0f);
+                sp_read_aux_output_f32(w1, aux.data(), aux.size());
+                int hostileBad = 0;
+                for (float v : ws1) if (!isfinite(v)) hostileBad++;
+                for (float v : es1) if (!isfinite(v)) hostileBad++;
+                for (float v : aux) if (!isfinite(v)) hostileBad++;
+
+                if (!ok || diffBits != 0 || hostileBad != 0) {
+                    printf("FAIL [M9-WEATHER-ECO-DET]: ok=%d diffBits=%d hostileBad=%d\n", ok, diffBits, hostileBad);
+                    fails++;
+                } else {
+                    printf("PASS [M9-WEATHER-ECO-DET]: 60-tick bitwise determinism (0 diff bits) + hostile NaN/Inf cmd sanitization (0 bad)\n");
+                }
+            }
+            sp_destroy_kernel(w1); sp_destroy_kernel(w2);
+            sp_destroy_kernel(e1); sp_destroy_kernel(e2);
+        }
+
         printf("=== REPRODUCTION SUMMARY: %d FAILED CHECKS ===\n", fails);
         return fails > 0 ? 1 : 0;
     }

@@ -66,7 +66,9 @@ typedef enum {
     SP_MOD_RADIATIVE_GI = 31,
     SP_MOD_CHARACTER_MOTION_3D = 32,
     SP_MOD_COMBAT_DYNAMICS_3D = 33,
-    SP_MOD_COUNT = 34
+    SP_MOD_WEATHER_SIM_3D = 34,
+    SP_MOD_ECOSYSTEM_BOIDS_3D = 35,
+    SP_MOD_COUNT = 36
 } SPModuleKind;
 
 typedef struct {
@@ -220,6 +222,52 @@ typedef struct {
     float ribbon_max_len;
 } SPCombatDynamicsConfig;
 
+typedef struct {
+    float dt;
+    float domain_half_xz;
+    float domain_height;
+    float ground_y;
+    float rain_fall_speed;
+    float snow_fall_speed;
+    float hail_fall_speed;
+    float hail_bounce;
+    float air_drag;
+    float gust_turbulence;
+    float tornado_swirl;
+    float tornado_updraft;
+    float wetness_rate;
+    float dry_rate;
+    float snow_accum_rate;
+    float snow_melt_rate;
+    float drought_rate;
+    float charge_rate;
+    float blend_rate;
+} SPWeatherSimConfig;
+
+typedef struct {
+    float dt;
+    float half_world;
+    float aerial_speed;
+    float aquatic_speed;
+    float insect_speed;
+    float land_speed;
+    float max_accel;
+    float tether_stiffness;
+    float orbit_strength;
+    float flee_radius;
+    float flee_strength;
+    float curiosity_strength;
+    float shelter_strength;
+    float aerial_min_y;
+    float aerial_max_y;
+    float aquatic_min_y;
+    float aquatic_max_y;
+    float insect_min_y;
+    float insect_max_y;
+    float land_max_y;
+    float phase_rate;
+} SPEcosystemBoidsConfig;
+
 bool sp_init(void);
 SPRuntimeStatus sp_get_runtime_status(void);
 SPHardwareInfo sp_get_hardware_info(void);
@@ -296,8 +344,12 @@ SPKernel *sp_create_pond_wave_2d(int size, int substeps, float damping, float c2
 SPKernel *sp_create_foliage_drift_3d(int grid_h, int grid_w, const SPFoliageConfig *cfg, const SPFoliageSpec *specs, int num_specs, char *err_buf, size_t err_size);
 SPCharacterMotionConfig sp_character_motion_config_default(void);
 SPCombatDynamicsConfig sp_combat_dynamics_config_default(void);
+SPWeatherSimConfig sp_weather_sim_config_default(void);
+SPEcosystemBoidsConfig sp_ecosystem_boids_config_default(void);
 SPKernel *sp_create_character_motion_3d(int grid_h, int grid_w, const SPCharacterMotionConfig *cfg, char *err_buf, size_t err_size);
 SPKernel *sp_create_combat_dynamics_3d(int grid_h, int grid_w, const SPCombatDynamicsConfig *cfg, char *err_buf, size_t err_size);
+SPKernel *sp_create_weather_sim_3d(int grid_h, int grid_w, const SPWeatherSimConfig *cfg, char *err_buf, size_t err_size);
+SPKernel *sp_create_ecosystem_boids_3d(int grid_h, int grid_w, const SPEcosystemBoidsConfig *cfg, char *err_buf, size_t err_size);
 SPKernel *sp_create_blast_2d(int size, int substeps, char *err_buf, size_t err_size);
 
 SPTiledWorld *sp_tiled_create(int grid_x, int grid_z, int bodies_per_tile, float tile_span, float dt, float floor_y, float gravity, char *err_buf, size_t err_size);

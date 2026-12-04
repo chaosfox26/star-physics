@@ -2,11 +2,11 @@
 
 **Zero Core ML. Zero Metal compute shaders. Zero CPU physics fallback.**
 
-`Star Physics` compiles **49 distinct MIL 1.3 physics compilers** across **46 hardware-verified domains** (`18` public types, `100` C11 `sp_*` APIs, `46` `sp_create_*` constructors) directly to Apple Silicon's Dual Neural Engine via `AppleNeuralEngine.framework` (`_ANEInMemoryModel`), packaged both as a drop-in pure-C11 static library (`include/star_physics.h` + `build/libstarphysics.a`) and a lazy-loaded Retina 3D Metal showcase app (`/Applications/ANEPhysics.app`). State is shared **zero-copy** via page-aligned `IOSurface` → `MTLBuffer` / `MTLTexture` (`newBufferWithBytesNoCopy:` + `sp_get_plane_layout()`) with **true zero-CPU-roundtrip hardware sync** (`MTLSharedEvent` / `IOSurfaceSharedEvent`) and direct **NPU-to-NPU `b_aux` → `c_ext` kernel linking** (`sp_link_kernels()`).
+`Star Physics` compiles **51 distinct MIL 1.3 physics compilers** across **48 hardware-verified domains** (`20` public types, `104` C11 `sp_*` APIs, `48` `sp_create_*` constructors) directly to Apple Silicon's Dual Neural Engine via `AppleNeuralEngine.framework` (`_ANEInMemoryModel`), packaged both as a drop-in pure-C11 static library (`include/star_physics.h` + `build/libstarphysics.a`) and a lazy-loaded Retina 3D Metal showcase app (`/Applications/ANEPhysics.app`). State is shared **zero-copy** via page-aligned `IOSurface` → `MTLBuffer` / `MTLTexture` (`newBufferWithBytesNoCopy:` + `sp_get_plane_layout()`) with **true zero-CPU-roundtrip hardware sync** (`MTLSharedEvent` / `IOSurfaceSharedEvent`) and direct **NPU-to-NPU `b_aux` → `c_ext` kernel linking** (`sp_link_kernels()`).
 
 ## 🌌 Starmap Quest — Interactive API & Code GPS
 
-> *And so you don't get lost, we created **[Starmap Quest](docs/index.html)** — an interactive, turn-by-turn galactic code GPS covering all 18 public types, 100 C11 `sp_*` APIs, 49 MIL 1.3 compilers, 17 showcase modes, 28 Metal shaders, and 18 live silicon test suites (kept mechanically in zero-drift sync via `make sync-starmap` / `make check-maps`).*
+> *And so you don't get lost, we created **[Starmap Quest](docs/index.html)** — an interactive, turn-by-turn galactic code GPS covering all 20 public types, 104 C11 `sp_*` APIs, 51 MIL 1.3 compilers, 17 showcase modes, 28 Metal shaders, and 19 live silicon test suites (kept mechanically in zero-drift sync via `make sync-starmap` / `make check-maps`).*
 
 - **Online (GitHub Pages):** Enable **Settings → Pages → Deploy from `main` / `/docs`** to run Starmap Quest directly in any browser with live repository code browsing, street-sign routing, optional GPS voice guidance, printable directions, and shareable `#route=<symbol>` *"Let Me Starmap That For You"* guided tours.
 - **Offline (Zero Dependencies):** Open [`docs/index.html`](docs/index.html) directly in your browser (click **Attach Local Repo** to inspect every full source file offline with zero server and zero internet).
@@ -16,14 +16,14 @@
 
 - **🛣️ Interstate C11 (Public SDK Ave):** [`include/star_physics.h`](include/star_physics.h) · Full caller contract in [`API_MAP.md`](API_MAP.md)
 - **↗️ Exit 1 — World Bus & Facade Pkwy:** [`engine/star_physics.mm`](engine/star_physics.mm) (`SPTiledWorld`, `SPParticleStream`, zero-alloc N-lane `SPWorldBus`, `sp_link_kernels`)
-- **⚙️ Exit 2 — MIL 1.3 Solver District (49 Compilers):** [`physics_mil_common.h`](engine/physics_mil_common.h) · [`classic`](engine/physics_mil_classic.mm) · [`geometry`](engine/physics_mil_geometry.mm) · [`continuum`](engine/physics_mil_continuum.mm) · [`wet_audio`](engine/physics_mil_wet_audio.mm) · [`moonshots`](engine/physics_mil_moonshots.mm) · [`character_combat`](engine/physics_mil_character_combat.mm)
+- **⚙️ Exit 2 — MIL 1.3 Solver District (51 Compilers):** [`physics_mil_common.h`](engine/physics_mil_common.h) · [`classic`](engine/physics_mil_classic.mm) · [`geometry`](engine/physics_mil_geometry.mm) · [`continuum`](engine/physics_mil_continuum.mm) · [`wet_audio`](engine/physics_mil_wet_audio.mm) · [`moonshots`](engine/physics_mil_moonshots.mm) · [`character_combat`](engine/physics_mil_character_combat.mm) · [`weather_ecosystem`](engine/physics_mil_weather_ecosystem.mm)
 - **⚡ Express Tunnel — Direct-ANE Silicon Bridge:** [`engine/ane_direct.h`](engine/ane_direct.h) · [`engine/ane_direct.mm`](engine/ane_direct.mm) (`ANEBackendOps` vtable, `h16+` floor, FW-to-FW fence probe, `c_ext`/`b_aux` linking)
 - **🎨 Scenic Overlook — Retina Metal Showcase (0 Compute Shaders):** [`app/ANEPhysicsApp.mm`](app/ANEPhysicsApp.mm) · [`app/ANEPhysicsShaders.h`](app/ANEPhysicsShaders.h)
-- **🏁 Silicon Proving Grounds (18 Verification Suites):** [`Makefile`](Makefile) · [`tests/verify_code_tester.mm`](tests/verify_code_tester.mm) · [`tests/verify_character_combat.c`](tests/verify_character_combat.c) · [`tests/verify_foliage_pond_coupling.mm`](tests/verify_foliage_pond_coupling.mm) · [`tests/verify_c_sdk.c`](tests/verify_c_sdk.c)
+- **🏁 Silicon Proving Grounds (19 Verification Suites):** [`Makefile`](Makefile) · [`tests/verify_code_tester.mm`](tests/verify_code_tester.mm) · [`tests/verify_weather_ecosystem.c`](tests/verify_weather_ecosystem.c) · [`tests/verify_character_combat.c`](tests/verify_character_combat.c) · [`tests/verify_foliage_pond_coupling.mm`](tests/verify_foliage_pond_coupling.mm) · [`tests/verify_c_sdk.c`](tests/verify_c_sdk.c)
 
 </details>
 
-## All 46 Direct-ANE Physics Domains (49 MIL 1.3 Compilers — Hardware-Verified on Dual-ANE Apple Silicon)
+## All 48 Direct-ANE Physics Domains (51 MIL 1.3 Compilers — Hardware-Verified on Dual-ANE Apple Silicon)
 
 | # | Physics Domain | Scale & Capabilities | Measured ANE Speed |
 |---|---|---|---|
@@ -73,6 +73,8 @@
 | 44 | **Zero-Bounce Aerodynamic 3D Foliage Drift + 8-Bank Water-Touch Extractor** | **`[1, 8, H, W]` + `b_cmd[32]` → `(a_out, b_aux[32])` (`sp_create_foliage_drift_3d`)** — canopy spawns, aerodynamic flutter/wind gusts, dry-leaf lift vs. wet-petal floating, under-bridge clearance, and 8-bank direct NPU-to-NPU ripple extraction | **Hardware-verified (`0` CPU locks)** |
 | 45 | **Batched 3D Character Locomotion, Slope, Jump, Dodge/Lunge & Water Physics** | **`[1, 24, H, W]` + `b_cmd[32]` + `c_ext[4·H·W]` (`sp_create_character_motion_3d`, up to `2,048` actors)** — continuous 360° normalized steering (`0` diagonal boost), bounded accel/braking inertia, slope projection & steep-slope slide, jump/double-jump gravity, sprint scaling, dodge-roll & lunge burst decay, air control, water drag, and direct NPU-to-NPU combat/hitstop coupling | **`136–166 µs/dispatch`** (`512` actors, `0` CPU locks) |
 | 46 | **Batched 3D Combat Impacts, Launch, Pull, Parry, Shockwave, Ribbon & Hitstop** | **`[1, 24, H, W]` + `b_cmd[32]` → `(a_out, b_aux[4·H·W])` (`sp_create_combat_dynamics_3d`, up to `2,048` actors)** — knockback stumble decay, collision-safe pull clamping, upward+backward ballistic launch with ground-contact landing & recovery, parry-deflect recoil, radial shockwave falloff, unconditionally stable Backward-Euler weapon/ribbon inertia, and exact-resume hitstop time-dilation | **`137–147 µs/dispatch`** (`512` actors, `0` CPU locks) |
+| 47 | **3D Regional Weather Particles & Persistent Environmental Surface States** | **`[1, 16, H, W]` + `b_cmd[32]` → `(a_out, b_aux[4·H·W])` (`sp_create_weather_sim_3d`, up to `2,048` slots)** — 7 precipitation modes (`clear/rain/storm/snow/hail/blizzard/tornado`), bouncing hailstones, tornado vortex swirl & updraft, wind & gust turbulence, player-centered wraparound, persistent `wetness/snow_accum/drought/storm_charge` exported in `b_aux`, smooth blending & exact pause freeze | **`128–138 µs/dispatch`** (`512` slots, `0` CPU locks) |
+| 48 | **Multi-Species 4-Guild 3D Living Wildlife Ecosystem Boids** | **`[1, 16, H, W]` + `b_cmd[32]` + `c_ext[4·H·W]` (`sp_create_ecosystem_boids_3d`, up to `2,048` creatures)** — aerial, aquatic, insect & terrestrial guilds with habitat tether/orbit & vertical altitude bands, diurnal/nocturnal rest curve, weather shelter seeking (via `b_cmd` or `sp_link_kernels` from `weather_sim_3d`), smooth player flee/curiosity scatter, unit headings & phase oscillator | **`128–138 µs/dispatch`** (`512` creatures, `0` CPU locks) |
 
 ## Companion Add-on: Star Physics FX
 
@@ -130,6 +132,7 @@ make verify-moonshots            # T3 Neural Multigrid (15x), T4 QTT 128^3 (20KB
 make verify-code-tester          # Code Tester regression suite (runtime, selectors, gen floor, N-lane bus, MIL & NULL guards)
 make verify-foliage              # Hardware-fenced NPU-to-NPU foliage->pond ripple coupling, gust lift & pause freeze (0 CPU locks)
 make verify-character-combat     # Pure-C11 3D character locomotion & combat dynamics on ANE (512 actors, <0.15ms, 0 CPU locks)
+make verify-weather-ecosystem    # Pure-C11 3D regional weather & 4-guild wildlife ecosystem boids on ANE (512 slots, <0.14ms, 0 CPU locks)
 make bench-offload      # Zero-copy, MTLSharedEvent HW sync, GPU-offload & gameplay-latency benchmarks
 make sync-starmap       # Validate API_MAP.md & CODE_MAP.md parity and regenerate docs/index.html (Starmap Quest)
 make check-maps         # Fail non-zero if API_MAP.md, CODE_MAP.md, or docs/index.html drifted from live code
@@ -139,7 +142,7 @@ make install            # Build compressed lazy-loaded ANEPhysics.app (17 live t
 ## Documentation
 
 - [docs/index.html](docs/index.html) — **Starmap Quest**: interactive celestial turn-by-turn API & Code GPS (works online via GitHub Pages and offline in any browser; synced via `docs/sync_starmap.py` / `make sync-starmap`).
-- [API_MAP.md](API_MAP.md) — Caller-facing public C11 SDK manual (`include/star_physics.h` + `build/libstarphysics.a`): quick-start link flags, stability tiers (`Stable Core` vs. `Experimental / Lab`), all 18 public types/enums and 100 exported `sp_*` functions with ownership, error, and thread-safety contracts.
-- [CODE_MAP.md](CODE_MAP.md) — Internal contributor map indexing every repository file, `ANEBackendOps` runtime primitive, all 49 MIL 1.3 compilers (with verified tensor shapes and invariants), 17 showcase modes, 28 Metal display shaders, and all 18 verification targets.
+- [API_MAP.md](API_MAP.md) — Caller-facing public C11 SDK manual (`include/star_physics.h` + `build/libstarphysics.a`): quick-start link flags, stability tiers (`Stable Core` vs. `Experimental / Lab`), all 20 public types/enums and 104 exported `sp_*` functions with ownership, error, and thread-safety contracts.
+- [CODE_MAP.md](CODE_MAP.md) — Internal contributor map indexing every repository file, `ANEBackendOps` runtime primitive, all 51 MIL 1.3 compilers (with verified tensor shapes and invariants), 17 showcase modes, 28 Metal display shaders, and all 19 verification targets.
 - [DEVELOPMENT.md](DEVELOPMENT.md) — Engineering notes, internal architecture, tensor layouts, MIL 1.3 solver math, invariant rationale, Star Physics 2.0 roadmap, and all relocated source code comments.
 - [CREDITS.md](CREDITS.md) — Dedicated file for authorship, contributor credits, and acknowledgments (kept strictly out of source code).

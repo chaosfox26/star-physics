@@ -44,6 +44,16 @@ static_assert(offsetof(SPCombatDynamicsConfig, dt) == offsetof(PhysicsCombatDyna
               offsetof(SPCombatDynamicsConfig, launch_horiz_speed) == offsetof(PhysicsCombatDynamicsConfig, launchHorizSpeed) &&
               offsetof(SPCombatDynamicsConfig, ribbon_max_len) == offsetof(PhysicsCombatDynamicsConfig, ribbonMaxLen),
               "SPCombatDynamicsConfig offset mismatch");
+static_assert(sizeof(SPWeatherSimConfig) == sizeof(PhysicsWeatherSimConfig), "SPWeatherSimConfig size mismatch");
+static_assert(offsetof(SPWeatherSimConfig, dt) == offsetof(PhysicsWeatherSimConfig, dt) &&
+              offsetof(SPWeatherSimConfig, tornado_swirl) == offsetof(PhysicsWeatherSimConfig, tornadoSwirl) &&
+              offsetof(SPWeatherSimConfig, blend_rate) == offsetof(PhysicsWeatherSimConfig, blendRate),
+              "SPWeatherSimConfig offset mismatch");
+static_assert(sizeof(SPEcosystemBoidsConfig) == sizeof(PhysicsEcosystemBoidsConfig), "SPEcosystemBoidsConfig size mismatch");
+static_assert(offsetof(SPEcosystemBoidsConfig, dt) == offsetof(PhysicsEcosystemBoidsConfig, dt) &&
+              offsetof(SPEcosystemBoidsConfig, flee_radius) == offsetof(PhysicsEcosystemBoidsConfig, fleeRadius) &&
+              offsetof(SPEcosystemBoidsConfig, phase_rate) == offsetof(PhysicsEcosystemBoidsConfig, phaseRate),
+              "SPEcosystemBoidsConfig offset mismatch");
 
 static inline void pack_cmd_packet(const SPCommandPacket *cmd, float out[16]) {
     out[0]  = cmd->gravity_y;
@@ -535,6 +545,58 @@ SPCombatDynamicsConfig sp_combat_dynamics_config_default(void) {
     return c;
 }
 
+SPWeatherSimConfig sp_weather_sim_config_default(void) {
+    SPWeatherSimConfig c;
+    memset(&c, 0, sizeof(c));
+    c.dt = 1.0f / 60.0f;
+    c.domain_half_xz = 24.0f;
+    c.domain_height = 20.0f;
+    c.ground_y = 0.0f;
+    c.rain_fall_speed = 14.0f;
+    c.snow_fall_speed = 1.6f;
+    c.hail_fall_speed = 22.0f;
+    c.hail_bounce = 0.42f;
+    c.air_drag = 1.2f;
+    c.gust_turbulence = 2.2f;
+    c.tornado_swirl = 18.0f;
+    c.tornado_updraft = 12.0f;
+    c.wetness_rate = 0.18f;
+    c.dry_rate = 0.06f;
+    c.snow_accum_rate = 0.12f;
+    c.snow_melt_rate = 0.10f;
+    c.drought_rate = 0.08f;
+    c.charge_rate = 0.55f;
+    c.blend_rate = 2.5f;
+    return c;
+}
+
+SPEcosystemBoidsConfig sp_ecosystem_boids_config_default(void) {
+    SPEcosystemBoidsConfig c;
+    memset(&c, 0, sizeof(c));
+    c.dt = 1.0f / 60.0f;
+    c.half_world = 256.0f;
+    c.aerial_speed = 7.5f;
+    c.aquatic_speed = 2.2f;
+    c.insect_speed = 2.8f;
+    c.land_speed = 3.8f;
+    c.max_accel = 12.0f;
+    c.tether_stiffness = 2.4f;
+    c.orbit_strength = 1.6f;
+    c.flee_radius = 9.0f;
+    c.flee_strength = 10.0f;
+    c.curiosity_strength = 4.5f;
+    c.shelter_strength = 4.5f;
+    c.aerial_min_y = 4.0f;
+    c.aerial_max_y = 22.0f;
+    c.aquatic_min_y = -2.2f;
+    c.aquatic_max_y = -0.15f;
+    c.insect_min_y = 0.35f;
+    c.insect_max_y = 3.5f;
+    c.land_max_y = 0.35f;
+    c.phase_rate = 6.0f;
+    return c;
+}
+
 static inline PhysicsCharacterMotionConfig to_phys_char_motion(const SPCharacterMotionConfig &c) {
     PhysicsCharacterMotionConfig p;
     memcpy(&p, &c, sizeof(p));
@@ -543,6 +605,18 @@ static inline PhysicsCharacterMotionConfig to_phys_char_motion(const SPCharacter
 
 static inline PhysicsCombatDynamicsConfig to_phys_combat_dyn(const SPCombatDynamicsConfig &c) {
     PhysicsCombatDynamicsConfig p;
+    memcpy(&p, &c, sizeof(p));
+    return p;
+}
+
+static inline PhysicsWeatherSimConfig to_phys_weather_sim(const SPWeatherSimConfig &c) {
+    PhysicsWeatherSimConfig p;
+    memcpy(&p, &c, sizeof(p));
+    return p;
+}
+
+static inline PhysicsEcosystemBoidsConfig to_phys_ecosystem_boids(const SPEcosystemBoidsConfig &c) {
+    PhysicsEcosystemBoidsConfig p;
     memcpy(&p, &c, sizeof(p));
     return p;
 }
@@ -557,6 +631,18 @@ SPKernel *sp_create_combat_dynamics_3d(int grid_h, int grid_w, const SPCombatDyn
     SPCombatDynamicsConfig local = cfg ? *cfg : sp_combat_dynamics_config_default();
     PhysicsCombatDynamicsConfig pc = to_phys_combat_dyn(local);
     return as_sp(physics_compile_combat_dynamics_3d(grid_h, grid_w, &pc, err_buf, err_size));
+}
+
+SPKernel *sp_create_weather_sim_3d(int grid_h, int grid_w, const SPWeatherSimConfig *cfg, char *err_buf, size_t err_size) {
+    SPWeatherSimConfig local = cfg ? *cfg : sp_weather_sim_config_default();
+    PhysicsWeatherSimConfig pc = to_phys_weather_sim(local);
+    return as_sp(physics_compile_weather_sim_3d(grid_h, grid_w, &pc, err_buf, err_size));
+}
+
+SPKernel *sp_create_ecosystem_boids_3d(int grid_h, int grid_w, const SPEcosystemBoidsConfig *cfg, char *err_buf, size_t err_size) {
+    SPEcosystemBoidsConfig local = cfg ? *cfg : sp_ecosystem_boids_config_default();
+    PhysicsEcosystemBoidsConfig pc = to_phys_ecosystem_boids(local);
+    return as_sp(physics_compile_ecosystem_boids_3d(grid_h, grid_w, &pc, err_buf, err_size));
 }
 
 SPKernel *sp_create_blast_2d(int size, int substeps, char *err_buf, size_t err_size) {
@@ -936,6 +1022,24 @@ static ANEKernel *compile_bus_module(const SPSceneManifest &m, SPModuleKind mod,
             cd.half_arena = fminf(fmaxf(m.half_arena, 1.0f), 4096.0f);
             PhysicsCombatDynamicsConfig pcd = to_phys_combat_dyn(cd);
             k = physics_compile_combat_dynamics_3d(16, 32, &pcd, err_buf, err_size);
+            needsCmd = true;
+            break;
+        }
+        case SP_MOD_WEATHER_SIM_3D: {
+            SPWeatherSimConfig ws = sp_weather_sim_config_default();
+            ws.dt = fminf(fmaxf(m.dt, 1e-4f), 0.25f);
+            ws.ground_y = fminf(fmaxf(m.floor_y, -256.0f), 256.0f);
+            PhysicsWeatherSimConfig pws = to_phys_weather_sim(ws);
+            k = physics_compile_weather_sim_3d(16, 32, &pws, err_buf, err_size);
+            needsCmd = true;
+            break;
+        }
+        case SP_MOD_ECOSYSTEM_BOIDS_3D: {
+            SPEcosystemBoidsConfig eb = sp_ecosystem_boids_config_default();
+            eb.dt = fminf(fmaxf(m.dt, 1e-4f), 0.25f);
+            eb.half_world = fminf(fmaxf(m.half_arena, 4.0f), 4096.0f);
+            PhysicsEcosystemBoidsConfig peb = to_phys_ecosystem_boids(eb);
+            k = physics_compile_ecosystem_boids_3d(16, 32, &peb, err_buf, err_size);
             needsCmd = true;
             break;
         }

@@ -216,6 +216,68 @@ ANEKernel *physics_compile_combat_dynamics_3d(
     size_t errBufSize
 );
 
+typedef struct {
+    float dt;
+    float domainHalfXZ;
+    float domainHeight;
+    float groundY;
+    float rainFallSpeed;
+    float snowFallSpeed;
+    float hailFallSpeed;
+    float hailBounce;
+    float airDrag;
+    float gustTurbulence;
+    float tornadoSwirl;
+    float tornadoUpdraft;
+    float wetnessRate;
+    float dryRate;
+    float snowAccumRate;
+    float snowMeltRate;
+    float droughtRate;
+    float chargeRate;
+    float blendRate;
+} PhysicsWeatherSimConfig;
+
+typedef struct {
+    float dt;
+    float halfWorld;
+    float aerialSpeed;
+    float aquaticSpeed;
+    float insectSpeed;
+    float landSpeed;
+    float maxAccel;
+    float tetherStiffness;
+    float orbitStrength;
+    float fleeRadius;
+    float fleeStrength;
+    float curiosityStrength;
+    float shelterStrength;
+    float aerialMinY;
+    float aerialMaxY;
+    float aquaticMinY;
+    float aquaticMaxY;
+    float insectMinY;
+    float insectMaxY;
+    float landMaxY;
+    float phaseRate;
+} PhysicsEcosystemBoidsConfig;
+
+ANEKernel *physics_compile_weather_sim_3d(
+    int gridH,
+    int gridW,
+    const PhysicsWeatherSimConfig *cfg,
+    char *errBuf,
+    size_t errBufSize
+);
+
+ANEKernel *physics_compile_ecosystem_boids_3d(
+    int gridH,
+    int gridW,
+    const PhysicsEcosystemBoidsConfig *cfg,
+    char *errBuf,
+    size_t errBufSize
+);
+
 #ifdef __cplusplus
 }
 #endif
