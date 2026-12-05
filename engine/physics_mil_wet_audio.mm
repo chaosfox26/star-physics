@@ -13,9 +13,13 @@ ANEKernel *physics_compile_wet_body_film_3d(int gridSize, int substeps, float gr
         }
         int steps = std::max(1, std::min(6, substeps));
 
-        std::vector<float> zCol(S, 0.0f);
+        std::vector<std::vector<float>> chunks = {
+            std::vector<float>((size_t)S, 0.0f),
+            std::vector<float>((size_t)S, 0.0f),
+        };
+        std::vector<uint64_t> offs;
         size_t blobBytes = 0;
-        uint8_t *blob = mil_make_blob_checked(zCol.data(), (size_t)S, &blobBytes, errBuf, errBufSize);
+        uint8_t *blob = mil_pack_chunks_checked(chunks, offs, &blobBytes, errBuf, errBufSize);
         if (!blob) return NULL;
         ANEWeightBlob wb = {"@model_path/weights/wetbody_z.bin", blob, blobBytes};
 
@@ -41,8 +45,8 @@ ANEKernel *physics_compile_wet_body_film_3d(int gridSize, int substeps, float gr
         for (int c = 0; c < 8; c++)
             [mil appendFormat:@"        tensor<int32, [4]> b%d = const()[name = string(\"b%d\"), val = tensor<int32, [4]>([0, %d, 0, 0])];\n", c, c, c];
 
-        [mil appendFormat:@"        tensor<fp16, %s> zCol = const()[name = string(\"zCol\"), val = tensor<fp16, %s>(BLOBFILE(path = string(\"@model_path/weights/wetbody_z.bin\"), offset = uint64(64)))];\n", SCOL, SCOL];
-        [mil appendFormat:@"        tensor<fp16, %s> zRow = const()[name = string(\"zRow\"), val = tensor<fp16, %s>(BLOBFILE(path = string(\"@model_path/weights/wetbody_z.bin\"), offset = uint64(64)))];\n", SROW, SROW];
+        [mil appendFormat:@"        tensor<fp16, %s> zCol = const()[name = string(\"zCol\"), val = tensor<fp16, %s>(BLOBFILE(path = string(\"@model_path/weights/wetbody_z.bin\"), offset = uint64(%llu)))];\n", SCOL, SCOL, (unsigned long long)offs[0]];
+        [mil appendFormat:@"        tensor<fp16, %s> zRow = const()[name = string(\"zRow\"), val = tensor<fp16, %s>(BLOBFILE(path = string(\"@model_path/weights/wetbody_z.bin\"), offset = uint64(%llu)))];\n", SROW, SROW, (unsigned long long)offs[1]];
 
         auto addC = [&](const char *nm, float v) {
             [mil appendFormat:@"        tensor<fp16, [1, 1, 1, 1]> %s = const()[name = string(\"%s\"), val = tensor<fp16, [1, 1, 1, 1]>([[[[%.6f]]]])];\n", nm, nm, v];

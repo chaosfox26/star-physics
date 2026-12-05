@@ -2112,8 +2112,13 @@ ANEKernel *physics_compile_foliage_drift_3d(
         [mil appendString:@"        tensor<fp16, [1, 1, 1, 1]> c_wz_raw = slice_by_size(begin = cb14, size = szc, x = b_cmd)[name = string(\"c_wz_raw\")];\n"];
 
         MilSSA B(mil);
+        NSString *zeroS1 = B.bin("mul", S1, @"w_sx", @"c_zero");
+        NSString *oneS1 = B.bin("add", S1, zeroS1, @"c_one");
+        NSString *halfS1 = B.bin("add", S1, zeroS1, @"c_half");
+        NSString *liftVyS1 = B.bin("add", S1, zeroS1, @"c_lift_vy");
+        NSString *c006S1 = B.bin("add", S1, zeroS1, @"c_006");
         auto maskF = [&](NSString *cond) -> NSString * {
-            return B.sel(S1, @"c_one", @"c_zero", cond);
+            return B.sel(S1, oneS1, zeroS1, cond);
         };
         auto selF = [&](NSString *a, NSString *b, NSString *m) -> NSString * {
             return B.sel(S1, b, a, B.cmp("greater", S1, m, @"c_half"));
@@ -2123,7 +2128,6 @@ ANEKernel *physics_compile_foliage_drift_3d(
             return B.bin("add", S1, B.bin("mul", S1, om, a), B.bin("mul", S1, b, t));
         };
 
-        NSString *zeroS1 = B.bin("mul", S1, @"w_sx", @"c_zero");
         NSString *dtScale = B.clip_cmd(S1, zeroS1, @"c_dts_raw", "z_lo", "dt_hi");
         NSString *dtEff = B.bin("mul", S1, dtScale, @"c_dt");
         NSString *alpha = B.clip(S1, B.bin("mul", S1, dtScale, @"c_drag"), "z_lo", "a_hi");
@@ -2174,13 +2178,13 @@ ANEKernel *physics_compile_foliage_drift_3d(
         NSString *vzWat = B.bin("add", S1, @"vz0", B.bin("mul", S1, B.bin("sub", S1, wSrfZ, @"vz0"), watRelax));
 
         NSString *vx1 = selF(vxAir, vxWat, fWat0);
-        NSString *vy1 = selF(vyAir, @"c_zero", fWat0);
+        NSString *vy1 = selF(vyAir, zeroS1, fWat0);
         NSString *vz1 = selF(vzAir, vzWat, fWat0);
-        vx1 = selF(vx1, @"c_zero", fLand0);
-        vy1 = selF(vy1, @"c_zero", fLand0);
-        vz1 = selF(vz1, @"c_zero", fLand0);
+        vx1 = selF(vx1, zeroS1, fLand0);
+        vy1 = selF(vy1, zeroS1, fLand0);
+        vz1 = selF(vz1, zeroS1, fLand0);
         vx1 = selF(vx1, B.bin("mul", S1, twx, @"c_075"), fCanLift);
-        vy1 = selF(vy1, @"c_lift_vy", fCanLift);
+        vy1 = selF(vy1, liftVyS1, fCanLift);
         vz1 = selF(vz1, B.bin("mul", S1, twz, @"c_075"), fCanLift);
 
         NSString *px1 = B.bin("add", S1, @"px0", B.bin("mul", S1, vx1, dtEff));
@@ -2222,12 +2226,12 @@ ANEKernel *physics_compile_foliage_drift_3d(
         NSString *vxLand = B.bin("mul", S1, B.bin("mul", S1, vx1, @"c_022"), fOverWater);
         NSString *vzLand = B.bin("mul", S1, B.bin("mul", S1, vz1, @"c_022"), fOverWater);
         NSString *vx2 = selF(vx1, vxLand, fJustLanded);
-        NSString *vy2 = selF(vy1, @"c_zero", fSetNow);
+        NSString *vy2 = selF(vy1, zeroS1, fSetNow);
         NSString *vz2 = selF(vz1, vzLand, fJustLanded);
 
         NSString *setAdv = B.bin("add", S1, set1, B.bin("mul", S1, @"w_invlife", dtEff));
-        NSString *set2 = selF(B.bin("mul", S1, setAdv, fSet1), @"c_006", fJustLanded);
-        NSString *sflgVal = selF(@"c_half", @"c_one", fOverWater);
+        NSString *set2 = selF(B.bin("mul", S1, setAdv, fSet1), c006S1, fJustLanded);
+        NSString *sflgVal = selF(halfS1, oneS1, fOverWater);
         NSString *sflg2 = B.bin("mul", S1, sflgVal, fSetNow);
 
         NSString *fOobX = maskF(B.cmp("greater", S1, B.un("abs", S1, px1), @"c_whx"));
