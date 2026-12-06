@@ -54,6 +54,22 @@ static_assert(offsetof(SPEcosystemBoidsConfig, dt) == offsetof(PhysicsEcosystemB
               offsetof(SPEcosystemBoidsConfig, flee_radius) == offsetof(PhysicsEcosystemBoidsConfig, fleeRadius) &&
               offsetof(SPEcosystemBoidsConfig, phase_rate) == offsetof(PhysicsEcosystemBoidsConfig, phaseRate),
               "SPEcosystemBoidsConfig offset mismatch");
+static_assert(sizeof(SPWeightBlob) == sizeof(ANEWeightBlob), "SPWeightBlob size mismatch");
+static_assert(offsetof(SPWeightBlob, virtual_path) == offsetof(ANEWeightBlob, virtualPath) &&
+              offsetof(SPWeightBlob, data) == offsetof(ANEWeightBlob, data) &&
+              offsetof(SPWeightBlob, size) == offsetof(ANEWeightBlob, size),
+              "SPWeightBlob offset mismatch");
+static_assert(sizeof(SPMilCaptureInfo) == sizeof(ANEMilCaptureInfo), "SPMilCaptureInfo size mismatch");
+static_assert(offsetof(SPMilCaptureInfo, model_key_hex) == offsetof(ANEMilCaptureInfo, modelKeyHex) &&
+              offsetof(SPMilCaptureInfo, mil_text) == offsetof(ANEMilCaptureInfo, milText) &&
+              offsetof(SPMilCaptureInfo, mil_text_bytes) == offsetof(ANEMilCaptureInfo, milTextBytes) &&
+              offsetof(SPMilCaptureInfo, weights) == offsetof(ANEMilCaptureInfo, weights) &&
+              offsetof(SPMilCaptureInfo, num_weights) == offsetof(ANEMilCaptureInfo, numWeights) &&
+              offsetof(SPMilCaptureInfo, state_elems_fp16) == offsetof(ANEMilCaptureInfo, stateElemsFP16) &&
+              offsetof(SPMilCaptureInfo, cmd_elems_fp16) == offsetof(ANEMilCaptureInfo, cmdElemsFP16) &&
+              offsetof(SPMilCaptureInfo, ext_in_elems_fp16) == offsetof(ANEMilCaptureInfo, extInElemsFP16) &&
+              offsetof(SPMilCaptureInfo, aux_out_elems_fp16) == offsetof(ANEMilCaptureInfo, auxOutElemsFP16),
+              "SPMilCaptureInfo offset mismatch");
 
 static inline void pack_cmd_packet(const SPCommandPacket *cmd, float out[16]) {
     out[0]  = cmd->gravity_y;
@@ -172,6 +188,48 @@ int sp_poll_ane_power_n(int *out_states, int max_states) {
 void sp_poll_ane_power(int *ane0, int *ane1) { ane_poll_power_states(ane0, ane1); }
 bool sp_verify_fail_closed(char *msg_buf, size_t msg_size) { return ane_verify_fail_closed(msg_buf, msg_size); }
 
+void sp_set_mil_capture_hook(SPMilCaptureCallback cb, void *user_ctx, bool intercept_compile) {
+    ane_set_mil_capture_hook((ANEMilCaptureCallback)cb, user_ctx, intercept_compile);
+}
+
+bool sp_coreml_compute_model_key(
+    const char *mil_text,
+    const SPWeightBlob *weights,
+    size_t num_weights,
+    char *out_hex,
+    size_t out_hex_size
+) {
+    return ane_coreml_compute_model_key(mil_text, (const ANEWeightBlob *)weights, num_weights, out_hex, out_hex_size);
+}
+
+void sp_coreml_set_model_dir(const char *dir) {
+    ane_coreml_set_model_dir(dir);
+}
+
+SPKernel *sp_compile_mil_ex(
+    const char *mil_text,
+    const SPWeightBlob *weights,
+    size_t num_weights,
+    size_t state_elems_fp16,
+    size_t cmd_elems_fp16,
+    size_t ext_in_elems_fp16,
+    size_t aux_out_elems_fp16,
+    char *err_buf,
+    size_t err_size
+) {
+    return as_sp(ane_compile_mil_ex(
+        mil_text,
+        (const ANEWeightBlob *)weights,
+        num_weights,
+        state_elems_fp16,
+        cmd_elems_fp16,
+        ext_in_elems_fp16,
+        aux_out_elems_fp16,
+        err_buf,
+        err_size
+    ));
+}
+
 void sp_destroy_kernel(SPKernel *k) { if (k) ane_destroy_kernel(as_ane(k)); }
 double sp_step(SPKernel *k, char *err_buf, size_t err_size) { return ane_step(as_ane(k), err_buf, err_size); }
 double sp_step_dual(SPKernel *k0, SPKernel *k1, double *us0, double *us1) { return ane_step_dual(as_ane(k0), as_ane(k1), us0, us1); }
@@ -189,6 +247,10 @@ void sp_write_cmd(SPKernel *k, const SPCommandPacket *cmd) {
     float pkt[16];
     pack_cmd_packet(cmd, pkt);
     ane_write_cmd_f32(as_ane(k), pkt, 16);
+}
+void sp_write_cmd_f32(SPKernel *k, const float *cmd_f32, size_t count) {
+    if (!k || !cmd_f32 || count == 0) return;
+    ane_write_cmd_f32(as_ane(k), cmd_f32, count);
 }
 void sp_get_cache_stats(uint64_t *hits, uint64_t *misses) { ane_get_cache_stats(hits, misses); }
 uint64_t sp_get_cpu_state_lock_count(void) { return ane_get_cpu_state_lock_count(); }

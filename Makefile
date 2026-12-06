@@ -3,20 +3,29 @@ CXX = clang++
 CXXFLAGS = -Os -flto=thin -std=c++17 -fobjc-arc -mmacosx-version-min=27.0 -Wall -Wno-unused-parameter
 LDFLAGS = -Wl,-dead_strip -Wl,-dead_strip_dylibs -Wl,-x
 FRAMEWORKS_CORE = -framework Foundation -framework IOSurface -framework IOKit
+FRAMEWORKS_COREML = -framework Foundation -framework IOSurface -framework CoreML -framework CoreVideo -framework Metal
 FRAMEWORKS_APP = $(FRAMEWORKS_CORE) -framework Cocoa -framework QuartzCore -framework Metal
 
-ENGINE_HDRS = engine/ane_direct.h engine/physics_mil_compiler.h engine/physics_mil_common.h
+IOS_CXX = xcrun --sdk iphoneos clang++
+IOS_AR = xcrun --sdk iphoneos ar
+IOS_CXXFLAGS = -arch arm64 -miphoneos-version-min=26.0 -Os -flto=thin -std=c++17 -fobjc-arc -Wall -Wno-unused-parameter
+
+ENGINE_HDRS = engine/ane_direct.h engine/ane_backend_internal.h engine/physics_mil_compiler.h engine/physics_mil_common.h
 MIL_SRCS = engine/physics_mil_classic.mm engine/physics_mil_geometry.mm engine/physics_mil_continuum.mm engine/physics_mil_wet_audio.mm engine/physics_mil_moonshots.mm engine/physics_mil_character_combat.mm engine/physics_mil_weather_ecosystem.mm
 ENGINE_SRCS = engine/ane_direct.mm $(MIL_SRCS)
 SDK_SRCS = $(ENGINE_SRCS) engine/star_physics.mm
+SDK_COREML_SRCS = $(SDK_SRCS) engine/ane_coreml_ios.mm
 
 all: lib verify app
 
 lib: build/libstarphysics.a
 
-build/libstarphysics.a: $(SDK_SRCS) $(ENGINE_HDRS) include/star_physics.h
+lib-ios: build/ios/libstarphysics_ios.a
+
+build/libstarphysics.a: $(SDK_COREML_SRCS) $(ENGINE_HDRS) include/star_physics.h
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -c engine/ane_direct.mm -o build/ane_direct.o
+	$(CXX) $(CXXFLAGS) -c engine/ane_coreml_ios.mm -o build/ane_coreml_ios.o
 	$(CXX) $(CXXFLAGS) -c engine/physics_mil_classic.mm -o build/physics_mil_classic.o
 	$(CXX) $(CXXFLAGS) -c engine/physics_mil_geometry.mm -o build/physics_mil_geometry.o
 	$(CXX) $(CXXFLAGS) -c engine/physics_mil_continuum.mm -o build/physics_mil_continuum.o
@@ -26,9 +35,26 @@ build/libstarphysics.a: $(SDK_SRCS) $(ENGINE_HDRS) include/star_physics.h
 	$(CXX) $(CXXFLAGS) -c engine/physics_mil_weather_ecosystem.mm -o build/physics_mil_weather_ecosystem.o
 	$(CXX) $(CXXFLAGS) -c engine/star_physics.mm -o build/star_physics.o
 	rm -f build/libstarphysics.a.tmp
-	ar rcs build/libstarphysics.a.tmp build/ane_direct.o build/physics_mil_classic.o build/physics_mil_geometry.o build/physics_mil_continuum.o build/physics_mil_wet_audio.o build/physics_mil_moonshots.o build/physics_mil_character_combat.o build/physics_mil_weather_ecosystem.o build/star_physics.o
+	ar rcs build/libstarphysics.a.tmp build/ane_direct.o build/ane_coreml_ios.o build/physics_mil_classic.o build/physics_mil_geometry.o build/physics_mil_continuum.o build/physics_mil_wet_audio.o build/physics_mil_moonshots.o build/physics_mil_character_combat.o build/physics_mil_weather_ecosystem.o build/star_physics.o
 	mv -f build/libstarphysics.a.tmp build/libstarphysics.a
 	rm -f build/*.o
+
+build/ios/libstarphysics_ios.a: $(SDK_COREML_SRCS) $(ENGINE_HDRS) include/star_physics.h
+	mkdir -p build/ios
+	$(IOS_CXX) $(IOS_CXXFLAGS) -c engine/ane_direct.mm -o build/ios/ane_direct.o
+	$(IOS_CXX) $(IOS_CXXFLAGS) -c engine/ane_coreml_ios.mm -o build/ios/ane_coreml_ios.o
+	$(IOS_CXX) $(IOS_CXXFLAGS) -c engine/physics_mil_classic.mm -o build/ios/physics_mil_classic.o
+	$(IOS_CXX) $(IOS_CXXFLAGS) -c engine/physics_mil_geometry.mm -o build/ios/physics_mil_geometry.o
+	$(IOS_CXX) $(IOS_CXXFLAGS) -c engine/physics_mil_continuum.mm -o build/ios/physics_mil_continuum.o
+	$(IOS_CXX) $(IOS_CXXFLAGS) -c engine/physics_mil_wet_audio.mm -o build/ios/physics_mil_wet_audio.o
+	$(IOS_CXX) $(IOS_CXXFLAGS) -c engine/physics_mil_moonshots.mm -o build/ios/physics_mil_moonshots.o
+	$(IOS_CXX) $(IOS_CXXFLAGS) -c engine/physics_mil_character_combat.mm -o build/ios/physics_mil_character_combat.o
+	$(IOS_CXX) $(IOS_CXXFLAGS) -c engine/physics_mil_weather_ecosystem.mm -o build/ios/physics_mil_weather_ecosystem.o
+	$(IOS_CXX) $(IOS_CXXFLAGS) -c engine/star_physics.mm -o build/ios/star_physics.o
+	rm -f build/ios/libstarphysics_ios.a.tmp
+	$(IOS_AR) rcs build/ios/libstarphysics_ios.a.tmp build/ios/ane_direct.o build/ios/ane_coreml_ios.o build/ios/physics_mil_classic.o build/ios/physics_mil_geometry.o build/ios/physics_mil_continuum.o build/ios/physics_mil_wet_audio.o build/ios/physics_mil_moonshots.o build/ios/physics_mil_character_combat.o build/ios/physics_mil_weather_ecosystem.o build/ios/star_physics.o
+	mv -f build/ios/libstarphysics_ios.a.tmp build/ios/libstarphysics_ios.a
+	rm -f build/ios/*.o
 
 verify-sdk: build/libstarphysics.a tests/verify_c_sdk.c
 	$(CC) -Os -flto=thin -std=c11 -mmacosx-version-min=27.0 -Wall -Wno-unused-parameter $(LDFLAGS) tests/verify_c_sdk.c build/libstarphysics.a -lc++ -lobjc $(FRAMEWORKS_CORE) -o tests/verify_c_sdk
@@ -124,6 +150,10 @@ verify-weather-ecosystem: build/libstarphysics.a tests/verify_weather_ecosystem.
 	$(CC) -Os -flto=thin -std=c11 -mmacosx-version-min=27.0 -Wall -Wextra -Wpedantic -Werror $(LDFLAGS) tests/verify_weather_ecosystem.c build/libstarphysics.a -lc++ -lobjc $(FRAMEWORKS_CORE) -o tests/verify_weather_ecosystem
 	./tests/verify_weather_ecosystem
 
+verify-coreml-ane: build/libstarphysics.a tests/verify_coreml_ane.mm
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(FRAMEWORKS_CORE) -framework CoreML -framework CoreVideo -framework Metal tests/verify_coreml_ane.mm build/libstarphysics.a -o tests/verify_coreml_ane
+	./tests/verify_coreml_ane
+
 app: ANEPhysics.app/Contents/MacOS/ANEPhysics
 
 ANEPhysics.app/Contents/MacOS/ANEPhysics: $(ENGINE_SRCS) $(ENGINE_HDRS) app/ANEPhysicsApp.mm app/ANEPhysicsShaders.h
@@ -151,6 +181,6 @@ check-maps:
 	python3 docs/sync_starmap.py --check
 
 clean:
-	rm -rf build tests/verify_ane_only tests/verify_full_suite tests/verify_gameplay_ane tests/verify_obb_3d tests/verify_trimesh_capsule tests/verify_massive_particles tests/verify_star_sdk_solvers tests/verify_battlefield_scale tests/verify_zero_cpu tests/verify_precision_broadphase tests/verify_real_world_cores tests/verify_wet_hair_audio tests/verify_moonshots tests/verify_code_tester tests/verify_foliage_pond_coupling tests/verify_character_combat tests/verify_weather_ecosystem tests/verify_c_sdk tests/bench_gpu_offload ANEPhysics.app
+	rm -rf build tests/verify_ane_only tests/verify_full_suite tests/verify_gameplay_ane tests/verify_obb_3d tests/verify_trimesh_capsule tests/verify_massive_particles tests/verify_star_sdk_solvers tests/verify_battlefield_scale tests/verify_zero_cpu tests/verify_precision_broadphase tests/verify_real_world_cores tests/verify_wet_hair_audio tests/verify_moonshots tests/verify_code_tester tests/verify_foliage_pond_coupling tests/verify_character_combat tests/verify_weather_ecosystem tests/verify_c_sdk tests/verify_coreml_ane tests/bench_gpu_offload ANEPhysics.app
 
-.PHONY: all lib verify verify-sdk verify-zero-cpu verify-precision-broadphase verify-real-world-cores verify-wet-hair-audio verify-moonshots verify-code-tester verify-foliage verify-character-combat verify-weather-ecosystem verify-particles verify-flagship verify-battlefield bench-offload verify-full verify-gameplay verify-obb verify-trimesh app install sync-starmap check-maps clean
+.PHONY: all lib lib-ios verify verify-sdk verify-zero-cpu verify-precision-broadphase verify-real-world-cores verify-wet-hair-audio verify-moonshots verify-code-tester verify-foliage verify-character-combat verify-weather-ecosystem verify-coreml-ane verify-particles verify-flagship verify-battlefield bench-offload verify-full verify-gameplay verify-obb verify-trimesh app install sync-starmap check-maps clean

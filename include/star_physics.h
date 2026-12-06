@@ -268,12 +268,55 @@ typedef struct {
     float phase_rate;
 } SPEcosystemBoidsConfig;
 
+typedef struct {
+    const char *virtual_path;
+    const uint8_t *data;
+    size_t size;
+} SPWeightBlob;
+
+typedef struct {
+    const char *model_key_hex;
+    const char *mil_text;
+    size_t mil_text_bytes;
+    const SPWeightBlob *weights;
+    size_t num_weights;
+    size_t state_elems_fp16;
+    size_t cmd_elems_fp16;
+    size_t ext_in_elems_fp16;
+    size_t aux_out_elems_fp16;
+} SPMilCaptureInfo;
+
+typedef void (*SPMilCaptureCallback)(const SPMilCaptureInfo *info, void *user_ctx);
+
 bool sp_init(void);
 SPRuntimeStatus sp_get_runtime_status(void);
 SPHardwareInfo sp_get_hardware_info(void);
 int sp_poll_ane_power_n(int *out_states, int max_states);
 void sp_poll_ane_power(int *ane0, int *ane1);
 bool sp_verify_fail_closed(char *msg_buf, size_t msg_size);
+
+void sp_set_mil_capture_hook(SPMilCaptureCallback cb, void *user_ctx, bool intercept_compile);
+bool sp_coreml_compute_model_key(
+    const char *mil_text,
+    const SPWeightBlob *weights,
+    size_t num_weights,
+    char *out_hex,
+    size_t out_hex_size
+);
+void sp_coreml_set_model_dir(const char *dir);
+bool sp_coreml_verify_compute_plan(const char *mlmodelc_path, char *err_buf, size_t err_size);
+
+SPKernel *sp_compile_mil_ex(
+    const char *mil_text,
+    const SPWeightBlob *weights,
+    size_t num_weights,
+    size_t state_elems_fp16,
+    size_t cmd_elems_fp16,
+    size_t ext_in_elems_fp16,
+    size_t aux_out_elems_fp16,
+    char *err_buf,
+    size_t err_size
+);
 
 void sp_destroy_kernel(SPKernel *k);
 double sp_step(SPKernel *k, char *err_buf, size_t err_size);
@@ -282,6 +325,7 @@ double sp_step_dual_multi(SPKernel *k0, int steps0, SPKernel *k1, int steps1, do
 bool sp_step_async_metal(SPKernel *k, void *signal_mtl_shared_event, uint64_t signal_value, void *wait_mtl_shared_event, uint64_t wait_value, char *err_buf, size_t err_size);
 bool sp_step_async_chain_metal(SPKernel *k, int steps, void *lane_mtl_shared_event, uint64_t *io_lane_seq, void *gpu_done_mtl_shared_event, uint64_t gpu_wait_value, char *err_buf, size_t err_size);
 void sp_write_cmd(SPKernel *k, const SPCommandPacket *cmd);
+void sp_write_cmd_f32(SPKernel *k, const float *cmd_f32, size_t count);
 void sp_get_cache_stats(uint64_t *hits, uint64_t *misses);
 uint64_t sp_get_cpu_state_lock_count(void);
 void sp_reset_cpu_state_lock_count(void);

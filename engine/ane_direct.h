@@ -47,6 +47,7 @@ typedef struct {
 } ANESelectorRequirement;
 
 typedef struct ANEKernel ANEKernel;
+typedef struct ANEBackendOps ANEBackendOps;
 
 bool ane_init_runtime(void);
 ANERuntimeCaps ane_get_runtime_caps(void);
@@ -64,6 +65,36 @@ typedef struct {
     const uint8_t *data;
     size_t size;
 } ANEWeightBlob;
+
+typedef struct {
+    const char *modelKeyHex;
+    const char *milText;
+    size_t milTextBytes;
+    const ANEWeightBlob *weights;
+    size_t numWeights;
+    size_t stateElemsFP16;
+    size_t cmdElemsFP16;
+    size_t extInElemsFP16;
+    size_t auxOutElemsFP16;
+} ANEMilCaptureInfo;
+
+typedef void (*ANEMilCaptureCallback)(const ANEMilCaptureInfo *info, void *userCtx);
+
+void ane_set_mil_capture_hook(ANEMilCaptureCallback cb, void *userCtx, bool interceptCompile);
+void ane_coreml_set_model_dir(const char *dir);
+void ane_coreml_set_verify_on_load(bool enable);
+bool ane_coreml_compute_model_key(
+    const char *milText,
+    const ANEWeightBlob *weights,
+    size_t numWeights,
+    char *outHex,
+    size_t outHexSize
+);
+bool ane_coreml_verify_compute_plan(const char *mlmodelcPath, char *errBuf, size_t errBufSize);
+const ANEBackendOps *ane_get_coreml_backend(void);
+const ANEBackendOps *ane_get_direct_backend(void);
+bool ane_register_backend(const ANEBackendOps *backend);
+const char *ane_get_active_backend_name(void);
 
 ANEKernel *ane_compile_mil(
     const char *milText,

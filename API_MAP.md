@@ -11,7 +11,7 @@ Caller-facing reference for the **Star Physics** public C11 SDK (`include/star_p
 ## 1. Quick-Start Integration
 
 - **Header:** `#include "star_physics.h"` (strict C11 & C++17 `-Wall -Wextra -Wpedantic` clean; self-contained, including only `<stddef.h>`, `<stdint.h>`, `<stdbool.h>`).
-- **Build static library:** `make lib` → produces `build/libstarphysics.a`.
+- **Build static libraries:** `make lib` → `build/libstarphysics.a` (macOS Direct ANE + optional CoreML ANE test backend); `make lib-ios` → `build/ios/libstarphysics_ios.a` (iOS 26.0+ `arm64` public CoreML ANE backend with zero private frameworks).
 - **Link flags (headless C11/C++):**
   ```bash
   clang -std=c11 app.c build/libstarphysics.a -lc++ -lobjc \
@@ -78,10 +78,12 @@ Caller-facing reference for the **Star Physics** public C11 SDK (`include/star_p
 | `SPCombatDynamicsConfig` | Value struct (21 `float`s) | Stable Core | Config for `sp_create_combat_dynamics_3d` (compile-time `sizeof` + `offsetof` verified; initialize via `sp_combat_dynamics_config_default()`): `dt`, `gravity`, `half_arena`, `knockback_speed/duration/friction`, `pull_max_speed/duration/stop_radius`, `launch_horiz_speed/vert_speed/recovery_duration/land_friction`, `air_drag`, `parry_recoil_speed/stagger_duration`, `ribbon_stiffness/damping/coupling/gravity/max_len`. |
 | `SPWeatherSimConfig` | Value struct (19 `float`s) | Stable Core | Config for `sp_create_weather_sim_3d` (compile-time `sizeof` + `offsetof` verified; initialize via `sp_weather_sim_config_default()`): `dt`, `domain_half_xz`, `domain_height`, `ground_y`, `rain_fall_speed`, `snow_fall_speed`, `hail_fall_speed`, `hail_bounce`, `air_drag`, `gust_turbulence`, `tornado_swirl`, `tornado_updraft`, `wetness_rate`, `dry_rate`, `snow_accum_rate`, `snow_melt_rate`, `drought_rate`, `charge_rate`, `blend_rate`. |
 | `SPEcosystemBoidsConfig` | Value struct (21 `float`s) | Stable Core | Config for `sp_create_ecosystem_boids_3d` (compile-time `sizeof` + `offsetof` verified; initialize via `sp_ecosystem_boids_config_default()`): `dt`, `half_world`, `aerial/aquatic/insect/land_speed`, `max_accel`, `tether_stiffness`, `orbit_strength`, `flee_radius/strength`, `curiosity_strength`, `shelter_strength`, `aerial/aquatic/insect_min/max_y`, `land_max_y`, `phase_rate`. |
+| `SPWeightBlob` | Value struct (`const char *virtual_path; const uint8_t *data; size_t size`) | Stable Core | Borrowed MIL weight blob descriptor for custom MIL compilation (`sp_compile_mil_ex`), canonical SHA-256 hashing (`sp_coreml_compute_model_key`), and offline MIL capture (`SPMilCaptureInfo`). |
+| `SPMilCaptureInfo` | Value struct (`model_key_hex`, `mil_text`, `mil_text_bytes`, `weights`, `num_weights`, `state/cmd/ext_in/aux_out_elems_fp16`) | Stable Core | Read-only payload delivered to `SPMilCaptureCallback` when capturing generated MIL graphs + weights for offline AOT `.mlmodelc` compilation. Valid only for the duration of the callback. |
 
 ---
 
-## 4. Runtime Lifecycle, Diagnostics & Telemetry (6 functions — Stable Core)
+## 4. Runtime Lifecycle, Diagnostics & Telemetry (10 functions — Stable Core)
 
 | Function | Preconditions & Parameters | Return & Error Contract | Thread Safety |
 |---|---|---|---|
@@ -91,20 +93,26 @@ Caller-facing reference for the **Star Physics** public C11 SDK (`include/star_p
 | `int sp_poll_ane_power_n(int *out_states, int max_states)` | `out_states` may be `NULL` when `max_states <= 0` to query node count only. | Writes up to `max_states` power states (padding unused entries with `-1`); returns total discovered ANE IORegistry nodes (`>= 0`). | Thread-safe |
 | `void sp_poll_ane_power(int *ane0, int *ane1)` | Either output pointer may be `NULL`. | Writes ANE0/ANE1 power state (`-1` if absent). | Thread-safe |
 | `bool sp_verify_fail_closed(char *msg_buf, size_t msg_size)` | None (`msg_buf` optional; auto-initializes runtime). | Returns `true` iff deliberately invalid MIL is rejected by the ANE compiler without silent CPU fallback. | Thread-safe |
+| `void sp_set_mil_capture_hook(SPMilCaptureCallback cb, void *user_ctx, bool intercept_compile)` | `cb` may be `NULL` to clear hook. | Registers an optional callback invoked inside `sp_compile_mil_ex` / `sp_create_*` with exact MIL + weights + canonical SHA-256 key; when `intercept_compile` is `true`, returns `NULL` without compiling for offline AOT packaging. | Thread-safe |
+| `bool sp_coreml_compute_model_key(const char *mil_text, const SPWeightBlob *weights, size_t num_weights, char *out_hex, size_t out_hex_size)` | `mil_text != NULL`, `out_hex != NULL`, `out_hex_size >= 65`, `(num_weights == 0 || weights != NULL)`. | Computes canonical 64-lowercase-hex SHA-256 (`SP_COREML_V1\n`, weights sorted by `virtual_path`) matching precompiled `<key>.mlmodelc` filenames. | Thread-safe |
+| `void sp_coreml_set_model_dir(const char *dir)` | `dir` may be `NULL` or `""` to revert to bundle `models/` discovery. | Sets custom directory searched first for precompiled `<key>.mlmodelc` and `models_manifest.json` on the public CoreML ANE backend. | Thread-safe |
+| `bool sp_coreml_verify_compute_plan(const char *mlmodelc_path, char *err_buf, size_t err_size)` | `mlmodelc_path != NULL` pointing to a compiled `.mlmodelc` directory. | Runs public CoreML `MLComputePlan` with `MLComputeUnitsCPUAndNeuralEngine`, failing loudly (`false`) if any scheduled compute op drops off the Apple Neural Engine. | Thread-safe |
 
 ---
 
-## 5. Kernel Execution, Sync, Command & Zero-Copy Access (22 functions — Stable Core)
+## 5. Kernel Execution, Sync, Command & Zero-Copy Access (24 functions — Stable Core)
 
 | Function | Preconditions & Parameters | Return & Error Contract | Ownership / Thread Safety |
 |---|---|---|---|
+| `SPKernel *sp_compile_mil_ex(const char *mil_text, const SPWeightBlob *weights, size_t num_weights, size_t state_elems_fp16, size_t cmd_elems_fp16, size_t ext_in_elems_fp16, size_t aux_out_elems_fp16, char *err_buf, size_t err_size)` | `mil_text != NULL`, `state_elems_fp16 > 0`, `(num_weights == 0 || weights != NULL)`. | Compiles/loads a custom MIL 1.3 graph with optional command (`b_cmd`), external input (`c_ext`), and aux output (`b_aux`) surfaces on the active ANE backend. | Returns caller-owned `SPKernel *` (`NULL` on error). |
 | `void sp_destroy_kernel(SPKernel *k)` | `k` may be `NULL`. Caller must finish all in-flight GPU/ANE work and drop any Metal no-copy wrappers before calling. | Frees `k` and its owned surfaces/model. | Transfers ownership back to SDK; do not use `k` concurrently. |
 | `double sp_step(SPKernel *k, char *err_buf, size_t err_size)` | `k != NULL`. | Returns wall time in µs (`>= 0.0`) on success, `< 0.0` on error (`err_buf` populated). Advances ping-pong buffer index. | Serialize per `k`. |
 | `double sp_step_dual(SPKernel *k0, SPKernel *k1, double *us0, double *us1)` | Both `k0 != NULL` and `k1 != NULL`; `us0`/`us1` optional. | Steps `k0` and `k1` concurrently (1 step each); returns total wall µs (`>= 0.0`) or `< 0.0` if either handle is `NULL` or fails. | Do not access `k0` or `k1` concurrently elsewhere. |
 | `double sp_step_dual_multi(SPKernel *k0, int steps0, SPKernel *k1, int steps1, double *us0, double *us1)` | `steps0 >= 0`, `steps1 >= 0`; `steps0 > 0` requires `k0 != NULL`; `steps1 > 0` requires `k1 != NULL`. | Runs `steps0`/`steps1` concurrently (`0` steps on both returns `0.0`); returns total wall µs (`>= 0.0`) or `< 0.0` on invalid args/failure. | Same as `sp_step_dual`. |
 | `bool sp_step_async_metal(SPKernel *k, void *signal_mtl_shared_event, uint64_t signal_value, void *wait_mtl_shared_event, uint64_t wait_value, char *err_buf, size_t err_size)` | `k != NULL`; `signal_mtl_shared_event` optional (`__bridge void *` to `id<MTLSharedEvent>`, or `NULL` for wait-only/fire-and-forget); `wait_mtl_shared_event` optional. | Returns `true` when queued (or completed via Direct-ANE sync fallback if `hw_fence_fallback_active`); `false` on error. | Borrowed Metal events must stay alive until `signal_value` completes. Serialize per `k`. |
 | `bool sp_step_async_chain_metal(SPKernel *k, int steps, void *lane_mtl_shared_event, uint64_t *io_lane_seq, void *gpu_done_mtl_shared_event, uint64_t gpu_wait_value, char *err_buf, size_t err_size)` | `k != NULL`, `steps >= 1`, `lane_mtl_shared_event != NULL`, `io_lane_seq != NULL`, `*io_lane_seq <= UINT64_MAX - steps`. | Rejects `steps < 1` or overflow atomically without mutating `*io_lane_seq`. On `true`, `*io_lane_seq` advances by `steps`; on mid-chain firmware error, `*io_lane_seq` reflects submitted steps. | Borrowed events; serialize per `k` and `io_lane_seq`. |
-| `void sp_write_cmd(SPKernel *k, const SPCommandPacket *cmd)` | `k != NULL`, `cmd != NULL` (no-op if either is `NULL` or kernel has no command input). | Packs and writes 16 floats to FP16 into next 8-slot command ring buffer. | Borrows `cmd`; serialize per `k`. |
+| `void sp_write_cmd(SPKernel *k, const SPCommandPacket *cmd)` | `k != NULL`, `cmd != NULL` (no-op if either is `NULL` or kernel has no command input). | Packs and writes 16 floats to FP16 into next command ring buffer. | Borrows `cmd`; serialize per `k`. |
+| `void sp_write_cmd_f32(SPKernel *k, const float *cmd_f32, size_t count)` | `k != NULL`, `cmd_f32 != NULL`, `count > 0` (no-op otherwise or if kernel lacks `b_cmd`). | Writes arbitrary-width FP32 command vector (converted to FP16, zero-padded to `cmd_elems`) into the next command ring slot for custom/batched kernels. | Borrows `cmd_f32`; serialize per `k`. |
 | `void sp_get_cache_stats(uint64_t *hits, uint64_t *misses)` | Either output pointer may be `NULL`. | Writes compiled-kernel cache hit/miss counters. | Thread-safe |
 | `uint64_t sp_get_cpu_state_lock_count(void)` | None. | Returns cumulative CPU `IOSurfaceLock` count across `sp_lock_state_fp16` / `sp_write_state_f32` / `sp_read_state_f32` / `sp_read_aux_output_f32`. | Thread-safe |
 | `void sp_reset_cpu_state_lock_count(void)` | None. | Resets CPU state lock counter to `0`. | Thread-safe |

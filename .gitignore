@@ -23,6 +23,8 @@ tests/verify_moonshots
 tests/verify_code_tester
 tests/verify_foliage_pond_coupling
 tests/verify_character_combat
+tests/verify_weather_ecosystem
+tests/verify_coreml_ane
 tests/verify_c_sdk
 tests/bench_gpu_offload
 

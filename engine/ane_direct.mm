@@ -1,11 +1,13 @@
-#import "ane_direct.h"
+#import "ane_backend_internal.h"
 #import <Foundation/Foundation.h>
-#import <IOSurface/IOSurface.h>
-#import <IOKit/IOKitLib.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <objc/runtime.h>
+#import <mach/mach_time.h>
+#if !TARGET_OS_IPHONE
+#import <IOKit/IOKitLib.h>
 #import <objc/message.h>
 #import <dlfcn.h>
-#import <mach/mach_time.h>
+#endif
 #import <ctype.h>
 #import <math.h>
 #import <string.h>
@@ -18,76 +20,31 @@
 #import <string>
 #import <vector>
 
-#define ANE_CMD_RING_SIZE 8
-
 static const char *const kAneRuntimeMilHeader =
     "program(1.3)\n"
     "[buildInfo = dict<string, string>({{\"coremlc-component-MIL\", \"3510.2.1\"}, {\"coremlc-version\", \"3505.4.1\"}, {\"coremltools-component-milinternal\", \"\"}, {\"coremltools-version\", \"9.0\"}})]\n"
     "{\n";
 
-struct ANEKernel {
-    void *modelPtr;
-    IOSurfaceRef surfA;
-    IOSurfaceRef surfB;
-    IOSurfaceRef cmdRing[ANE_CMD_RING_SIZE];
-    void *objCmdRing[ANE_CMD_RING_SIZE];
-    int cmdRingIdx;
-    IOSurfaceRef sharedCmdSurf;
-    void *objSharedCmdPtr;
-    IOSurfaceRef extInDefaultSurf;
-    void *objExtInDefaultPtr;
-    IOSurfaceRef extInBoundSurf;
-    void *objExtInBoundPtr;
-    IOSurfaceRef auxOutSurf;
-    void *objAuxOutPtr;
-    void *objAPtr;
-    void *objBPtr;
-    void *reqABPtr;
-    void *reqBAPtr;
-    size_t numElems;
-    size_t numBytes;
-    size_t cmdElems;
-    size_t extInElems;
-    size_t auxOutElems;
-    int currentIdx;
-    bool syncReqDirty;
-};
-
-struct ANEBackendOps {
-    const char *name;
-    bool (*init_backend)(ANERuntimeCaps *caps);
-    ANEHardwareInfo (*query_hw)(void);
-    void *(*compile_load)(
-        const char *milText,
-        const ANEWeightBlob *weights,
-        size_t numWeights,
-        bool trackCacheStats,
-        char *errBuf,
-        size_t errBufSize
-    );
-    void (*unload_destroy)(void *modelHandle);
-    void *(*wrap_surface)(IOSurfaceRef surf);
-    void (*release_surface)(void *surfHandle);
-    void *(*build_sync_request)(void *inObj, void *cmdObj, void *extInObj, void *outObj, void *auxOutObj);
-    bool (*map_request)(void *modelHandle, void *reqHandle);
-    void (*unmap_request)(void *modelHandle, void *reqHandle);
-    void (*release_request)(void *reqHandle);
-    bool (*eval_sync)(void *modelHandle, void *reqHandle, char *errBuf, size_t errBufSize);
-    bool (*eval_async_hw_sync)(
-        ANEKernel *k,
-        void *signalEvent,
-        uint64_t signalValue,
-        void *waitEvent1,
-        uint64_t waitValue1,
-        void *waitEvent2,
-        uint64_t waitValue2,
-        char *errBuf,
-        size_t errBufSize
-    );
-};
-
-static bool g_aneLoaded = false;
+static std::atomic<bool> g_aneLoaded{false};
+static std::atomic<bool> g_runtimeInited{false};
+static std::mutex g_runtimeMtx;
 static ANERuntimeCaps g_caps = {};
+static mach_timebase_info_data_t g_tb = {0, 0};
+static std::atomic<uint64_t> g_cacheHits{0};
+static std::atomic<uint64_t> g_cacheMisses{0};
+static std::atomic<uint64_t> g_cpuStateLocks{0};
+static const ANEBackendOps *g_backend = NULL;
+
+static std::mutex g_modelDirMtx;
+static std::string g_coremlModelDir;
+static std::atomic<bool> g_verifyComputePlanOnLoad{true};
+
+static std::mutex g_captureMtx;
+static ANEMilCaptureCallback g_captureCb = NULL;
+static void *g_captureUserCtx = NULL;
+static bool g_captureIntercept = false;
+
+#if !TARGET_OS_IPHONE
 static std::mutex g_compileMtx;
 static Class g_DevInfo = nil;
 static Class g_DescCls = nil;
@@ -98,11 +55,7 @@ static Class g_SigEvCls = nil;
 static Class g_WaitEvCls = nil;
 static Class g_SharedEvsCls = nil;
 static Class g_IOSurfSharedEvCls = nil;
-static mach_timebase_info_data_t g_tb = {0, 0};
-static std::atomic<uint64_t> g_cacheHits{0};
-static std::atomic<uint64_t> g_cacheMisses{0};
-static std::atomic<uint64_t> g_cpuStateLocks{0};
-static const ANEBackendOps *g_backend = NULL;
+#endif
 
 static inline uint16_t f32_to_f16(float f) {
     if (!isfinite(f)) {
@@ -152,6 +105,139 @@ static inline void *active_cmd_obj(const ANEKernel *k) {
 static inline void *active_ext_in_obj(const ANEKernel *k) {
     if (k->objExtInBoundPtr) return k->objExtInBoundPtr;
     return k->objExtInDefaultPtr;
+}
+
+void ane_internal_record_cache_hit(void) {
+    g_cacheHits.fetch_add(1, std::memory_order_relaxed);
+}
+
+void ane_internal_record_cache_miss(void) {
+    g_cacheMisses.fetch_add(1, std::memory_order_relaxed);
+}
+
+size_t ane_internal_get_model_dir(char *outBuf, size_t outBufSize) {
+    std::lock_guard<std::mutex> lk(g_modelDirMtx);
+    if (outBuf && outBufSize > 0) {
+        size_t n = g_coremlModelDir.size();
+        if (n >= outBufSize) n = outBufSize - 1;
+        memcpy(outBuf, g_coremlModelDir.data(), n);
+        outBuf[n] = '\0';
+    }
+    return g_coremlModelDir.size();
+}
+
+bool ane_internal_get_verify_on_load(void) {
+    return g_verifyComputePlanOnLoad.load(std::memory_order_relaxed);
+}
+
+IOSurfaceRef ane_internal_create_flat_surface(size_t bytes) {
+    return create_ane_surface(bytes);
+}
+
+void *ane_internal_active_cmd_obj(const ANEKernel *k) {
+    return k ? active_cmd_obj(k) : NULL;
+}
+
+void *ane_internal_active_ext_in_obj(const ANEKernel *k) {
+    return k ? active_ext_in_obj(k) : NULL;
+}
+
+void ane_set_mil_capture_hook(ANEMilCaptureCallback cb, void *userCtx, bool interceptCompile) {
+    std::lock_guard<std::mutex> lk(g_captureMtx);
+    g_captureCb = cb;
+    g_captureUserCtx = userCtx;
+    g_captureIntercept = (cb != NULL) ? interceptCompile : false;
+}
+
+void ane_coreml_set_model_dir(const char *dir) {
+    std::lock_guard<std::mutex> lk(g_modelDirMtx);
+    g_coremlModelDir = (dir && dir[0]) ? std::string(dir) : std::string();
+}
+
+void ane_coreml_set_verify_on_load(bool enable) {
+    g_verifyComputePlanOnLoad.store(enable, std::memory_order_relaxed);
+}
+
+static void sha256_update_bytes(CC_SHA256_CTX *ctx, const void *data, size_t len) {
+    const uint8_t *p = (const uint8_t *)data;
+    while (len > 0) {
+        CC_LONG chunk = (len > 0x40000000ULL) ? (CC_LONG)0x40000000U : (CC_LONG)len;
+        CC_SHA256_Update(ctx, p, chunk);
+        p += chunk;
+        len -= chunk;
+    }
+}
+
+static void sha256_update_u64_le(CC_SHA256_CTX *ctx, uint64_t val) {
+    uint8_t le[8];
+    le[0] = (uint8_t)(val & 0xFFu);
+    le[1] = (uint8_t)((val >> 8) & 0xFFu);
+    le[2] = (uint8_t)((val >> 16) & 0xFFu);
+    le[3] = (uint8_t)((val >> 24) & 0xFFu);
+    le[4] = (uint8_t)((val >> 32) & 0xFFu);
+    le[5] = (uint8_t)((val >> 40) & 0xFFu);
+    le[6] = (uint8_t)((val >> 48) & 0xFFu);
+    le[7] = (uint8_t)((val >> 56) & 0xFFu);
+    CC_SHA256_Update(ctx, le, 8);
+}
+
+bool ane_coreml_compute_model_key(
+    const char *milText,
+    const ANEWeightBlob *weights,
+    size_t numWeights,
+    char *outHex,
+    size_t outHexSize
+) {
+    if (!milText || !outHex || outHexSize < 65 || (numWeights > 0 && !weights)) {
+        if (outHex && outHexSize > 0) outHex[0] = '\0';
+        return false;
+    }
+    for (size_t i = 0; i < numWeights; i++) {
+        if (!weights[i].virtualPath || (weights[i].size > 0 && !weights[i].data)) {
+            outHex[0] = '\0';
+            return false;
+        }
+    }
+
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+
+    static const char kDomainTag[] = "SP_COREML_V1\n";
+    CC_SHA256_Update(&ctx, kDomainTag, 13);
+
+    size_t milLen = strlen(milText);
+    sha256_update_u64_le(&ctx, (uint64_t)milLen);
+    sha256_update_bytes(&ctx, milText, milLen);
+
+    sha256_update_u64_le(&ctx, (uint64_t)numWeights);
+
+    std::vector<size_t> order(numWeights);
+    for (size_t i = 0; i < numWeights; i++) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [weights](size_t a, size_t b) {
+        return strcmp(weights[a].virtualPath, weights[b].virtualPath) < 0;
+    });
+
+    for (size_t idx : order) {
+        const ANEWeightBlob &w = weights[idx];
+        size_t vpLen = strlen(w.virtualPath);
+        sha256_update_u64_le(&ctx, (uint64_t)vpLen);
+        sha256_update_bytes(&ctx, w.virtualPath, vpLen);
+        sha256_update_u64_le(&ctx, (uint64_t)w.size);
+        if (w.size > 0) {
+            sha256_update_bytes(&ctx, w.data, w.size);
+        }
+    }
+
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest, &ctx);
+
+    static const char kHex[] = "0123456789abcdef";
+    for (size_t i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        outHex[i * 2 + 0] = kHex[(digest[i] >> 4) & 0xFu];
+        outHex[i * 2 + 1] = kHex[digest[i] & 0xFu];
+    }
+    outHex[64] = '\0';
+    return true;
 }
 
 int ane_parse_architecture_generation(const char *arch) {
@@ -228,6 +314,8 @@ bool ane_probe_selectors(const ANESelectorRequirement *reqs, size_t count, char 
         return true;
     }
 }
+
+#if !TARGET_OS_IPHONE
 
 static id extract_io_shared_event(id evObj) {
     if (!evObj) return nil;
@@ -906,43 +994,82 @@ static const ANEBackendOps g_privateANEBackend = {
     ane_priv_release_request,
     ane_priv_eval_sync,
     ane_priv_eval_async_hw_sync,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
 };
 
+#endif // !TARGET_OS_IPHONE
+
+static IOSurfaceRef create_surface_for_kernel(
+    const ANEBackendOps *be,
+    void *modelHandle,
+    ANESurfaceSlotKind slotKind,
+    size_t elemsFP16,
+    size_t alignedBytes
+) {
+    if (be && be->create_surface_for_slot) {
+        return be->create_surface_for_slot(modelHandle, slotKind, elemsFP16, alignedBytes);
+    }
+    return create_ane_surface(alignedBytes);
+}
+
+static void *wrap_surface_for_kernel(
+    const ANEBackendOps *be,
+    void *modelHandle,
+    IOSurfaceRef surf,
+    ANESurfaceSlotKind slotKind,
+    size_t elemsFP16
+) {
+    if (!be || !surf) return NULL;
+    if (be->wrap_surface_for_slot) {
+        return be->wrap_surface_for_slot(modelHandle, surf, slotKind, elemsFP16);
+    }
+    return be->wrap_surface(surf);
+}
+
 static void unmap_sync_requests(ANEKernel *k) {
-    if (!k || !k->modelPtr || !g_backend) return;
+    const ANEBackendOps *be = k ? (k->backend ? k->backend : g_backend) : NULL;
+    if (!k || !k->modelPtr || !be) return;
     if (k->reqABPtr) {
-        g_backend->unmap_request(k->modelPtr, k->reqABPtr);
-        g_backend->release_request(k->reqABPtr);
+        be->unmap_request(k->modelPtr, k->reqABPtr);
+        be->release_request(k->reqABPtr);
         k->reqABPtr = NULL;
     }
     if (k->reqBAPtr) {
-        g_backend->unmap_request(k->modelPtr, k->reqBAPtr);
-        g_backend->release_request(k->reqBAPtr);
+        be->unmap_request(k->modelPtr, k->reqBAPtr);
+        be->release_request(k->reqBAPtr);
         k->reqBAPtr = NULL;
     }
 }
 
 static bool rebuild_sync_requests(ANEKernel *k) {
-    if (!k || !k->modelPtr || !k->objAPtr || !k->objBPtr || !g_backend) return false;
+    const ANEBackendOps *be = k ? (k->backend ? k->backend : g_backend) : NULL;
+    if (!k || !k->modelPtr || !k->objAPtr || !k->objBPtr || !be) return false;
     unmap_sync_requests(k);
     void *cmdObjPtr = active_cmd_obj(k);
     void *extInObjPtr = active_ext_in_obj(k);
-    void *reqAB = g_backend->build_sync_request(k->objAPtr, cmdObjPtr, extInObjPtr, k->objBPtr, k->objAuxOutPtr);
-    void *reqBA = g_backend->build_sync_request(k->objBPtr, cmdObjPtr, extInObjPtr, k->objAPtr, k->objAuxOutPtr);
+    void *reqAB = be->build_sync_request_for_model
+        ? be->build_sync_request_for_model(k->modelPtr, k->objAPtr, cmdObjPtr, extInObjPtr, k->objBPtr, k->objAuxOutPtr)
+        : be->build_sync_request(k->objAPtr, cmdObjPtr, extInObjPtr, k->objBPtr, k->objAuxOutPtr);
+    void *reqBA = be->build_sync_request_for_model
+        ? be->build_sync_request_for_model(k->modelPtr, k->objBPtr, cmdObjPtr, extInObjPtr, k->objAPtr, k->objAuxOutPtr)
+        : be->build_sync_request(k->objBPtr, cmdObjPtr, extInObjPtr, k->objAPtr, k->objAuxOutPtr);
     if (!reqAB || !reqBA) {
-        if (reqAB) g_backend->release_request(reqAB);
-        if (reqBA) g_backend->release_request(reqBA);
+        if (reqAB) be->release_request(reqAB);
+        if (reqBA) be->release_request(reqBA);
         return false;
     }
-    if (!g_backend->map_request(k->modelPtr, reqAB)) {
-        g_backend->release_request(reqAB);
-        g_backend->release_request(reqBA);
+    if (!be->map_request(k->modelPtr, reqAB)) {
+        be->release_request(reqAB);
+        be->release_request(reqBA);
         return false;
     }
-    if (!g_backend->map_request(k->modelPtr, reqBA)) {
-        g_backend->unmap_request(k->modelPtr, reqAB);
-        g_backend->release_request(reqAB);
-        g_backend->release_request(reqBA);
+    if (!be->map_request(k->modelPtr, reqBA)) {
+        be->unmap_request(k->modelPtr, reqAB);
+        be->release_request(reqAB);
+        be->release_request(reqBA);
         return false;
     }
     k->reqABPtr = reqAB;
@@ -951,20 +1078,62 @@ static bool rebuild_sync_requests(ANEKernel *k) {
     return true;
 }
 
+const ANEBackendOps *ane_get_direct_backend(void) {
+#if !TARGET_OS_IPHONE
+    return &g_privateANEBackend;
+#else
+    return NULL;
+#endif
+}
+
+static const ANEBackendOps *ane_default_backend(void) {
+#if TARGET_OS_IPHONE
+    return ane_get_coreml_backend();
+#else
+    return &g_privateANEBackend;
+#endif
+}
+
 bool ane_init_runtime(void) {
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        mach_timebase_info(&g_tb);
-        g_backend = &g_privateANEBackend;
-        g_aneLoaded = g_backend->init_backend(&g_caps);
-    });
-    return g_aneLoaded;
+    if (g_runtimeInited.load(std::memory_order_acquire)) {
+        return g_aneLoaded.load(std::memory_order_acquire);
+    }
+    std::lock_guard<std::mutex> lk(g_runtimeMtx);
+    if (g_runtimeInited.load(std::memory_order_relaxed)) {
+        return g_aneLoaded.load(std::memory_order_relaxed);
+    }
+    mach_timebase_info(&g_tb);
+    if (!g_backend) {
+        g_backend = ane_default_backend();
+    }
+    bool ok = g_backend ? g_backend->init_backend(&g_caps) : false;
+    g_aneLoaded.store(ok, std::memory_order_release);
+    g_runtimeInited.store(true, std::memory_order_release);
+    return ok;
+}
+
+bool ane_register_backend(const ANEBackendOps *backend) {
+    std::lock_guard<std::mutex> lk(g_runtimeMtx);
+    mach_timebase_info(&g_tb);
+    g_backend = backend ? backend : ane_default_backend();
+    memset(&g_caps, 0, sizeof(g_caps));
+    bool ok = g_backend ? g_backend->init_backend(&g_caps) : false;
+    g_aneLoaded.store(ok, std::memory_order_release);
+    g_runtimeInited.store(true, std::memory_order_release);
+    return ok;
+}
+
+const char *ane_get_active_backend_name(void) {
+    (void)ane_init_runtime();
+    return (g_backend && g_backend->name) ? g_backend->name : "none";
 }
 
 ANERuntimeCaps ane_get_runtime_caps(void) {
     (void)ane_init_runtime();
     return g_caps;
 }
+
+#if !TARGET_OS_IPHONE
 
 struct ANEPowerEntry {
     std::string name;
@@ -1018,10 +1187,13 @@ static void collect_ane_power_entries(const char *serviceClass, bool filterByANE
     IOObjectRelease(iter);
 }
 
+#endif // !TARGET_OS_IPHONE
+
 int ane_poll_power_states_n(int *outStates, int maxStates) {
     if (outStates && maxStates > 0) {
         for (int i = 0; i < maxStates; i++) outStates[i] = -1;
     }
+#if !TARGET_OS_IPHONE
     @autoreleasepool {
         std::vector<ANEPowerEntry> entries;
         collect_ane_power_entries("H11ANEIn", false, entries);
@@ -1036,6 +1208,9 @@ int ane_poll_power_states_n(int *outStates, int maxStates) {
         }
         return found;
     }
+#else
+    return 0;
+#endif
 }
 
 void ane_poll_power_states(int *ane0State, int *ane1State) {
@@ -1098,6 +1273,41 @@ ANEKernel *ane_compile_mil_ex(
             return NULL;
         }
     }
+
+    {
+        ANEMilCaptureCallback capCb = NULL;
+        void *capCtx = NULL;
+        bool capIntercept = false;
+        {
+            std::lock_guard<std::mutex> lk(g_captureMtx);
+            capCb = g_captureCb;
+            capCtx = g_captureUserCtx;
+            capIntercept = g_captureIntercept;
+        }
+        if (capCb) {
+            char keyHex[65] = {0};
+            if (!ane_coreml_compute_model_key(milText, weights, numWeights, keyHex, sizeof(keyHex))) {
+                if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Failed to compute canonical MIL model key");
+                return NULL;
+            }
+            ANEMilCaptureInfo capInfo;
+            capInfo.modelKeyHex = keyHex;
+            capInfo.milText = milText;
+            capInfo.milTextBytes = strlen(milText);
+            capInfo.weights = weights;
+            capInfo.numWeights = numWeights;
+            capInfo.stateElemsFP16 = stateElemsFP16;
+            capInfo.cmdElemsFP16 = cmdElemsFP16;
+            capInfo.extInElemsFP16 = extInElemsFP16;
+            capInfo.auxOutElemsFP16 = auxOutElemsFP16;
+            capCb(&capInfo, capCtx);
+            if (capIntercept) {
+                if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "MIL captured by hook (compile intercepted)");
+                return NULL;
+            }
+        }
+    }
+
     size_t nBytes = align_page_bytes(stateElemsFP16);
     size_t cBytes = (cmdElemsFP16 > 0) ? align_page_bytes(cmdElemsFP16) : 0;
     size_t eBytes = (extInElemsFP16 > 0) ? align_page_bytes(extInElemsFP16) : 0;
@@ -1110,23 +1320,24 @@ ANEKernel *ane_compile_mil_ex(
     if (!ane_init_runtime() || !g_backend) {
         if (errBuf && errBufSize) {
             snprintf(errBuf, errBufSize, "%s",
-                g_caps.diagnostic[0] ? g_caps.diagnostic : "AppleNeuralEngine.framework unavailable");
+                g_caps.diagnostic[0] ? g_caps.diagnostic : "ANE runtime unavailable");
         }
         return NULL;
     }
 
-    void *modelHandle = g_backend->compile_load(milText, weights, numWeights, true, errBuf, errBufSize);
+    const ANEBackendOps *be = g_backend;
+    void *modelHandle = be->compile_load(milText, weights, numWeights, true, errBuf, errBufSize);
     if (!modelHandle) return NULL;
 
-    IOSurfaceRef surfA = create_ane_surface(nBytes);
-    IOSurfaceRef surfB = create_ane_surface(nBytes);
-    void *objA = surfA ? g_backend->wrap_surface(surfA) : NULL;
-    void *objB = surfB ? g_backend->wrap_surface(surfB) : NULL;
+    IOSurfaceRef surfA = create_surface_for_kernel(be, modelHandle, ANE_SURF_STATE, stateElemsFP16, nBytes);
+    IOSurfaceRef surfB = create_surface_for_kernel(be, modelHandle, ANE_SURF_STATE, stateElemsFP16, nBytes);
+    void *objA = surfA ? wrap_surface_for_kernel(be, modelHandle, surfA, ANE_SURF_STATE, stateElemsFP16) : NULL;
+    void *objB = surfB ? wrap_surface_for_kernel(be, modelHandle, surfB, ANE_SURF_STATE, stateElemsFP16) : NULL;
     ANEKernel *k = (ANEKernel *)calloc(1, sizeof(ANEKernel));
     if (!surfA || !surfB || !objA || !objB || !k) {
-        g_backend->unload_destroy(modelHandle);
-        if (objA) g_backend->release_surface(objA);
-        if (objB) g_backend->release_surface(objB);
+        be->unload_destroy(modelHandle);
+        if (objA) be->release_surface(objA);
+        if (objB) be->release_surface(objB);
         if (surfA) CFRelease(surfA);
         if (surfB) CFRelease(surfB);
         free(k);
@@ -1134,24 +1345,27 @@ ANEKernel *ane_compile_mil_ex(
         return NULL;
     }
 
+    k->backend = be;
     k->modelPtr = modelHandle;
     k->surfA = surfA;
     k->surfB = surfB;
     k->objAPtr = objA;
     k->objBPtr = objB;
     auto zero_surface = [](IOSurfaceRef s, size_t bytes) {
-        if (IOSurfaceLock(s, 0, NULL) == kIOReturnSuccess) {
+        size_t allocSz = IOSurfaceGetAllocSize(s);
+        size_t zeroBytes = (allocSz > 0 && allocSz < bytes) ? allocSz : bytes;
+        if (IOSurfaceLock(s, 0, NULL) == KERN_SUCCESS) {
             void *base = IOSurfaceGetBaseAddress(s);
-            if (base) memset(base, 0, bytes);
+            if (base && zeroBytes > 0) memset(base, 0, zeroBytes);
             IOSurfaceUnlock(s, 0, NULL);
         }
     };
     if (cmdElemsFP16 > 0) {
         for (int r = 0; r < ANE_CMD_RING_SIZE; r++) {
-            IOSurfaceRef cs = create_ane_surface(cBytes);
-            void *oc = cs ? g_backend->wrap_surface(cs) : NULL;
+            IOSurfaceRef cs = create_surface_for_kernel(be, modelHandle, ANE_SURF_CMD, cmdElemsFP16, cBytes);
+            void *oc = cs ? wrap_surface_for_kernel(be, modelHandle, cs, ANE_SURF_CMD, cmdElemsFP16) : NULL;
             if (!cs || !oc) {
-                if (oc) g_backend->release_surface(oc);
+                if (oc) be->release_surface(oc);
                 if (cs) CFRelease(cs);
                 ane_destroy_kernel(k);
                 if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Failed to allocate ANE cmd ring surface");
@@ -1163,10 +1377,10 @@ ANEKernel *ane_compile_mil_ex(
         }
     }
     if (extInElemsFP16 > 0) {
-        IOSurfaceRef es = create_ane_surface(eBytes);
-        void *oe = es ? g_backend->wrap_surface(es) : NULL;
+        IOSurfaceRef es = create_surface_for_kernel(be, modelHandle, ANE_SURF_EXT_IN, extInElemsFP16, eBytes);
+        void *oe = es ? wrap_surface_for_kernel(be, modelHandle, es, ANE_SURF_EXT_IN, extInElemsFP16) : NULL;
         if (!es || !oe) {
-            if (oe) g_backend->release_surface(oe);
+            if (oe) be->release_surface(oe);
             if (es) CFRelease(es);
             ane_destroy_kernel(k);
             if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Failed to allocate ANE ext input surface");
@@ -1177,10 +1391,10 @@ ANEKernel *ane_compile_mil_ex(
         k->objExtInDefaultPtr = oe;
     }
     if (auxOutElemsFP16 > 0) {
-        IOSurfaceRef as = create_ane_surface(aBytes);
-        void *oa = as ? g_backend->wrap_surface(as) : NULL;
+        IOSurfaceRef as = create_surface_for_kernel(be, modelHandle, ANE_SURF_AUX_OUT, auxOutElemsFP16, aBytes);
+        void *oa = as ? wrap_surface_for_kernel(be, modelHandle, as, ANE_SURF_AUX_OUT, auxOutElemsFP16) : NULL;
         if (!as || !oa) {
-            if (oa) g_backend->release_surface(oa);
+            if (oa) be->release_surface(oa);
             if (as) CFRelease(as);
             ane_destroy_kernel(k);
             if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Failed to allocate ANE aux output surface");
@@ -1190,8 +1404,9 @@ ANEKernel *ane_compile_mil_ex(
         k->auxOutSurf = as;
         k->objAuxOutPtr = oa;
     }
+    size_t surfAllocBytes = IOSurfaceGetAllocSize(surfA);
     k->numElems = stateElemsFP16;
-    k->numBytes = nBytes;
+    k->numBytes = (surfAllocBytes >= nBytes) ? surfAllocBytes : nBytes;
     k->cmdElems = cmdElemsFP16;
     k->extInElems = extInElemsFP16;
     k->auxOutElems = auxOutElemsFP16;
@@ -1226,21 +1441,22 @@ ANEKernel *ane_compile_mil(
 
 void ane_destroy_kernel(ANEKernel *k) {
     if (!k) return;
+    const ANEBackendOps *be = k->backend ? k->backend : g_backend;
     unmap_sync_requests(k);
-    if (k->modelPtr && g_backend) {
-        g_backend->unload_destroy(k->modelPtr);
+    if (k->modelPtr && be) {
+        be->unload_destroy(k->modelPtr);
         k->modelPtr = NULL;
     }
-    if (g_backend) {
-        if (k->objAPtr) g_backend->release_surface(k->objAPtr);
-        if (k->objBPtr) g_backend->release_surface(k->objBPtr);
+    if (be) {
+        if (k->objAPtr) be->release_surface(k->objAPtr);
+        if (k->objBPtr) be->release_surface(k->objBPtr);
         for (int r = 0; r < ANE_CMD_RING_SIZE; r++) {
-            if (k->objCmdRing[r]) g_backend->release_surface(k->objCmdRing[r]);
+            if (k->objCmdRing[r]) be->release_surface(k->objCmdRing[r]);
         }
-        if (k->objSharedCmdPtr) g_backend->release_surface(k->objSharedCmdPtr);
-        if (k->objExtInDefaultPtr) g_backend->release_surface(k->objExtInDefaultPtr);
-        if (k->objExtInBoundPtr) g_backend->release_surface(k->objExtInBoundPtr);
-        if (k->objAuxOutPtr) g_backend->release_surface(k->objAuxOutPtr);
+        if (k->objSharedCmdPtr) be->release_surface(k->objSharedCmdPtr);
+        if (k->objExtInDefaultPtr) be->release_surface(k->objExtInDefaultPtr);
+        if (k->objExtInBoundPtr) be->release_surface(k->objExtInBoundPtr);
+        if (k->objAuxOutPtr) be->release_surface(k->objAuxOutPtr);
     }
     for (int r = 0; r < ANE_CMD_RING_SIZE; r++) {
         if (k->cmdRing[r]) CFRelease(k->cmdRing[r]);
@@ -1260,7 +1476,7 @@ void *ane_create_cmd_surface(size_t cmdElemsFP16) {
         if (cBytes == 0) return NULL;
         IOSurfaceRef s = create_ane_surface(cBytes);
         if (s) {
-            if (IOSurfaceLock(s, 0, NULL) == kIOReturnSuccess) {
+            if (IOSurfaceLock(s, 0, NULL) == KERN_SUCCESS) {
                 void *base = IOSurfaceGetBaseAddress(s);
                 if (base) memset(base, 0, cBytes);
                 IOSurfaceUnlock(s, 0, NULL);
@@ -1279,7 +1495,7 @@ bool ane_write_cmd_surface_f32(void *ioSurfaceRef, const float *cmdF32, size_t c
     IOSurfaceRef s = (IOSurfaceRef)ioSurfaceRef;
     size_t maxElems = IOSurfaceGetAllocSize(s) / sizeof(uint16_t);
     size_t n = count < maxElems ? count : maxElems;
-    if (IOSurfaceLock(s, 0, NULL) != kIOReturnSuccess) return false;
+    if (IOSurfaceLock(s, 0, NULL) != KERN_SUCCESS) return false;
     uint16_t *dst = (uint16_t *)IOSurfaceGetBaseAddress(s);
     bool ok = false;
     if (dst) {
@@ -1291,7 +1507,7 @@ bool ane_write_cmd_surface_f32(void *ioSurfaceRef, const float *cmdF32, size_t c
 }
 
 bool ane_validate_shared_event(void *ev, bool needSignal, bool needWait, char *errBuf, size_t errBufSize) {
-    if (!g_aneLoaded || !g_backend) {
+    if (!g_aneLoaded.load(std::memory_order_acquire) || !g_backend) {
         if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "ANE runtime unavailable");
         return false;
     }
@@ -1299,6 +1515,10 @@ bool ane_validate_shared_event(void *ev, bool needSignal, bool needWait, char *e
         if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Null shared event handle");
         return false;
     }
+    if (g_backend->validate_shared_event) {
+        return g_backend->validate_shared_event(ev, needSignal, needWait, errBuf, errBufSize);
+    }
+#if !TARGET_OS_IPHONE
     @autoreleasepool {
         id obj = (__bridge id)ev;
         if (g_caps.hwFencesSupported && !g_caps.hwFenceFallbackActive) {
@@ -1322,17 +1542,22 @@ bool ane_validate_shared_event(void *ev, bool needSignal, bool needWait, char *e
         }
         return true;
     }
+#else
+    if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Active ANE backend lacks shared-event validator");
+    return false;
+#endif
 }
 
 void ane_write_cmd_f32(ANEKernel *k, const float *cmdF32, size_t count) {
     if (!k || k->cmdElems == 0 || !cmdF32 || count == 0) return;
+    const ANEBackendOps *be = k->backend ? k->backend : g_backend;
     int nextIdx = (k->cmdRingIdx + 1) % ANE_CMD_RING_SIZE;
     IOSurfaceRef s = k->cmdRing[nextIdx];
     size_t maxElems = IOSurfaceGetAllocSize(s) / sizeof(uint16_t);
     size_t lim = k->cmdElems < maxElems ? k->cmdElems : maxElems;
     size_t n = count < lim ? count : lim;
     bool wrote = false;
-    if (IOSurfaceLock(s, 0, NULL) == kIOReturnSuccess) {
+    if (IOSurfaceLock(s, 0, NULL) == KERN_SUCCESS) {
         uint16_t *dst = (uint16_t *)IOSurfaceGetBaseAddress(s);
         if (dst) {
             for (size_t i = 0; i < n; i++) dst[i] = f32_to_f16(cmdF32[i]);
@@ -1344,7 +1569,7 @@ void ane_write_cmd_f32(ANEKernel *k, const float *cmdF32, size_t count) {
     if (!wrote) return;
     if (k->objSharedCmdPtr || k->sharedCmdSurf) {
         unmap_sync_requests(k);
-        if (k->objSharedCmdPtr && g_backend) { g_backend->release_surface(k->objSharedCmdPtr); k->objSharedCmdPtr = NULL; }
+        if (k->objSharedCmdPtr && be) { be->release_surface(k->objSharedCmdPtr); k->objSharedCmdPtr = NULL; }
         if (k->sharedCmdSurf) { CFRelease(k->sharedCmdSurf); k->sharedCmdSurf = NULL; }
     }
     k->cmdRingIdx = nextIdx;
@@ -1352,16 +1577,17 @@ void ane_write_cmd_f32(ANEKernel *k, const float *cmdF32, size_t count) {
 }
 
 bool ane_bind_shared_cmd_surface(ANEKernel *k, void *ioSurfaceRef) {
-    if (!k || !ioSurfaceRef || k->cmdElems == 0 || !g_backend) return false;
+    const ANEBackendOps *be = k ? (k->backend ? k->backend : g_backend) : NULL;
+    if (!k || !ioSurfaceRef || k->cmdElems == 0 || !be) return false;
     IOSurfaceRef newSurf = (IOSurfaceRef)ioSurfaceRef;
     if (IOSurfaceGetAllocSize(newSurf) < k->cmdElems * sizeof(uint16_t)) return false;
-    void *objCmd = g_backend->wrap_surface(newSurf);
+    void *objCmd = wrap_surface_for_kernel(be, k->modelPtr, newSurf, ANE_SURF_CMD, k->cmdElems);
     if (!objCmd) return false;
     unmap_sync_requests(k);
     CFRetain(newSurf);
     if (k->sharedCmdSurf) CFRelease(k->sharedCmdSurf);
     k->sharedCmdSurf = newSurf;
-    if (k->objSharedCmdPtr) g_backend->release_surface(k->objSharedCmdPtr);
+    if (k->objSharedCmdPtr) be->release_surface(k->objSharedCmdPtr);
     k->objSharedCmdPtr = objCmd;
     k->syncReqDirty = true;
     return true;
@@ -1380,11 +1606,12 @@ size_t ane_ext_input_elem_count(ANEKernel *k) {
 }
 
 bool ane_bind_ext_input_surface(ANEKernel *k, void *ioSurfaceRef) {
-    if (!k || k->extInElems == 0 || !g_backend) return false;
+    const ANEBackendOps *be = k ? (k->backend ? k->backend : g_backend) : NULL;
+    if (!k || k->extInElems == 0 || !be) return false;
     if (!ioSurfaceRef) {
         unmap_sync_requests(k);
         if (k->objExtInBoundPtr) {
-            g_backend->release_surface(k->objExtInBoundPtr);
+            be->release_surface(k->objExtInBoundPtr);
             k->objExtInBoundPtr = NULL;
         }
         if (k->extInBoundSurf) {
@@ -1396,11 +1623,11 @@ bool ane_bind_ext_input_surface(ANEKernel *k, void *ioSurfaceRef) {
     }
     IOSurfaceRef newSurf = (IOSurfaceRef)ioSurfaceRef;
     if (IOSurfaceGetAllocSize(newSurf) < k->extInElems * sizeof(uint16_t)) return false;
-    void *objExt = g_backend->wrap_surface(newSurf);
+    void *objExt = wrap_surface_for_kernel(be, k->modelPtr, newSurf, ANE_SURF_EXT_IN, k->extInElems);
     if (!objExt) return false;
     unmap_sync_requests(k);
     CFRetain(newSurf);
-    if (k->objExtInBoundPtr) g_backend->release_surface(k->objExtInBoundPtr);
+    if (k->objExtInBoundPtr) be->release_surface(k->objExtInBoundPtr);
     k->objExtInBoundPtr = objExt;
     if (k->extInBoundSurf) CFRelease(k->extInBoundSurf);
     k->extInBoundSurf = newSurf;
@@ -1412,7 +1639,7 @@ void ane_read_aux_output_f32(ANEKernel *k, float *dstF32, size_t count) {
     if (!k || !k->auxOutSurf || !dstF32 || count == 0) return;
     g_cpuStateLocks.fetch_add(1, std::memory_order_relaxed);
     size_t n = count < k->auxOutElems ? count : k->auxOutElems;
-    if (IOSurfaceLock(k->auxOutSurf, kIOSurfaceLockReadOnly, NULL) != kIOReturnSuccess) return;
+    if (IOSurfaceLock(k->auxOutSurf, kIOSurfaceLockReadOnly, NULL) != KERN_SUCCESS) return;
     const uint16_t *src = (const uint16_t *)IOSurfaceGetBaseAddress(k->auxOutSurf);
     if (src) {
         for (size_t i = 0; i < n; i++) dstF32[i] = f16_to_f32(src[i]);
@@ -1425,7 +1652,7 @@ void ane_write_state_f32(ANEKernel *k, const float *srcF32, size_t count) {
     g_cpuStateLocks.fetch_add(1, std::memory_order_relaxed);
     size_t n = count < k->numElems ? count : k->numElems;
     IOSurfaceRef surf = (k->currentIdx == 0) ? k->surfA : k->surfB;
-    if (IOSurfaceLock(surf, 0, NULL) != kIOReturnSuccess) return;
+    if (IOSurfaceLock(surf, 0, NULL) != KERN_SUCCESS) return;
     uint16_t *dst = (uint16_t *)IOSurfaceGetBaseAddress(surf);
     if (dst) {
         for (size_t i = 0; i < n; i++) dst[i] = f32_to_f16(srcF32[i]);
@@ -1438,7 +1665,7 @@ void ane_read_state_f32(ANEKernel *k, float *dstF32, size_t count) {
     g_cpuStateLocks.fetch_add(1, std::memory_order_relaxed);
     size_t n = count < k->numElems ? count : k->numElems;
     IOSurfaceRef surf = (k->currentIdx == 0) ? k->surfA : k->surfB;
-    if (IOSurfaceLock(surf, kIOSurfaceLockReadOnly, NULL) != kIOReturnSuccess) return;
+    if (IOSurfaceLock(surf, kIOSurfaceLockReadOnly, NULL) != KERN_SUCCESS) return;
     const uint16_t *src = (const uint16_t *)IOSurfaceGetBaseAddress(surf);
     if (src) {
         for (size_t i = 0; i < n; i++) dstF32[i] = f16_to_f32(src[i]);
@@ -1451,7 +1678,7 @@ __fp16 *ane_lock_state_fp16(ANEKernel *k, bool readOnly) {
     g_cpuStateLocks.fetch_add(1, std::memory_order_relaxed);
     IOSurfaceRef surf = (k->currentIdx == 0) ? k->surfA : k->surfB;
     IOSurfaceLockOptions opts = readOnly ? kIOSurfaceLockReadOnly : 0;
-    if (IOSurfaceLock(surf, opts, NULL) != kIOReturnSuccess) return NULL;
+    if (IOSurfaceLock(surf, opts, NULL) != KERN_SUCCESS) return NULL;
     __fp16 *base = (__fp16 *)IOSurfaceGetBaseAddress(surf);
     if (!base) {
         IOSurfaceUnlock(surf, opts, NULL);
@@ -1497,7 +1724,8 @@ void ane_get_zero_copy_iosurfaces(ANEKernel *k, void **surfA, void **surfB, int 
 }
 
 double ane_step(ANEKernel *k, char *errBuf, size_t errBufSize) {
-    if (!k || !g_backend) {
+    const ANEBackendOps *be = k ? (k->backend ? k->backend : g_backend) : NULL;
+    if (!k || !be) {
         if (errBuf && errBufSize) snprintf(errBuf, errBufSize, !k ? "Null ANE kernel handle" : "ANE runtime unavailable");
         return -1.0;
     }
@@ -1509,7 +1737,7 @@ double ane_step(ANEKernel *k, char *errBuf, size_t errBufSize) {
     }
     void *req = (k->currentIdx == 0) ? k->reqABPtr : k->reqBAPtr;
     uint64_t t0 = mach_absolute_time();
-    bool ok = g_backend->eval_sync(k->modelPtr, req, errBuf, errBufSize);
+    bool ok = be->eval_sync(k->modelPtr, req, errBuf, errBufSize);
     uint64_t t1 = mach_absolute_time();
     if (!ok) return -1.0;
     k->currentIdx ^= 1;
@@ -1527,11 +1755,12 @@ bool ane_step_async_hw_sync_ex(
     char *errBuf,
     size_t errBufSize
 ) {
-    if (!k || !g_backend) {
+    const ANEBackendOps *be = k ? (k->backend ? k->backend : g_backend) : NULL;
+    if (!k || !be) {
         if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Invalid kernel or uninitialized ANE backend");
         return false;
     }
-    return g_backend->eval_async_hw_sync(
+    return be->eval_async_hw_sync(
         k, signalMtlSharedEvent, signalValue,
         waitMtlSharedEvent1, waitValue1,
         waitMtlSharedEvent2, waitValue2,
@@ -1667,7 +1896,7 @@ bool ane_verify_fail_closed(char *msgBuf, size_t msgBufSize) {
     if (!ane_init_runtime()) {
         if (msgBuf && msgBufSize) {
             snprintf(msgBuf, msgBufSize, "FAIL: %s",
-                g_caps.diagnostic[0] ? g_caps.diagnostic : "AppleNeuralEngine.framework unavailable");
+                g_caps.diagnostic[0] ? g_caps.diagnostic : "ANE runtime unavailable");
         }
         return false;
     }

@@ -1,6 +1,6 @@
 # Star Physics — Internal Contributor Code Map
 
-Internal contributor map indexing every file, internal `ANEBackendOps` runtime boundary, `engine/star_physics.mm` facade/bus implementation, shared MIL helpers, all 51 MIL 1.3 physics compilers (with verified tensor shapes and safety invariants), all 17 showcase app modes, all 28 Metal display shaders, and all 19 verification suites.
+Internal contributor map indexing every file, internal `ANEBackendOps` runtime boundary (macOS Direct ANE + iOS public CoreML ANE), `engine/star_physics.mm` facade/bus implementation, shared MIL helpers, all 51 MIL 1.3 physics compilers (with verified tensor shapes and safety invariants), all 17 showcase app modes, all 28 Metal display shaders, and all 20 verification suites.
 
 > **Public Caller Contract:** External SDK callers should use [API_MAP.md](API_MAP.md) (`include/star_physics.h` + `build/libstarphysics.a`), which documents public types, stability tiers, ownership, error semantics, and thread safety without internal engine clutter.
 >
@@ -12,10 +12,12 @@ Internal contributor map indexing every file, internal `ANEBackendOps` runtime b
 
 | Path | Layer | Role |
 |---|---|---|
-| `include/star_physics.h` | Public C11 SDK | Pure-C11 public ABI: opaque handles, structs, enums, 104 exported `sp_*` entry points. |
+| `include/star_physics.h` | Public C11 SDK | Pure-C11 public ABI: opaque handles, structs, enums, 110 exported `sp_*` entry points. |
 | `engine/star_physics.mm` | SDK Facade & Bus | C11 wrapper implementations, `SPTiledWorld` cross-tile migration, `SPParticleStream` Dual-ANE streaming, dynamic N-lane `SPWorldBus`. |
-| `engine/ane_direct.h` | Internal Runtime API | Internal C/ObjC++ header for ANE probing, `ANE_MIN_GENERATION` (`16`), `MIL_OPSET` (`"ios18"`), compilation, zero-copy `IOSurface`, multi-IO kernel linking (`c_ext`/`b_aux`), and HW fences. |
-| `engine/ane_direct.mm` | Internal ANE Bridge | Sole file touching private `AppleNeuralEngine.framework`; upfront selector probing, `ANEBackendOps` vtable, FW-to-FW fence self-probe + sync fallback, dynamic IORegistry power-state enumeration, 8-slot command ring, content-addressed kernel cache. |
+| `engine/ane_direct.h` | Internal Runtime API | Internal C/ObjC++ header for ANE probing, `ANE_MIN_GENERATION` (`16`), `MIL_OPSET` (`"ios18"`), canonical CoreML SHA-256 hashing, MIL capture hook, compilation, zero-copy `IOSurface`, multi-IO kernel linking (`c_ext`/`b_aux`), and HW fences. |
+| `engine/ane_backend_internal.h` | Internal Backend ABI | Shared internal `ANEKernel`, `ANEBackendOps`, and platform-tuned `ANE_CMD_RING_SIZE` (`3` on iOS, `8` on macOS) shared between `ane_direct.mm` and `ane_coreml_ios.mm`. |
+| `engine/ane_direct.mm` | Internal ANE Bridge | Sole file touching private `AppleNeuralEngine.framework` & `IOKit` (strictly guarded `#if !TARGET_OS_IPHONE`); upfront selector probing, `ANEBackendOps` vtable, FW-to-FW fence self-probe + sync fallback, canonical `SP_COREML_V1\n` SHA-256 hashing, MIL capture hook, command ring, content-addressed kernel cache. |
+| `engine/ane_coreml_ios.mm` | Public CoreML ANE Backend | 100% public Apple-framework (`CoreML`, `CoreVideo`, `IOSurface`, `Metal`, `Foundation`) `g_coreMLANEBackend` behind `ANEBackendOps` (default on iOS 26+, registerable on macOS for parity testing): AOT `<sha256>.mlmodelc` + `models_manifest.json` loader (`MLComputeUnitsCPUAndNeuralEngine`), fail-loud `MLComputePlan` 100% ANE verifier, 64B-aligned 2D `'L00h'` `IOSurface` → `CVPixelBuffer` → `MLMultiArray` zero-copy `outputBackings`, and per-lane serial GCD + `MTLSharedEventListener` async bridge (`0` CPU state locks). |
 | `engine/physics_mil_compiler.h` | Internal Compiler API | Declarations for all 51 `physics_compile_*` MIL 1.3 graph generators + `PhysicsTri3D`, `PhysicsColliderSphere`, `PhysicsJoint3D`, `PhysicsFoliageSpec`, `PhysicsFoliageConfig`, `PhysicsCharacterMotionConfig`, `PhysicsCombatDynamicsConfig`, `PhysicsWeatherSimConfig`, `PhysicsEcosystemBoidsConfig`. |
 | `engine/physics_mil_common.h` | Shared MIL Helpers | `MIL_HEADER`, `pack_multi_fp16_chunks`, `mil_align32_bounded`, `mil_all_finite`, `mil_pack_chunks_checked`, `mil_make_blob_checked`, and `MilSSA` flat-SSA builder. |
 | `engine/physics_mil_classic.mm` | MIL Compilers (15) | Wave, command-driven wave + normals, calm absorbing pond wave + 8-slot external ripple coupling, cloth, 2D/3D rigid bodies, blast, 65k particles, hair strands, N-body, 2D Navier-Stokes fluid, 3D softbody, ragdolls, gameplay 3D, sphere raycast batch. |
@@ -27,16 +29,16 @@ Internal contributor map indexing every file, internal `ANEBackendOps` runtime b
 | `engine/physics_mil_weather_ecosystem.mm` | MIL Compilers (2) | Regional 3D weather particles & persistent surface-state solver (7 modes, hail bounce, tornado vortex, player-centered wraparound, `b_aux` wetness/snow/drought/charge export) and 4-guild 3D wildlife ecosystem boids solver (habitat bounds, diurnal/nocturnal rest, storm shelter seeking, player flee/curiosity, unit heading & phase oscillator, `c_ext` storm link). |
 | `app/ANEPhysicsApp.mm` | Retina Metal Showcase | Interactive 17-mode macOS `NSView` + `CAMetalLayer` showcase app (`FullSuiteView`, `AppController`) with lazy ANE compilation and zero-copy `MTLBuffer` rendering. |
 | `app/ANEPhysicsShaders.h` | Metal Display Shaders | 28 vertex/fragment Metal rendering shaders (`0` compute kernels) reading ANE `IOSurface` FP16 buffers directly. |
-| `Makefile` | Build & Test Driver | Atomically builds `build/libstarphysics.a`, `ANEPhysics.app`, all 19 live ANE silicon verification/benchmark binaries (`-Os -flto=thin -Wl,-dead_strip`), and runs `make sync-starmap` / `make check-maps`. |
+| `Makefile` | Build & Test Driver | Atomically builds `build/libstarphysics.a`, `build/ios/libstarphysics_ios.a`, `ANEPhysics.app`, all 20 live ANE silicon verification/benchmark binaries (`-Os -flto=thin -Wl,-dead_strip`), and runs `make sync-starmap` / `make check-maps`. |
 | `docs/index.html`, `docs/starmap-preview.jpg` | Interactive Code GPS | **Starmap Quest**: self-contained celestial turn-by-turn API & Code Map navigator with splash screen & social link-preview card (GitHub Pages online + full offline local-folder viewer, zero external dependencies). |
 | `docs/sync_starmap.py` | Map & Starmap Sync | Zero-dependency Python 3 validator & generator (`make sync-starmap` / `make check-maps`) enforcing 1:1 parity across headers, `Makefile`, `API_MAP.md`, `CODE_MAP.md`, and `docs/index.html`. |
-| `tests/` | Verification Suites | 19 hardware-verified test & benchmark programs covering C11 ABI, numerical stability, multi-lane scheduling, NPU-to-NPU foliage/pond, combat/motion & weather/ecosystem coupling, fail-closed checks, and benchmarks. |
+| `tests/` | Verification Suites | 20 hardware-verified test & benchmark programs covering C11 ABI, public CoreML ANE backend parity, numerical stability, multi-lane scheduling, NPU-to-NPU foliage/pond, combat/motion & weather/ecosystem coupling, fail-closed checks, and benchmarks. |
 
 ---
 
 ## 2. Internal SDK Facade & Bus Implementation (`engine/star_physics.mm`)
 
-> Complete caller-facing public types, parameter bounds, ownership, error contracts, thread safety, and stability tiers for all 104 `sp_*` symbols live in [API_MAP.md](API_MAP.md).
+> Complete caller-facing public types, parameter bounds, ownership, error contracts, thread safety, and stability tiers for all 110 `sp_*` symbols live in [API_MAP.md](API_MAP.md).
 
 ### 2.1 Internal Structs, Casts & Compile-Time ABI Parity
 
@@ -146,6 +148,9 @@ All private `AppleNeuralEngine.framework` interaction is localized inside `engin
 | `ane_lock_state_fp16` / `ane_unlock_state_fp16` / `ane_state_elem_count` / `ane_get_zero_copy_buffers` / `ane_get_zero_copy_iosurfaces` | Direct FP16 pointer access, element count query, zero-copy Metal buffer exposure, and raw ping-pong `IOSurfaceRef` exposure. |
 | `ane_step` / `ane_step_async_hw_sync` / `ane_step_async_hw_sync_ex` / `ane_step_async_chain_multi` / `ane_step_dual` / `ane_step_dual_multi` | Synchronous single/dual stepping and asynchronous hardware-fenced single/chained stepping. |
 | `ane_get_cache_stats` / `ane_get_cpu_state_lock_count` / `ane_reset_cpu_state_lock_count` / `ane_verify_fail_closed` | Cache counters, CPU-lock audit counters, and fail-closed compiler proof. |
+| `ane_set_mil_capture_hook` / `ane_coreml_compute_model_key` | Registers optional MIL+weights capture callback (with optional compile interception) and computes canonical 64-hex SHA-256 (`SP_COREML_V1\n`, weights sorted by `virtualPath`) matching AOT `.mlmodelc` names. |
+| `ane_coreml_set_model_dir` / `ane_coreml_set_verify_on_load` / `ane_coreml_verify_compute_plan` | Configures precompiled `.mlmodelc` search directory, toggles load-time `MLComputePlan` enforcement, and verifies 100% Neural Engine placement (`0` CPU/GPU fallback ops) via public CoreML `MLComputePlan`. |
+| `ane_get_coreml_backend` / `ane_get_direct_backend` / `ane_register_backend` / `ane_get_active_backend_name` | Exposes `g_coreMLANEBackend` (default on iOS) and `g_privateANEBackend` (default on macOS), allows explicit backend switching for macOS side-by-side CoreML verification, and reports active backend name. |
 
 ---
 
@@ -307,6 +312,7 @@ All private `AppleNeuralEngine.framework` interaction is localized inside `engin
 
 | Make Target | Source File | What It Verifies on Live ANE Silicon |
 |---|---|---|
+| `make verify-coreml-ane` | `tests/verify_coreml_ane.mm` | End-to-end public CoreML ANE backend verification: canonical SHA-256 determinism, MIL capture → `.mlpackage` protobuf export → `xcrun coremlcompiler compile`, `MLComputePlan` 100% ANE placement (plus fail-loud rejection of `fp32` `erf` & tiny CPU-routed ops), 2D `'L00h'` zero-copy Metal `MTLBuffer`/`MTLTexture` views, sync & 2-lane async `MTLSharedEventListener` execution (`0` CPU state locks) with bit-exact (`0.000000` diff) parity vs Direct ANE across `pond_wave_2d`, `wet_body_film_3d`, and `foliage_drift_3d`. |
 | `make verify-code-tester` | `tests/verify_code_tester.mm` | 62 pass/fail regression & Principal-Engine gates + 1 informational lifecycle sanity check: runtime selector/generation probing, IORegistry power enumeration, N-lane bus aliasing/overflow/pre-flight event validation, handle churn (240 cycles), seeded bus & scalar fuzzing + atomic rollback, domain symmetry, 60-step bitwise determinism + save/reload roundtrip, hot-path 0-lock latency + concurrent telemetry, M6 zero-copy plane layout/command wave/autonomous fog emitter, M8 `SPWorldBus(32,33)` async HW-fenced character/combat chaining + 60-tick determinism/hostile-NaN sanitization, M9 `SPWorldBus(34,35)` async HW-fenced weather/ecosystem chaining + 60-tick determinism/hostile-NaN sanitization, and FP16 edge-case numerics across all solvers. |
 | `make verify-weather-ecosystem` | `tests/verify_weather_ecosystem.c` | Pure-C11 (`-std=c11 -Wall -Wextra -Wpedantic -Werror`) live ANE suite verifying `sp_create_weather_sim_3d` & `sp_create_ecosystem_boids_3d` (`0` steady-state CPU locks, all 7 weather modes, hail bounce, tornado swirl & updraft, player-centered wraparound, wetness rise & exponential drying, snow accum & melt, drought rise & quench, smooth blending, exact pause freeze, NaN/Inf resilience, all 4 wildlife guilds inside habitat/altitude bounds, diurnal/nocturnal rest, storm shelter seeking, player flee & curiosity without teleporting, `sp_link_kernels(weather, ecosystem)`, `SPWorldBus(34,35)`, 640-tick finite stress, and `< 0.5 ms` ANE latency). |
 | `make verify-character-combat` | `tests/verify_character_combat.c` | Pure-C11 (`-std=c11 -Wall -Wextra -Wpedantic -Werror`) live ANE suite verifying `sp_create_character_motion_3d` & `sp_create_combat_dynamics_3d` (`0` steady-state CPU locks, 360° normalization, smooth accel/braking, slope/steep-slide, jump/double-jump, dodge vs lunge, water drag, knockback, pull clamp, launch+landing, parry, shockwave, ribbon spring, hitstop freeze & exact resume, `sp_link_kernels` NPU-to-NPU coupling, `SPWorldBus(32,33)`, 640-tick finite stress, and `< 0.5 ms` ANE latency). |
