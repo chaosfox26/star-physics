@@ -17,7 +17,32 @@
 #import <unordered_set>
 #import <vector>
 
-@interface SPCoreMLModelHandle : NSObject
+static std::atomic<uint64_t> g_coremlNextSurfId{1};
+
+struct SPCoreMLCachedReqKey {
+    uint64_t inId;
+    uint64_t cmdId;
+    uint64_t extInId;
+    uint64_t outId;
+    uint64_t auxOutId;
+    bool operator==(const SPCoreMLCachedReqKey &o) const noexcept {
+        return inId == o.inId && cmdId == o.cmdId && extInId == o.extInId &&
+               outId == o.outId && auxOutId == o.auxOutId;
+    }
+};
+
+@class SPCoreMLRequestHandle;
+
+struct SPCoreMLCachedReqEntry {
+    SPCoreMLCachedReqKey key;
+    SPCoreMLRequestHandle *req;
+};
+
+@interface SPCoreMLModelHandle : NSObject {
+@public
+    std::mutex reqCacheMtx;
+    std::vector<SPCoreMLCachedReqEntry> reqCache;
+}
 @property (nonatomic, strong) MLModel *model;
 @property (nonatomic, copy) NSString *modelKeyHex;
 @property (nonatomic, copy) NSString *resolvedPath;
@@ -28,16 +53,35 @@
 @end
 
 @implementation SPCoreMLModelHandle
+- (void)dealloc {
+    std::lock_guard<std::mutex> lk(reqCacheMtx);
+    reqCache.clear();
+}
 @end
 
 @interface SPCoreMLSurfaceHandle : NSObject
 @property (nonatomic, strong) MLMultiArray *array;
 @property (nonatomic, copy) NSArray<NSNumber *> *shape;
 @property (nonatomic, assign) BOOL pixelBufferBacked;
+@property (nonatomic, assign) uint64_t surfaceId;
 @end
 
 @implementation SPCoreMLSurfaceHandle
 @end
+
+static inline bool sp_coreml_backing_matches(MLMultiArray *actual, MLMultiArray *expected) {
+    if (!actual || !expected) return false;
+    if (actual == expected) return true;
+    CVPixelBufferRef actPB = actual.pixelBuffer;
+    CVPixelBufferRef expPB = expected.pixelBuffer;
+    if (actPB && expPB) {
+        if (actPB == expPB) return true;
+        IOSurfaceRef actSurf = CVPixelBufferGetIOSurface(actPB);
+        IOSurfaceRef expSurf = CVPixelBufferGetIOSurface(expPB);
+        if (actSurf && actSurf == expSurf) return true;
+    }
+    return false;
+}
 
 @interface SPCoreMLRequestHandle : NSObject
 @property (nonatomic, strong) SPCoreMLModelHandle *modelHandle;
@@ -70,7 +114,6 @@ static std::atomic<uint64_t> g_coremlAsyncErrors{0};
 
 @interface SPCoreMLLane : NSObject
 @property (nonatomic, strong) dispatch_queue_t workQueue;
-@property (nonatomic, strong) dispatch_queue_t eventQueue;
 @property (nonatomic, strong) MTLSharedEventListener *listener;
 @property (nonatomic, strong) NSMutableArray<SPCoreMLAsyncJob *> *pendingJobs;
 @property (nonatomic, assign) BOOL running;
@@ -86,12 +129,10 @@ static std::atomic<uint64_t> g_coremlAsyncErrors{0};
         dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
             DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
         char wName[96];
-        char eName[96];
         snprintf(wName, sizeof(wName), "%s.work", label ? label : "com.starphysics.coreml.lane");
-        snprintf(eName, sizeof(eName), "%s.ev", label ? label : "com.starphysics.coreml.lane");
         _workQueue = dispatch_queue_create(wName, attr);
-        _eventQueue = dispatch_queue_create(eName, attr);
-        _listener = [[MTLSharedEventListener alloc] initWithDispatchQueue:_eventQueue];
+        // Bind MTLSharedEventListener directly to _workQueue to avoid an extra queue hop on wakeup.
+        _listener = [[MTLSharedEventListener alloc] initWithDispatchQueue:_workQueue];
         _pendingJobs = [[NSMutableArray alloc] init];
         _running = NO;
     }
@@ -119,26 +160,11 @@ static std::atomic<uint64_t> g_coremlAsyncErrors{0};
         if (v2 > v1) v1 = v2;
         w2 = nil;
     }
+    // Fast-path already-signaled shared events without registering listener blocks.
+    if (w1 && w1.signaledValue >= v1) w1 = nil;
+    if (w2 && w2.signaledValue >= v2) w2 = nil;
 
-    dispatch_group_t waitGrp = dispatch_group_create();
-    if (w1) {
-        dispatch_group_enter(waitGrp);
-        [w1 notifyListener:self.listener atValue:v1 block:^(id<MTLSharedEvent> ev, uint64_t val) {
-            (void)ev;
-            (void)val;
-            dispatch_group_leave(waitGrp);
-        }];
-    }
-    if (w2) {
-        dispatch_group_enter(waitGrp);
-        [w2 notifyListener:self.listener atValue:v2 block:^(id<MTLSharedEvent> ev, uint64_t val) {
-            (void)ev;
-            (void)val;
-            dispatch_group_leave(waitGrp);
-        }];
-    }
-
-    dispatch_group_notify(waitGrp, self.workQueue, ^{
+    dispatch_block_t startPredict = ^{
         SPCoreMLRequestHandle *req = job.request;
         MLModel *model = req.modelHandle.model;
         [model predictionFromFeatures:req.inputs
@@ -147,7 +173,7 @@ static std::atomic<uint64_t> g_coremlAsyncErrors{0};
             bool ok = (error == nil && output != nil);
             if (ok && req.out0 && req.outName0) {
                 MLMultiArray *actual0 = [output featureValueForName:req.outName0].multiArrayValue;
-                if (actual0 != req.out0.array) {
+                if (!sp_coreml_backing_matches(actual0, req.out0.array)) {
                     ok = false;
                     fprintf(stderr,
                         "[StarPhysics CoreML ANE] CRITICAL: Zero-copy outputBacking rejected for '%s' (model %s)\n",
@@ -156,7 +182,7 @@ static std::atomic<uint64_t> g_coremlAsyncErrors{0};
             }
             if (ok && req.out1 && req.outName1) {
                 MLMultiArray *actual1 = [output featureValueForName:req.outName1].multiArrayValue;
-                if (actual1 != req.out1.array) {
+                if (!sp_coreml_backing_matches(actual1, req.out1.array)) {
                     ok = false;
                     fprintf(stderr,
                         "[StarPhysics CoreML ANE] CRITICAL: Zero-copy aux outputBacking rejected for '%s' (model %s)\n",
@@ -179,7 +205,36 @@ static std::atomic<uint64_t> g_coremlAsyncErrors{0};
                 [self pumpIfIdle];
             });
         }];
-    });
+    };
+
+    if (!w1 && !w2) {
+        startPredict();
+        return;
+    }
+    if (w1 && !w2) {
+        [w1 notifyListener:self.listener atValue:v1 block:^(id<MTLSharedEvent> ev, uint64_t val) {
+            (void)ev; (void)val;
+            startPredict();
+        }];
+        return;
+    }
+    if (!w1 && w2) {
+        [w2 notifyListener:self.listener atValue:v2 block:^(id<MTLSharedEvent> ev, uint64_t val) {
+            (void)ev; (void)val;
+            startPredict();
+        }];
+        return;
+    }
+
+    __block int remaining = 2; // Both listener callbacks run serially on self.workQueue.
+    [w1 notifyListener:self.listener atValue:v1 block:^(id<MTLSharedEvent> ev, uint64_t val) {
+        (void)ev; (void)val;
+        if (--remaining == 0) startPredict();
+    }];
+    [w2 notifyListener:self.listener atValue:v2 block:^(id<MTLSharedEvent> ev, uint64_t val) {
+        (void)ev; (void)val;
+        if (--remaining == 0) startPredict();
+    }];
 }
 
 @end
@@ -844,6 +899,7 @@ static void *ane_coreml_wrap_surface_for_slot(
                     sh.array = arr;
                     sh.shape = shape;
                     sh.pixelBufferBacked = YES;
+                    sh.surfaceId = g_coremlNextSurfId.fetch_add(1, std::memory_order_relaxed);
                     return (void *)CFBridgingRetain(sh);
                 }
             }
@@ -875,6 +931,7 @@ static void *ane_coreml_wrap_surface_for_slot(
         sh.array = arr;
         sh.shape = shape;
         sh.pixelBufferBacked = NO;
+        sh.surfaceId = g_coremlNextSurfId.fetch_add(1, std::memory_order_relaxed);
         return (void *)CFBridgingRetain(sh);
     }
 }
@@ -908,6 +965,7 @@ static void *ane_coreml_wrap_surface_fallback(IOSurfaceRef surf) {
         sh.array = arr;
         sh.shape = shape;
         sh.pixelBufferBacked = NO;
+        sh.surfaceId = g_coremlNextSurfId.fetch_add(1, std::memory_order_relaxed);
         return (void *)CFBridgingRetain(sh);
     }
 }
@@ -1015,7 +1073,7 @@ static bool ane_coreml_eval_sync(void *modelHandle, void *reqHandle, char *errBu
             return false;
         }
         MLMultiArray *actual0 = [outProv featureValueForName:req.outName0].multiArrayValue;
-        if (actual0 != req.out0.array) {
+        if (!sp_coreml_backing_matches(actual0, req.out0.array)) {
             if (errBuf && errBufSize) {
                 snprintf(errBuf, errBufSize,
                     "CoreML ANE did not write into zero-copy outputBacking for '%s' (refusing CPU copy fallback)",
@@ -1025,7 +1083,7 @@ static bool ane_coreml_eval_sync(void *modelHandle, void *reqHandle, char *errBu
         }
         if (req.out1 && req.outName1) {
             MLMultiArray *actual1 = [outProv featureValueForName:req.outName1].multiArrayValue;
-            if (actual1 != req.out1.array) {
+            if (!sp_coreml_backing_matches(actual1, req.out1.array)) {
                 if (errBuf && errBufSize) {
                     snprintf(errBuf, errBufSize,
                         "CoreML ANE did not write into zero-copy aux outputBacking for '%s' (refusing CPU copy fallback)",
@@ -1087,13 +1145,40 @@ static bool ane_coreml_eval_async_hw_sync(
         void *outObj = (k->currentIdx == 0) ? k->objBPtr : k->objAPtr;
         void *cmdObj = ane_internal_active_cmd_obj(k);
         void *extInObj = ane_internal_active_ext_in_obj(k);
-        void *rawReq = ane_coreml_build_sync_request_for_model(
-            k->modelPtr, inObj, cmdObj, extInObj, outObj, k->objAuxOutPtr);
-        if (!rawReq) {
-            if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Failed to build CoreML ANE async request");
-            return false;
+
+        SPCoreMLModelHandle *mh = (__bridge SPCoreMLModelHandle *)k->modelPtr;
+        auto surf_id_of = [](void *p) -> uint64_t {
+            return p ? ((__bridge SPCoreMLSurfaceHandle *)p).surfaceId : 0ULL;
+        };
+        const SPCoreMLCachedReqKey key = {
+            surf_id_of(inObj), surf_id_of(cmdObj), surf_id_of(extInObj),
+            surf_id_of(outObj), surf_id_of(k->objAuxOutPtr)
+        };
+        SPCoreMLRequestHandle *req = nil;
+        {
+            std::lock_guard<std::mutex> lk(mh->reqCacheMtx);
+            for (const auto &entry : mh->reqCache) {
+                if (entry.key == key) {
+                    req = entry.req;
+                    break;
+                }
+            }
         }
-        SPCoreMLRequestHandle *req = (__bridge_transfer SPCoreMLRequestHandle *)rawReq;
+        if (!req) {
+            void *rawReq = ane_coreml_build_sync_request_for_model(
+                k->modelPtr, inObj, cmdObj, extInObj, outObj, k->objAuxOutPtr);
+            if (!rawReq) {
+                if (errBuf && errBufSize) snprintf(errBuf, errBufSize, "Failed to build CoreML ANE async request");
+                return false;
+            }
+            req = (__bridge_transfer SPCoreMLRequestHandle *)rawReq;
+            std::lock_guard<std::mutex> lk(mh->reqCacheMtx);
+            constexpr size_t kMaxCachedReqs = 24;
+            if (mh->reqCache.size() >= kMaxCachedReqs) {
+                mh->reqCache.erase(mh->reqCache.begin());
+            }
+            mh->reqCache.push_back({key, req});
+        }
 
         id<MTLSharedEvent> sigEv = signalEvent ? (__bridge id<MTLSharedEvent>)signalEvent : nil;
         SPCoreMLAsyncJob *job = [[SPCoreMLAsyncJob alloc] init];

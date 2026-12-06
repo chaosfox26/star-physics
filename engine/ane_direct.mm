@@ -686,6 +686,20 @@ static bool ane_priv_submit_fw_fence(
             if (waitValue2 > waitValue1) waitValue1 = waitValue2;
             ioWait2 = nil;
         }
+        // Fast-path: skip allocating a firmware _ANESharedWaitEvent when the wait value is
+        // already satisfied on this monotonic shared event (after validating the handle above).
+        auto wait_already_signaled = [](void *evPtr, id ioEv, uint64_t val) -> bool {
+            id evObj = evPtr ? (__bridge id)evPtr : nil;
+            if (evObj && [evObj respondsToSelector:@selector(signaledValue)]) {
+                return ((uint64_t(*)(id, SEL))objc_msgSend)(evObj, @selector(signaledValue)) >= val;
+            }
+            if (ioEv && [ioEv respondsToSelector:@selector(signaledValue)]) {
+                return ((uint64_t(*)(id, SEL))objc_msgSend)(ioEv, @selector(signaledValue)) >= val;
+            }
+            return false;
+        };
+        if (ioWait1 && wait_already_signaled(waitEvent1, ioWait1, waitValue1)) ioWait1 = nil;
+        if (ioWait2 && wait_already_signaled(waitEvent2, ioWait2, waitValue2)) ioWait2 = nil;
         id wEv1 = nil, wEv2 = nil;
         if (ioWait1) {
             wEv1 = ane_priv_make_wait_event(ioWait1, waitValue1, 1, errBuf, errBufSize);

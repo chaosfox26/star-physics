@@ -1425,7 +1425,12 @@ bool sp_bus_step_lanes_async_metal(
         if (slotLast[slot].ev != NULL) {
             bool subsumed = (slotLast[slot].ev == lanes[i].signal_event &&
                              slotLast[slot].seq <= *lanes[i].io_seq);
-            if (!subsumed) {
+            if (subsumed) {
+                // Earlier entry on this same signal_event already waited on gpu_done_ev;
+                // chaining via signal_event transitively preserves that ordering.
+                depEv = NULL;
+                depVal = 0;
+            } else {
                 depEv = slotLast[slot].ev;
                 depVal = slotLast[slot].seq;
             }
