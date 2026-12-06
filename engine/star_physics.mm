@@ -1,6 +1,7 @@
 #import "../include/star_physics.h"
 #import "ane_direct.h"
 #import "physics_mil_compiler.h"
+#include <TargetConditionals.h>
 #import <stdlib.h>
 #import <stdio.h>
 #import <string.h>
@@ -1120,8 +1121,13 @@ SPWorldBus *sp_bus_create(const SPSceneManifest *manifest, char *err_buf, size_t
     if (!ane_init_runtime()) {
         ANERuntimeCaps caps = ane_get_runtime_caps();
         if (err_buf && err_size) {
+#if TARGET_OS_IPHONE
+            const char *fallbackMsg = "CoreML Apple Neural Engine backend unavailable";
+#else
+            const char *fallbackMsg = "AppleNeuralEngine.framework unavailable";
+#endif
             snprintf(err_buf, err_size, "%s",
-                caps.diagnostic[0] ? caps.diagnostic : "AppleNeuralEngine.framework unavailable");
+                caps.diagnostic[0] ? caps.diagnostic : fallbackMsg);
         }
         return NULL;
     }
